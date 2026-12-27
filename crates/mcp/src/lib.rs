@@ -32,7 +32,6 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["finding", "artifact", "show"],
     &["finding", "git-init"],
     &["finding", "commit"],
-    &["finding", "sync-setup"],
     &["finding", "remote"],
     &["finding", "set"],
     &["finding", "attach"],

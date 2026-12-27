@@ -324,6 +324,7 @@ fn changing_program(t: &T, changes: &[&str]) -> String {
         let mut command = std::process::Command::new(zb_bin());
         command.arg("--root").arg(&root).args(&args);
         isolate_zb_env(&mut command, &home);
+        internal_marker(&mut command);
         assert!(command.status().unwrap().success());
     })
 }

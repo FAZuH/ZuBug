@@ -116,6 +116,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
         ),
         (
             "get_record",
+            json!({"kind": "price", "refs": ["f", "g"]}),
+            vec!["finding price f g --json"],
+        ),
+        (
+            "get_record",
             json!({"kind": "vendor", "ref": "v"}),
             vec!["vendor show v"],
         ),
@@ -244,6 +249,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             vec!["ledger add --target t --verdict rejected"],
         ),
         (
+            "add_ledger_entry",
+            json!({"target": "t", "verdict": "rejected", "extra": "{\"extra\":1}"}),
+            vec!["ledger add --target t --verdict rejected --json {\"extra\":1}"],
+        ),
+        (
             "run_gate",
             json!({"program": "a/b", "maxAgeDays": 7}),
             vec!["gate check a/b --max-age-days 7 --json"],
@@ -279,9 +289,19 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             vec!["finding set f state=draft", "finding attach f n=/p"],
         ),
         (
+            "update_finding",
+            json!({"ref": "f", "attach": ["n=/p"], "ownFiles": false, "inFinding": true}),
+            vec!["finding attach f n=/p --in-finding"],
+        ),
+        (
             "attach_file",
             json!({"ref": "f", "files": ["/p", "/q"]}),
             vec!["finding attach f /p /q --own-files"],
+        ),
+        (
+            "attach_file",
+            json!({"ref": "f", "files": ["/p"], "ownFiles": false, "inFinding": true}),
+            vec!["finding attach f /p --in-finding"],
         ),
         (
             "commit_finding",
@@ -305,6 +325,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
         ),
         (
             "set_poc",
+            json!({"ref": "f", "part": "record", "tier": "A", "inFinding": true}),
+            vec!["poc set f --tier A --in-finding"],
+        ),
+        (
+            "set_poc",
             json!({"ref": "f", "part": "record", "sections": "{}", "checklist": "[]"}),
             vec!["poc set f --sections-json {} --checklist-json []"],
         ),
@@ -312,6 +337,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             "set_poc",
             json!({"ref": "f", "part": "section", "section": "steps", "text": "t"}),
             vec!["poc section f --section steps --text t"],
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "section", "section": "steps", "file": "s", "inFinding": true}),
+            vec!["poc section f --section steps --file s --in-finding"],
         ),
         (
             "set_poc",
@@ -337,6 +367,11 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             "set_video",
             json!({"ref": "f", "durationS": 30}),
             vec!["video set f --duration-s 30"],
+        ),
+        (
+            "set_video",
+            json!({"ref": "f", "fromFile": "v.json", "inFinding": true}),
+            vec!["video set f --from-file v.json --in-finding"],
         ),
         (
             "render_stages",
@@ -713,6 +748,24 @@ fn arguments_of_another_mode_never_reach_the_backend() {
             json!({"target": "t", "verdict": "maybe"}),
         ),
         (
+            "get_record",
+            json!({"kind": "price", "ref": "f", "refs": ["g"]}),
+        ),
+        ("get_record", json!({"kind": "price", "refs": []})),
+        (
+            "get_record",
+            json!({"kind": "program", "ref": "p", "refs": ["g"]}),
+        ),
+        ("update_finding", json!({"ref": "f", "ownFiles": true})),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "checklist", "item": 1, "status": "pass", "inFinding": true}),
+        ),
+        (
+            "set_poc",
+            json!({"ref": "f", "part": "verdict", "verdict": "PASS", "inFinding": true}),
+        ),
+        (
             "update_finding",
             json!({"ref": "f", "set": ["state=draft"], "attach": ["--root"]}),
         ),
@@ -981,11 +1034,11 @@ fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
     }
 
     // CLI-only leaves: operator upkeep (gc dedup/sweep, finding migrate),
-    // one-time setup (init, workspace move, mcp connect, import, finding
-    // sync-setup), credentials (auth login/logout/git-credential), long-running
-    // or host-bound work (serve, mcp proxy, video
-    // record/frames/scan/fillcheck), a URL only git uses (finding remote) and
-    // moving file bytes, which must not pass through a model (file).
+    // one-time setup (init, workspace move, mcp connect, import), credentials
+    // (auth login/logout/git-credential), long-running or host-bound work
+    // (serve, mcp proxy, video record/frames/scan/fillcheck), a URL only git
+    // uses (finding remote) and moving file bytes, which must not pass through
+    // a model (file).
     let cli_only = [
         "gc dedup",
         "gc sweep",
@@ -995,7 +1048,6 @@ fn operations_and_cli_only_leaves_cover_the_cli_exactly() {
         "mcp connect",
         "import policies",
         "import records",
-        "finding sync-setup",
         "auth login",
         "auth logout",
         "auth git-credential",
@@ -1151,6 +1203,33 @@ fn file_arguments_are_confined_only_over_http() {
                 "{name} {transport:?}: {argv:?}"
             );
         }
+    }
+    for (name, arguments) in [
+        (
+            "attach_file",
+            json!({"ref": "f", "files": ["a"], "ownFiles": false}),
+        ),
+        (
+            "update_finding",
+            json!({"ref": "f", "attach": ["a"], "ownFiles": false}),
+        ),
+    ] {
+        let executor = Recorder::new();
+        let params = json!({"name": name, "arguments": arguments});
+        handle_call(Some(&params), None, &executor, &all(), Transport::Http).unwrap();
+        let argv = executor.argv();
+        assert!(
+            argv[0].contains(" --own-files") && argv[0].ends_with(" --in-finding"),
+            "{name} over HTTP must stay confined: {argv:?}"
+        );
+        let executor = Recorder::new();
+        let params = json!({"name": name, "arguments": arguments});
+        handle_call(Some(&params), None, &executor, &all(), Transport::Stdio).unwrap();
+        let argv = executor.argv();
+        assert!(
+            !argv[0].contains(" --own-files") && !argv[0].contains(" --in-finding"),
+            "{name} over stdio keeps the caller's choice: {argv:?}"
+        );
     }
     let executor = Recorder::new();
     let params = json!({"name": "set_receipt", "arguments": {"ref": "f"}});

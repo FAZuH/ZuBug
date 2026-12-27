@@ -57,6 +57,7 @@ fn command(t: &T, args: &[&str]) -> impl FnOnce() -> (bool, String) + Send {
         .args(args)
         .current_dir(&t.tmp);
     isolate_zb_env(&mut cmd, &t.home);
+    internal_marker(&mut cmd);
     move || {
         let out = cmd.output().expect("spawn zb");
         let error = String::from_utf8_lossy(&out.stderr).into_owned();

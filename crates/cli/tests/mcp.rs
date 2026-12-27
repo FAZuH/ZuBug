@@ -1763,3 +1763,222 @@ fn mcp_finding_review_cli_error_is_is_error_without_structured_content() {
     );
     assert!(!call_text(&responses[0]).is_empty());
 }
+
+#[test]
+fn mcp_get_record_price_takes_several_refs() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/y", "--title", "Y"]);
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "get_record", "arguments": {"kind": "price", "refs": ["x", "y"]}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "get_record", "arguments": {"kind": "price", "ref": "x"}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let many: Value = serde_json::from_str(&call_text(&responses[0])).unwrap();
+    let items = many.as_array().expect("array of prices");
+    assert_eq!(items.len(), 2, "{}", many);
+    assert_eq!(items[0]["ref"], json!("x"));
+    assert_eq!(items[1]["ref"], json!("y"));
+    assert_eq!(
+        responses[1]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[1]
+    );
+    let one: Value = serde_json::from_str(&call_text(&responses[1])).unwrap();
+    assert!(one.is_object(), "{}", one);
+    assert!(
+        one.get("ref").is_none(),
+        "single ref keeps the old shape: {}",
+        one
+    );
+}
+
+#[test]
+fn mcp_add_ledger_entry_accepts_raw_json() {
+    let t = T::new();
+    t.init();
+    let lines = vec![req_line(
+        json!(1),
+        "tools/call",
+        json!({"name": "add_ledger_entry", "arguments": {"target": "acme/api", "verdict": "rejected", "extra": "{\"custom_field\":\"kept\",\"score\":7}"}}),
+    )];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    assert_eq!(
+        responses[0]["result"]["isError"],
+        json!(false),
+        "{}",
+        responses[0]
+    );
+    let found = t.zb_ok(&["ledger", "search", "kept", "--json"]);
+    let records: Value = serde_json::from_str(&found).unwrap();
+    let items = records.as_array().expect("ledger records");
+    assert_eq!(items.len(), 1, "{}", found);
+    assert_eq!(items[0]["custom_field"], json!("kept"));
+    assert_eq!(items[0]["score"], json!(7));
+}
+
+#[test]
+fn mcp_attach_file_and_update_finding_accept_own_files_and_in_finding() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    let directory = t.root.join("findings/hackerone/acme/x");
+    let outside = t.tmp.join("outside.txt");
+    t.write_text(&outside, "outside\n");
+    let outside2 = t.tmp.join("outside2.txt");
+    t.write_text(&outside2, "outside2\n");
+    t.write_text(&directory.join("relative.txt"), "relative\n");
+    t.write_text(&directory.join("relative2.txt"), "relative2\n");
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "attach_file", "arguments": {"ref": "x", "files": [outside.display().to_string()], "ownFiles": false}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "attach_file", "arguments": {"ref": "x", "files": ["relative.txt"], "inFinding": true}}),
+        ),
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "update_finding", "arguments": {"ref": "x", "attach": [outside2.display().to_string()], "ownFiles": false}}),
+        ),
+        req_line(
+            json!(4),
+            "tools/call",
+            json!({"name": "update_finding", "arguments": {"ref": "x", "attach": ["relative2.txt"], "inFinding": true}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    for (i, response) in responses.iter().enumerate() {
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "call {}: {}",
+            i + 1,
+            response
+        );
+    }
+    for name in [
+        "outside.txt",
+        "relative.txt",
+        "outside2.txt",
+        "relative2.txt",
+    ] {
+        assert!(
+            directory
+                .join("attachments")
+                .join(name)
+                .symlink_metadata()
+                .is_ok(),
+            "{} linked",
+            name
+        );
+    }
+}
+
+#[test]
+fn mcp_set_poc_and_set_video_accept_in_finding() {
+    let t = T::new();
+    t.init();
+    t.program("hackerone/acme", &[]);
+    t.zb_ok(&[
+        "finding",
+        "new",
+        "hackerone/acme/x",
+        "--title",
+        "X",
+        "--asset",
+        "api.acme.com",
+    ]);
+    let directory = t.root.join("findings/hackerone/acme/x");
+    let sections = json!({
+        "scope": "Scope text.", "rules_sources_hashes": "Rules text.", "steps": "Steps text.",
+        "observed_output": "Observed text.", "negative_control": "Negative text.",
+        "fresh_rerun": "Rerun text.", "hashes": "Hashes text.", "residual_risk": "Risk text.",
+        "compliance_statement": "Statement text."
+    });
+    let checklist: Vec<Value> = (1..=7)
+        .map(|n| json!({"n": n, "status": "pass", "evidence": "evidence text"}))
+        .collect();
+    t.write_text(&directory.join("sections.json"), &sections.to_string());
+    t.write_text(
+        &directory.join("checklist.json"),
+        &Value::Array(checklist).to_string(),
+    );
+    t.write_text(&directory.join("steps.txt"), "Steps from a file.\n");
+    t.write_text(
+        &directory.join("FORM.md"),
+        "---\nplatform: hackerone\ntarget: api.acme.com\nasset: api.acme.com\nweakness: Information Disclosure\ncwe: CWE-200 (Exposure of Sensitive Information)\nseverity: High; 8.8 (CVSS 3.1 CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H)\ntitle: Acme API leaks session tokens to unauthenticated callers\n---\n\n## Summary\n\nAn unauthenticated attacker can read session tokens from the public Acme token endpoint.\n\n## Description\n\nThe token handler builds the response from the session record without checking that the caller owns that session.\n\n## Steps to reproduce\n\n1. Request the token endpoint without credentials.\n\n```bash\ncurl -s https://api.acme.com/token\n# expected: 401 with no token in the body\n# actual: 200 with a session token in the body\n```\n\n2. Negative control: the same request for a public identifier that has no session.\n\n```bash\ncurl -s https://api.acme.com/public\n# expected: 401 with no token in the body\n# actual: 401 with no token in the body\n```\n\n## Suggested fix\n\nReject unauthenticated requests in the token handler before serializing the session.\n\n## Impact\n\n- Session tokens are exposed to unauthenticated callers.\n",
+    );
+    let video = json!({
+        "panes": [
+            {"name": "attacker", "role": "attacker", "account": "attacker", "position": "left", "shows": "attacker shell", "command": "bash --noprofile --rcfile {rc} -i"},
+            {"name": "victim", "role": "victim", "account": "victim", "position": "right", "shows": "victim shell", "command": "bash --noprofile --rcfile {rc} -i"}
+        ],
+        "cases": [
+            {"name": "case 1", "capability": "read a session token", "on_camera_events": ["run attacker curl -s https://api.acme.com/token", "pause 3"], "readback": "token visible for 3 s"}
+        ],
+        "off_camera_setup": [{"pane": "victim", "command": "cd /srv/lab"}],
+        "boundary_step": "run attacker curl -s https://api.acme.com/token",
+        "props": [],
+        "scripted_exceptions": [],
+        "disclosures": ["Scripted input (zb video record)."],
+        "duration_s": null,
+        "frame_count": null
+    });
+    t.write_text(&directory.join("video.json"), &video.to_string());
+    let lines = vec![
+        req_line(
+            json!(1),
+            "tools/call",
+            json!({"name": "set_poc", "arguments": {"ref": "x", "part": "record", "tier": "A", "verdict": "PASS", "versionDigest": "acme-api 1.2.3", "sectionsFile": "sections.json", "checklistFile": "checklist.json", "inFinding": true}}),
+        ),
+        req_line(
+            json!(2),
+            "tools/call",
+            json!({"name": "set_poc", "arguments": {"ref": "x", "part": "section", "section": "steps", "file": "steps.txt", "inFinding": true}}),
+        ),
+        req_line(
+            json!(3),
+            "tools/call",
+            json!({"name": "set_video", "arguments": {"ref": "x", "fromFile": "video.json", "inFinding": true}}),
+        ),
+    ];
+    let (code, responses, stderr) = run_mcp(&t, &lines);
+    assert_eq!(code, 0, "stderr: {}", stderr);
+    for (i, response) in responses.iter().enumerate() {
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "call {}: {}",
+            i + 1,
+            response
+        );
+    }
+    let shown = t.zb_ok(&["finding", "show", "x"]);
+    assert!(shown.contains("Steps from a file."), "{}", shown);
+}

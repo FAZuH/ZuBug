@@ -556,3 +556,29 @@ fn test_discord_hook_next_flags_video_review_rework() {
         body_text
     );
 }
+
+#[test]
+fn the_internal_marker_does_not_reach_a_hook_child() {
+    let t = T::new();
+    setup_finding(&t);
+    let script = write_executable(
+        &t,
+        "hook-env.sh",
+        "#!/bin/sh\ncat > /dev/null\nenv > \"$HOOK_CAPTURE_ENV\"\nexit 0\n",
+    );
+    let env_path = t.tmp.join("hook-env.txt");
+    write_hooks_config(
+        &t,
+        json!([{"event": "finding_set", "type": "command", "command": [script.display().to_string()]}]),
+    );
+    let env = [("HOOK_CAPTURE_ENV", env_path.display().to_string())];
+    let env_refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (code, _out, err) = t.run_env(&["finding", "set", "cache-poison", "state=poc"], &env_refs);
+    assert_eq!(code, 0, "{}", err);
+    let env_text = fs::read_to_string(&env_path).expect("hook env capture");
+    assert!(
+        !env_text.lines().any(|l| l.starts_with("ZB_MCP_INTERNAL=")),
+        "marker leaked to hook child: {}",
+        env_text
+    );
+}

@@ -71,9 +71,10 @@ fn point_store_at(t: &T, ws: &Path) {
     fs::write(t.root.join("config.json"), config.to_string()).unwrap();
 }
 
-/// `zb` without `--root`, finding the store the way a shell would.
+/// `zb` without `--root`, finding the store the way a shell would, and
+/// without the internal MCP marker so a direct call is refused.
 fn zb_in(t: &T, args: &[&str], cwd: &Path) -> (i32, String, String) {
-    t.run_cwd(args, cwd, false)
+    t.run_cwd_direct(args, cwd, false)
 }
 
 fn server_workspace(t: &T) -> PathBuf {
@@ -88,6 +89,10 @@ fn refusal(command: &str, advice: &str) -> String {
     )
 }
 
+fn internal_refusal(command: &str, advice: &str) -> String {
+    format!("zb: \"{command}\" is an internal command; {advice}\n")
+}
+
 #[test]
 fn a_write_in_a_server_workspace_is_refused_and_names_the_tool() {
     let t = T::new();
@@ -99,9 +104,28 @@ fn a_write_in_a_server_workspace_is_refused_and_names_the_tool() {
     assert_eq!(code, 1, "{out} {err}");
     assert_eq!(
         err,
-        refusal(
-            "program add",
-            "Use the MCP tool add_program."
+        internal_refusal("program add", "Use the MCP tool add_program.")
+    );
+}
+
+#[test]
+fn a_record_command_is_refused_in_a_local_store() {
+    let t = T::new();
+    t.init();
+
+    let (code, out, err) = t.run_opts_direct(
+        &["platform", "add", "one", "--name", "One"],
+        true,
+        None,
+        &[],
+    );
+
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(
+        err,
+        internal_refusal(
+            "platform add",
+            "Use the MCP tool add_platform (admin toolset)."
         )
     );
 }
@@ -117,44 +141,41 @@ fn a_read_in_a_server_workspace_is_refused() {
     assert_eq!((code, out.as_str()), (1, ""));
     assert_eq!(
         err,
-        refusal("finding list", "Use the MCP tool list_findings.")
+        internal_refusal("finding list", "Use the MCP tool list_findings.")
     );
 }
 
 #[test]
-fn a_command_without_a_tool_says_to_run_it_on_the_server() {
+fn a_finding_remote_command_names_what_replaces_it() {
     let t = T::new();
     t.init();
     let ws = server_workspace(&t);
 
-    let (code, _out, err) = zb_in(&t, &["import", "records", "old.json"], &ws);
+    let (code, _out, err) = zb_in(&t, &["finding", "remote"], &ws);
 
-    assert_eq!(code, 1);
     assert_eq!(
-        err,
-        refusal(
-            "import records",
-            "No MCP tool does this: run it on the server."
+        (code, err),
+        (
+            1,
+            refusal("finding remote", "Use zb file pull and zb file push.")
         )
     );
 }
 
 #[test]
-fn a_finding_sync_command_names_what_replaces_it() {
+fn finding_git_commands_are_internal_and_name_commit_finding() {
     let t = T::new();
     t.init();
-    let ws = server_workspace(&t);
 
-    for (command, advice) in [
-        ("finding git-init", "Use the MCP tool commit_finding."),
-        ("finding commit", "Use the MCP tool commit_finding."),
-        ("finding sync-setup", "Use zb file pull and zb file push."),
-        ("finding remote", "Use zb file pull and zb file push."),
-    ] {
+    for command in ["finding git-init", "finding commit"] {
         let args: Vec<&str> = command.split(' ').collect();
-        let (code, _out, err) = zb_in(&t, &args, &ws);
+        let (code, _out, err) = t.run_opts_direct(&args, true, None, &[]);
 
-        assert_eq!((code, err), (1, refusal(command, advice)));
+        assert_eq!(code, 1);
+        assert_eq!(
+            err,
+            internal_refusal(command, "Use the MCP tool commit_finding.")
+        );
     }
 }
 
@@ -179,7 +200,9 @@ fn every_refused_command_leaves_the_store_untouched() {
         .iter()
         .zip(&runs)
         .filter(|(leaf, (code, err))| {
-            *code != 1 || !err.contains(&format!("\"{leaf}\" would use the local store"))
+            *code != 1
+                || !(err.contains(&format!("\"{leaf}\" is an internal command"))
+                    || err.contains(&format!("\"{leaf}\" would use the local store")))
         })
         .map(|(leaf, _)| *leaf)
         .collect();
@@ -214,7 +237,8 @@ fn commands_about_this_machine_still_run_in_a_server_workspace() {
                 args.push("--no-such-option");
             }
             let empty = t.tmp.join("empty-path").display().to_string();
-            let (_code, _out, err) = t.run_opts(&args, false, Some(&ws), &[("PATH", &empty)]);
+            let (_code, _out, err) =
+                t.run_opts_direct(&args, false, Some(&ws), &[("PATH", &empty)]);
             err.contains("would use the local store")
         })
         .collect();
@@ -232,11 +256,11 @@ fn an_ssh_entry_makes_a_server_workspace() {
         json!(["ssh", "hunt-host", "ZUBUG_DATA=/srv/zubug-store zb mcp"]),
     );
 
-    let (code, _out, err) = zb_in(&t, &["status"], &ws);
+    let (code, _out, err) = zb_in(&t, &["finding", "remote"], &ws);
 
     assert_eq!(code, 1);
     assert!(
-        err.starts_with("zb: this workspace uses the server at hunt-host; \"status\""),
+        err.starts_with("zb: this workspace uses the server at hunt-host; \"finding remote\""),
         "{err}"
     );
 }
@@ -249,7 +273,7 @@ fn the_workspace_is_found_from_a_folder_below_it() {
     let below = ws.join("notes/today");
     fs::create_dir_all(&below).unwrap();
 
-    let (code, _out, err) = zb_in(&t, &["doctor"], &below);
+    let (code, _out, err) = zb_in(&t, &["finding", "remote"], &below);
 
     assert_eq!(code, 1);
     assert!(err.contains("would use the local store"), "{err}");
@@ -265,8 +289,8 @@ fn the_stores_own_workspace_counts_from_any_folder() {
     fs::create_dir_all(&elsewhere).unwrap();
     let store = t.root.display().to_string();
 
-    let (code, _out, err) = t.run_opts(
-        &["program", "list"],
+    let (code, _out, err) = t.run_opts_direct(
+        &["finding", "remote"],
         false,
         Some(&elsewhere),
         &[("ZUBUG_DATA", &store)],
@@ -285,7 +309,7 @@ fn a_disabled_server_entry_is_ignored() {
         {"type": "local", "command": proxy_command(URL), "disabled": true}}}});
     write_config(&ws, &config.to_string());
 
-    let (code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+    let (code, _out, err) = zb_in(&t, &["doctor"], &ws);
 
     assert_eq!(code, 0, "{err}");
 }
@@ -301,7 +325,7 @@ fn another_mcp_servers_proxy_is_not_zbs() {
     }}});
     write_config(&ws, &config.to_string());
 
-    let (code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+    let (code, _out, err) = zb_in(&t, &["doctor"], &ws);
 
     assert_eq!(code, 0, "{err}");
 }
@@ -314,22 +338,48 @@ fn a_local_entry_or_no_entry_keeps_the_local_store() {
     register(&local, local_command());
     let bare = workspace(&t, "bare");
 
-    let (first, _out, first_err) = zb_in(&t, &["platform", "add", "one", "--name", "One"], &local);
-    let (second, _out, second_err) = zb_in(&t, &["platform", "add", "two", "--name", "Two"], &bare);
+    let (first, _out, first_err) = zb_in(&t, &["doctor"], &local);
+    let (second, _out, second_err) = zb_in(&t, &["doctor"], &bare);
 
     assert_eq!((first, second), (0, 0), "{first_err} {second_err}");
 }
 
 #[test]
-fn root_targets_a_local_store_on_purpose() {
+fn root_does_not_bypass_the_record_refusal() {
     let t = T::new();
     t.init();
     let ws = server_workspace(&t);
     point_store_at(&t, &ws);
 
-    let (code, _out, err) = t.run_cwd(&["platform", "add", "one", "--name", "One"], &ws, true);
+    let (code, _out, err) =
+        t.run_cwd_direct(&["platform", "add", "one", "--name", "One"], &ws, true);
+
+    assert_eq!(code, 1);
+    assert_eq!(
+        err,
+        internal_refusal(
+            "platform add",
+            "Use the MCP tool add_platform (admin toolset)."
+        )
+    );
+}
+
+#[test]
+fn root_targets_a_local_store_for_finding_remote() {
+    let t = T::new();
+    t.init();
+    let ws = server_workspace(&t);
+    point_store_at(&t, &ws);
+    t.zb_ok(&["platform", "add", "hackerone", "--name", "HackerOne"]);
+    t.zb_ok(&["program", "add", "hackerone/acme"]);
+    t.zb_ok(&["finding", "new", "hackerone/acme/x", "--title", "X"]);
+    t.zb_ok(&["finding", "git-init", "hackerone/acme/x"]);
+    t.zb_ok(&["config", "set", "server.port=8765"]);
+
+    let (code, out, err) = t.run_cwd_direct(&["finding", "remote", "hackerone/acme/x"], &ws, true);
 
     assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "http://127.0.0.1:8765/git/hackerone/acme/x");
 }
 
 #[test]
@@ -338,10 +388,13 @@ fn an_empty_root_is_not_an_override() {
     t.init();
     let ws = server_workspace(&t);
 
-    let (code, _out, err) = zb_in(&t, &["--root=", "program", "list"], &ws);
+    let (code, _out, err) = zb_in(&t, &["--root=", "finding", "remote"], &ws);
 
     assert_eq!(code, 1);
-    assert!(err.contains("would use the local store"), "{err}");
+    assert_eq!(
+        err,
+        refusal("finding remote", "Use zb file pull and zb file push.")
+    );
 }
 
 fn assert_cannot_tell(run: (i32, String, String), file: &str) {
@@ -355,8 +408,8 @@ fn assert_cannot_tell(run: (i32, String, String), file: &str) {
     assert!(err.contains("--root DIR"), "{err}");
 }
 
-fn add_platform_in(t: &T, ws: &Path) -> (i32, String, String) {
-    zb_in(t, &["platform", "add", "one", "--name", "One"], ws)
+fn remote_in(t: &T, ws: &Path) -> (i32, String, String) {
+    zb_in(t, &["finding", "remote"], ws)
 }
 
 #[test]
@@ -366,7 +419,7 @@ fn an_unreadable_workspace_config_is_not_taken_for_local() {
     let ws = workspace(&t, "ws");
     write_config(&ws, &commented_server_config());
 
-    assert_cannot_tell(add_platform_in(&t, &ws), "opencode.json");
+    assert_cannot_tell(remote_in(&t, &ws), "opencode.json");
 }
 
 #[test]
@@ -376,12 +429,12 @@ fn a_server_entry_in_jsonc_alone_is_found() {
     let ws = workspace(&t, "ws");
     write_project_file(&ws, "opencode.jsonc", &server_config());
 
-    let (code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+    let (code, _out, err) = zb_in(&t, &["finding", "remote"], &ws);
 
     assert_eq!(code, 1);
     assert_eq!(
         err,
-        refusal("program list", "Use the MCP tool list_records.")
+        refusal("finding remote", "Use zb file pull and zb file push.")
     );
 }
 
@@ -393,12 +446,12 @@ fn a_server_entry_in_jsonc_beside_a_local_json_is_found() {
     register(&ws, local_command());
     write_project_file(&ws, "opencode.jsonc", &server_config());
 
-    let (code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+    let (code, _out, err) = zb_in(&t, &["finding", "remote"], &ws);
 
     assert_eq!(code, 1);
     assert_eq!(
         err,
-        refusal("program list", "Use the MCP tool list_records.")
+        refusal("finding remote", "Use zb file pull and zb file push.")
     );
 }
 
@@ -409,7 +462,7 @@ fn a_commented_jsonc_that_names_zb_is_not_taken_for_local() {
     let ws = workspace(&t, "ws");
     write_project_file(&ws, "opencode.jsonc", &commented_server_config());
 
-    assert_cannot_tell(add_platform_in(&t, &ws), "opencode.jsonc");
+    assert_cannot_tell(remote_in(&t, &ws), "opencode.jsonc");
 }
 
 #[test]
@@ -420,7 +473,7 @@ fn a_commented_jsonc_that_names_zb_beside_a_local_json_is_not_taken_for_local() 
     register(&ws, local_command());
     write_project_file(&ws, "opencode.jsonc", &commented_server_config());
 
-    assert_cannot_tell(add_platform_in(&t, &ws), "opencode.jsonc");
+    assert_cannot_tell(remote_in(&t, &ws), "opencode.jsonc");
 }
 
 #[test]
@@ -431,7 +484,7 @@ fn a_jsonc_that_cannot_hold_a_zb_entry_is_ignored() {
     register(&ws, local_command());
     write_project_file(&ws, "opencode.jsonc", COMMENTED_WITHOUT_ZB);
 
-    let (code, _out, err) = add_platform_in(&t, &ws);
+    let (code, _out, err) = zb_in(&t, &["doctor"], &ws);
 
     assert_eq!(code, 0, "{err}");
 }
@@ -443,7 +496,7 @@ fn a_commented_json_that_cannot_hold_a_zb_entry_is_ignored() {
     let ws = workspace(&t, "ws");
     write_config(&ws, COMMENTED_WITHOUT_ZB);
 
-    let (code, _out, err) = add_platform_in(&t, &ws);
+    let (code, _out, err) = zb_in(&t, &["doctor"], &ws);
 
     assert_eq!(code, 0, "{err}");
 }
@@ -457,8 +510,8 @@ fn an_unreadable_store_config_is_not_taken_for_no_server() {
     fs::create_dir_all(&elsewhere).unwrap();
     let store = t.root.display().to_string();
 
-    let run = t.run_opts(
-        &["program", "list"],
+    let run = t.run_opts_direct(
+        &["finding", "remote"],
         false,
         Some(&elsewhere),
         &[("ZUBUG_DATA", &store)],
@@ -518,7 +571,7 @@ fn a_server_entry_edited_by_hand_still_counts() {
         .iter()
         .filter_map(|(entry, server)| {
             write_config(&ws, &config_with(entry.clone()));
-            let (_code, _out, err) = zb_in(&t, &["program", "list"], &ws);
+            let (_code, _out, err) = zb_in(&t, &["finding", "remote"], &ws);
             let expected = format!("zb: this workspace uses the server at {server}; ");
             (!err.starts_with(&expected)).then(|| format!("{entry}: {err}"))
         })
@@ -533,10 +586,10 @@ fn help_is_still_shown_in_a_server_workspace() {
     t.init();
     let ws = server_workspace(&t);
 
-    let (code, out, err) = zb_in(&t, &["program", "add", "--help"], &ws);
+    let (code, out, err) = zb_in(&t, &["init", "--help"], &ws);
 
     assert_eq!(code, 0, "{err}");
-    assert!(out.starts_with("usage: zb program add"), "{out}");
+    assert!(out.starts_with("usage: zb init"), "{out}");
 }
 
 #[test]
@@ -548,7 +601,10 @@ fn a_help_flag_used_as_a_value_does_not_skip_the_check() {
     let (code, _out, err) = zb_in(&t, &["wiki", "note", "add", "xss", "--text", "-h"], &ws);
 
     assert_eq!(code, 1);
-    assert!(err.contains("would use the local store"), "{err}");
+    assert_eq!(
+        err,
+        internal_refusal("wiki note add", "Use the MCP tool add_wiki_note.")
+    );
 }
 
 /// A running `zb mcp`, spoken to one JSON-RPC line at a time.
@@ -742,13 +798,13 @@ fn the_admin_url_keeps_admin_adds_programs_and_reaches_add_program_on_the_server
     assert_eq!(added["result"]["isError"], json!(false), "{added}");
 }
 
-/// Commands that read or write records: refused in a server workspace.
+/// Commands that read or write records, refused unless an MCP tool call runs
+/// them, plus `finding remote`, refused in a server workspace.
 const REFUSED: &[&str] = &[
     "agent events",
     "agent status",
     "check finding",
     "compliance set",
-    "doctor",
     "evidence check",
     "evidence package",
     "finding artifact list",
@@ -757,7 +813,6 @@ const REFUSED: &[&str] = &[
     "finding commit",
     "finding git-init",
     "finding list",
-    "finding migrate",
     "finding new",
     "finding notify-check",
     "finding notify-record",
@@ -768,7 +823,6 @@ const REFUSED: &[&str] = &[
     "finding set",
     "finding show",
     "finding stats",
-    "finding sync-setup",
     "finding video-check",
     "gate check",
     "hunt add",
@@ -776,8 +830,6 @@ const REFUSED: &[&str] = &[
     "hunt list",
     "hunt set",
     "hunt show",
-    "import policies",
-    "import records",
     "ledger add",
     "ledger search",
     "path",
@@ -825,14 +877,18 @@ const RUNS: &[&str] = &[
     "config set",
     "config show",
     "cvss score",
+    "doctor",
     "file pull",
     "file push",
     "file status",
+    "finding migrate",
     "gc dedup",
     "gc plan",
     "gc register",
     "gc registry list",
     "gc sweep",
+    "import policies",
+    "import records",
     "init",
     "mcp connect",
     "mcp proxy",
@@ -852,3 +908,49 @@ const RUNS: &[&str] = &[
     "workspace move",
     "workspace show",
 ];
+
+#[test]
+fn help_hides_record_commands_and_refuses_their_help() {
+    let t = T::new();
+    t.init();
+
+    let (code, out, err) = t.run_opts_direct(&["--help"], true, None, &[]);
+    assert_eq!(code, 0, "{err}");
+    for hidden in [
+        "platform", "vendor", "program", "hunt", "report", "poc", "check", "agent",
+    ] {
+        assert!(!out.contains(hidden), "top help lists {hidden}: {out}");
+    }
+    for visible in [
+        "init", "finding", "video", "import", "doctor", "schema", "wiki", "file",
+    ] {
+        assert!(out.contains(visible), "top help omits {visible}: {out}");
+    }
+
+    let (code, out, err) = t.run_opts_direct(&["finding", "--help"], true, None, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("finding subcommands: remote"), "{out}");
+    assert!(!out.contains("list"), "{out}");
+    assert!(!out.contains("stage records"), "{out}");
+
+    let (code, out, err) = t.run_opts_direct(&["wiki", "--help"], true, None, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("note"), "{out}");
+
+    let (code, out, err) = t.run_opts_direct(&["finding", "list", "--help"], true, None, &[]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(
+        err,
+        internal_refusal("finding list", "Use the MCP tool list_findings.")
+    );
+
+    let (code, out, err) = t.run_opts_direct(&["platform", "--help"], true, None, &[]);
+    assert_eq!((code, out.as_str()), (1, ""));
+    assert_eq!(
+        err,
+        internal_refusal(
+            "platform",
+            "Use the MCP tools add_platform (admin toolset), get_record, list_records."
+        )
+    );
+}

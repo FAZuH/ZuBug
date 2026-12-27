@@ -349,7 +349,17 @@ fn help_text(usage: &str, name: &str, extra: &str) -> String {
 }
 
 fn top_help() -> String {
-    "usage: zb [-h] {init,path,platform,vendor,program,hunt,finding,report,compliance,poc,video,receipt,stages,ledger,policy,snapshot,gate,evidence,check,import,doctor,schema,config,status,workspace,cvss,wiki,mcp,serve,auth,account,agent,gc,file} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n".to_string()
+    let mut commands: Vec<&str> = vec![];
+    for leaf in CLI_LEAVES {
+        if HIDDEN_LEAVES.contains(leaf) || server_guard::is_record_leaf(leaf) {
+            continue;
+        }
+        if !commands.contains(&leaf[0]) {
+            commands.push(leaf[0]);
+        }
+    }
+    let commands = commands.join(",");
+    format!("usage: zb [-h] {{{commands}}} ...\n\nWrite, validate and locate records in a plain-file bug-bounty store.\n\noptions:\n  -h, --help            show this help message and exit\n  --root PATH           store root (default: $ZUBUG_DATA, nearest .zubug marker, $XDG_DATA_HOME/zubug, or ~/.local/share/zubug)\n")
 }
 
 fn group_help(group: &str) -> String {
@@ -357,17 +367,14 @@ fn group_help(group: &str) -> String {
     for leaf in CLI_LEAVES
         .iter()
         .filter(|leaf| leaf.len() > 1 && leaf[0] == group)
-        .filter(|leaf| !HIDDEN_LEAVES.contains(leaf))
+        .filter(|leaf| !HIDDEN_LEAVES.contains(leaf) && !server_guard::is_record_leaf(leaf))
     {
         if !subs.contains(&leaf[1]) {
             subs.push(leaf[1]);
         }
     }
     let subs = subs.join(", ");
-    let mut about = format!("{} subcommands: {}", group, subs);
-    if group == "finding" {
-        about.push_str("\n\nstage records: zb {report,compliance,poc,video,receipt,stages}");
-    }
+    let about = format!("{} subcommands: {}", group, subs);
     help_text(
         &format!("{} [-h] {{subcommand}} ...", group),
         &about,
@@ -453,12 +460,10 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
         )));
     };
     let store = Store::new(resolve_root(root_arg.as_deref()));
-    if root_arg
+    let root_override = root_arg
         .as_deref()
-        .map_or(true, |root| root.trim().is_empty())
-    {
-        zb(server_guard::check(&store, verb, &cleaned))?;
-    }
+        .map_or(false, |root| !root.trim().is_empty());
+    zb(server_guard::check(&store, verb, &cleaned, root_override))?;
     match command.as_str() {
         "init" => {
             let spec = Spec {
@@ -1319,29 +1324,6 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("note"),
             ))
         }
-        ("finding", "sync-setup") => {
-            let spec = Spec {
-                values: &["url", "remote-name"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(
-                    &cmd_path,
-                    "ref [--url URL] [--remote-name NAME]",
-                    "  --url URL            override the git endpoint origin (default: server.origin or server.bind/port)\n  --remote-name NAME   git remote name to add or check (default: host)\n\nclone or add the git endpoint remote for a finding and fetch (native git sync)\n",
-                ),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["ref"])?;
-            zb(cmd_finding_sync_setup(
-                store,
-                &parsed.pos[0],
-                parsed.get("remote-name"),
-                parsed.get("url"),
-            ))
-        }
         ("finding", "remote") => {
             let spec = Spec {
                 values: &["url"],
@@ -1354,7 +1336,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 leaf_help(
                     &cmd_path,
                     "ref [--url URL]",
-                    "print the zb serve git URL for a finding (git remote add / sync-setup consume it)\n",
+                    "print the zb serve git URL for a finding (git remote add consumes it)\n",
                 ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
@@ -2756,6 +2738,7 @@ error.
 }
 
 pub fn run() -> i32 {
+    server_guard::take_internal_marker();
     stages::set_form_hooks(check::form_scan_outcome, check::form_step_commands);
     store::set_event_dispatch_hook(hooks::dispatch_hooks);
     install_broken_pipe_hook();
@@ -2876,6 +2859,7 @@ impl zb_mcp::ToolExecutor for CurrentExeExecutor {
         let exe = std::env::current_exe()
             .map_err(|e| format!("zb mcp: cannot locate current executable: {}", e))?;
         let mut cmd = std::process::Command::new(exe);
+        cmd.env(server_guard::INTERNAL_ENV, "1");
         cmd.args(argv)
             .stdin(if input.is_some() {
                 std::process::Stdio::piped()

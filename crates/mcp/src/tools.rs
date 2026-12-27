@@ -502,15 +502,33 @@ fn read_snapshot(a: &Args) -> Result<Plan, String> {
 fn get_record(a: &Args) -> Result<Plan, String> {
     let kind = text(a, "kind");
     if kind == "schema" {
+        reject(a, &["refs"], "kind=schema")?;
         return Ok(run("schema", take(a, &["ref=recordType"])));
     }
+    if kind == "price" {
+        let refs = match (a.get("ref"), a.get("refs")) {
+            (Some(_), Some(_)) => return Err("pass `ref` or `refs`, not both".to_string()),
+            (Some(Value::String(reference)), None) => vec![reference.clone()],
+            (None, Some(Value::Array(items))) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect(),
+            _ => return Err("kind=price needs `ref` or `refs`".to_string()),
+        };
+        if refs.is_empty() {
+            return Err("kind=price needs `ref` or `refs`".to_string());
+        }
+        let mut args = Args::new();
+        args.insert("refs".to_string(), json!(refs));
+        return Ok(run("finding_price", args));
+    }
+    reject(a, &["refs"], &format!("kind={}", kind))?;
     need(a, &["ref"], kind)?;
     let (op, args) = match kind {
         "program" => ("program_show", take(a, &["ref"])),
         "policy" => ("policy_show", take(a, &["ref=program"])),
         "hunt" => ("hunt_show", take(a, &["ref"])),
         "finding" => ("finding_show", take(a, &["ref"])),
-        "price" => ("finding_price", take(a, &["ref"])),
         "vendor" => ("vendor_show", take(a, &["ref=id"])),
         _ => ("platform_show", take(a, &["ref=id"])),
     };
@@ -637,7 +655,12 @@ fn update_finding(a: &Args) -> Result<Plan, String> {
         calls.push(call("finding_set", take(a, &["ref", "set=kv"])));
     }
     if a.contains_key("attach") {
-        calls.push(call("finding_attach", take(a, &["ref", "attach=files"])));
+        calls.push(call(
+            "finding_attach",
+            take(a, &["ref", "attach=files", "ownFiles", "inFinding"]),
+        ));
+    } else if a.contains_key("ownFiles") || a.contains_key("inFinding") {
+        return Err("pass `attach` to use `ownFiles` or `inFinding`".to_string());
     }
     if calls.is_empty() {
         return Err("pass `set`, `attach` or both".to_string());
@@ -646,8 +669,13 @@ fn update_finding(a: &Args) -> Result<Plan, String> {
 }
 
 fn attach_file(a: &Args) -> Result<Plan, String> {
-    let args = take(a, &["ref", "files"]);
-    Ok(run("finding_attach", with(args, "ownFiles", json!(true))))
+    let args = take(a, &["ref", "files", "ownFiles", "inFinding"]);
+    let args = if args.contains_key("ownFiles") {
+        args
+    } else {
+        with(args, "ownFiles", json!(true))
+    };
+    Ok(run("finding_attach", args))
 }
 
 fn commit_finding(a: &Args) -> Result<Plan, String> {
@@ -687,9 +715,10 @@ fn set_poc(a: &Args) -> Result<Plan, String> {
                 "checklist",
                 "evidence",
                 "deviations",
+                "inFinding",
             ],
         ),
-        "section" => ("poc_section", &["section", "text", "file"]),
+        "section" => ("poc_section", &["section", "text", "file", "inFinding"]),
         "checklist" => (
             "poc_checklist",
             &["item=n", "status", "itemEvidence=evidence"],
@@ -716,6 +745,7 @@ fn set_poc(a: &Args) -> Result<Plan, String> {
         "item",
         "status",
         "itemEvidence",
+        "inFinding",
     ]
     .into_iter()
     .filter(|n| !own.contains(n))
@@ -743,7 +773,17 @@ fn set_video(a: &Args) -> Result<Plan, String> {
     one_of(a, "script", "fromFile")?;
     Ok(run(
         "video_set",
-        take(a, &["ref", "fromFile", "script", "durationS", "frameCount"]),
+        take(
+            a,
+            &[
+                "ref",
+                "fromFile",
+                "script",
+                "durationS",
+                "frameCount",
+                "inFinding",
+            ],
+        ),
     ))
 }
 
@@ -818,7 +858,7 @@ const ADMIN_PROGRAMS: &[Toolset] = &[Toolset::Admin, Toolset::Programs];
 static TOOLS: &[Tool] = &[
     // Default: reads.
     tool("get_record", CORE, READ, "Read one record by ref. kind=price resolves a finding's bounty; kind=policy takes a program ref; kind=schema takes a record type. A long record continues from offset, in characters.",
-        &[e("kind", RECORD_KINDS).req(), s("ref"), OFFSET], get_record),
+        &[e("kind", RECORD_KINDS).req(), s("ref"), l("refs").about("several refs for kind=price"), OFFSET], get_record),
     tool("list_snapshots", CORE, READ, "List a program's or platform's saved snapshots: kind, name, source, fetched_at, hash, sizes and kept versions. Returns one page.",
         &[s("program"), s("platform"), LIMIT, OFFSET], list_snapshots),
     tool("read_snapshot", CORE, READ, "Read a saved snapshot's text or HTML by kind and name, optionally one older version. Long bodies continue from offset, in characters.",
@@ -846,7 +886,7 @@ static TOOLS: &[Tool] = &[
 
     // Default: writes.
     tool("add_ledger_entry", CORE, WRITE, "Append a prior-work ledger entry so nobody repeats it. Search first with search_records.",
-        &[s("target").req(), e("verdict", &["finding", "rejected", "duplicate", "provisional", "partial", "escalated", "not_escalated"]).req(), s("component"), s("entry"), s("sink"), s("rootCause"), s("cwe"), s("impact"), s("prereqs"), s("reason"), s("program"), s("finding"), s("hunt"), s("source")],
+        &[s("target").req(), e("verdict", &["finding", "rejected", "duplicate", "provisional", "partial", "escalated", "not_escalated"]).req(), s("component"), s("entry"), s("sink"), s("rootCause"), s("cwe"), s("impact"), s("prereqs"), s("reason"), s("program"), s("finding"), s("hunt"), s("source"), s("extra").about("raw extra fields as a JSON object")],
         |a| Ok(run("ledger_add", a.clone()))),
     tool("run_gate", CORE, WRITE_OPEN, "Check a program (or one asset) is workable; writes the verdict. PASS, BLOCKED, RULED_OUT, BY_HAND are results; only PASS passes. Asks GitHub if a repo is archived: read warnings. live=true also reads live scope (submission day).",
         &[s("program").req(), s("asset"), s("assetFrom").about("finding:<ref> or hunt:<ref>"), i("maxAgeDays").or(Dflt::I(30)), b("live")],
@@ -862,9 +902,9 @@ static TOOLS: &[Tool] = &[
         &[s("path").req(), s("title").req(), s("hunt"), s("state"), s("asset")],
         |a| Ok(run("finding_new", a.clone()))),
     tool("update_finding", CORE, WRITE, "Set finding fields (set) or link evidence files into attachments/ (attach). For CVSS set severity.type=cvss, severity.version and severity.vector; the score is derived.",
-        &[s("ref").req(), l("set").about("key=value"), l("attach").about("file paths; over HTTP they must be in the finding folder, and a relative one is read from it")], update_finding),
+        &[s("ref").req(), l("set").about("key=value"), l("attach").about("file paths; over HTTP they must be in the finding folder, and a relative one is read from it"), b("ownFiles").about("attach only: refuse a file outside the finding directory"), b("inFinding").about("attach only: read a relative file from the finding directory")], update_finding),
     tool("attach_file", CORE, WRITE_SAME, "Link files that are already inside the finding directory into its attachments/. Changes no finding field.",
-        &[s("ref").req(), l("files").req().about("absolute paths on the server; over HTTP a relative one is read from the finding folder")], attach_file),
+        &[s("ref").req(), l("files").req().about("absolute paths on the server; over HTTP a relative one is read from the finding folder"), b("ownFiles").about("refuse a file outside the finding directory (default true)"), b("inFinding").about("read a relative file from the finding directory")], attach_file),
     tool("commit_finding", CORE, WRITE, "Commit the finding's FORM.md, NOTES.md and POC.mp4 to its local git history, creating the repo if needed.",
         &[s("ref").req(), e("kind", &["form", "notes", "video"]).req(), i("round").about("video only"), s("title"), s("note")], commit_finding),
 
@@ -876,12 +916,12 @@ static TOOLS: &[Tool] = &[
         &[s("ref").req(), i("n"), e("status", &["PASS", "PASS_NOTE", "FLAG", "NA"]), s("evidence"), s("checkedAt"), s("verdict"), i("version")],
         |a| Ok(run("compliance_set", a.clone()))),
     tool("set_poc", STAGES, WRITE, "Write the PoC record. part=record (first write: tier, verdict, versionDigest, sections or sectionsFile, checklist or checklistFile), section (text or file), checklist (item, status) or verdict.",
-        &[s("ref").req(), e("part", POC_PARTS).req(), e("tier", &["A", "B", "needs_validation"]), e("verdict", &["PASS", "BLOCKED", "NEEDS_APPROVAL", "NEGATIVE"]), s("versionDigest"), s("sectionsFile").about("JSON object with one non-empty string for every name listed under section"), s("checklistFile").about("JSON array of 7 objects {n: 1-7 in order, status: pass|NA|fail, evidence: string, may be empty only for NA}"), s("sections").about("the JSON of sectionsFile, as text"), s("checklist").about("the JSON of checklistFile, as text"), l("evidence"), l("deviations"), e("section", &POC_SECTION_NAMES), s("text"), s("file"), i("item").about("1-7"), e("status", &["pass", "NA", "fail"]), s("itemEvidence")], set_poc),
+        &[s("ref").req(), e("part", POC_PARTS).req(), e("tier", &["A", "B", "needs_validation"]), e("verdict", &["PASS", "BLOCKED", "NEEDS_APPROVAL", "NEGATIVE"]), s("versionDigest"), s("sectionsFile").about("JSON object with one non-empty string for every name listed under section"), s("checklistFile").about("JSON array of 7 objects {n: 1-7 in order, status: pass|NA|fail, evidence: string, may be empty only for NA}"), s("sections").about("the JSON of sectionsFile, as text"), s("checklist").about("the JSON of checklistFile, as text"), l("evidence"), l("deviations"), e("section", &POC_SECTION_NAMES), s("text"), s("file"), i("item").about("1-7"), e("status", &["pass", "NA", "fail"]), s("itemEvidence"), b("inFinding").about("record and section only: read files from the finding directory and refuse one outside it")], set_poc),
     tool("set_receipt", STAGES, WRITE, "Write the draft receipt judgment and pin the current FORM version.",
         &[s("ref").req(), s("guidelineScore").about("like 18/18"), l("deviations"), l("flags")],
         |a| Ok(run("receipt_set", a.clone()))),
     tool("set_video", STAGES, WRITE, "Set the video script from JSON text or a JSON file on the server, or the recorded duration and frame count.",
-        &[s("ref").req(), s("script").about("the JSON of fromFile, as text"), s("fromFile"), i("durationS"), i("frameCount")], set_video),
+        &[s("ref").req(), s("script").about("the JSON of fromFile, as text"), s("fromFile"), i("durationS"), i("frameCount"), b("inFinding").about("read fromFile from the finding directory and refuse one outside it")], set_video),
     tool("render_stages", STAGES, WRITE_SAME, "Re-render stage views after editing FORM.md or rebuilding evidence. The set_ tools already render.",
         &[s("ref").req()], |a| Ok(run("stages_generate", a.clone()))),
     tool("package_evidence", STAGES, WRITE, "Build the evidence zip and checksum from the finding's .scratch/evidence. Verify it with check_finding check=evidence.",
@@ -1443,6 +1483,9 @@ pub(crate) fn handle_call(
         for call in &mut plan.calls {
             if find_op(call.op).takes_files() {
                 call.args.insert(ops::IN_FINDING.to_string(), json!(true));
+            }
+            if call.op == "finding_attach" {
+                call.args.insert("ownFiles".to_string(), json!(true));
             }
         }
     }

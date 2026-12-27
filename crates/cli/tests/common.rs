@@ -175,6 +175,7 @@ const ENV_SCRUB_EXACT: &[&str] = &[
     "ZB_LOGIN_BROWSER_CAP_MS",
     "ZB_LOGIN_BROWSER_SETTLE_MS",
     "ZB_LOGIN_BROWSER_LOCK_WAIT_MS",
+    "ZB_MCP_INTERNAL",
     "FAZUH_AGENT_HOME",
     "GITHUB_TOKEN",
     "GH_TOKEN",
@@ -194,6 +195,15 @@ pub fn scrub_path_env(cmd: &mut Command) {
     for name in ENV_SCRUB_EXACT {
         cmd.env_remove(name);
     }
+}
+
+/// The marker an MCP tool call sets on the child it spawns. Tests that run a
+/// record command directly set it too; tests that prove a direct call is
+/// refused leave it out.
+pub const INTERNAL_ENV: &str = "ZB_MCP_INTERNAL";
+
+pub fn internal_marker(cmd: &mut Command) {
+    cmd.env(INTERNAL_ENV, "1");
 }
 
 pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
@@ -283,6 +293,9 @@ impl T {
     pub fn run_cwd(&self, args: &[&str], cwd: &Path, use_root: bool) -> (i32, String, String) {
         self.run_opts(args, use_root, Some(cwd), &[])
     }
+    pub fn run_cwd_direct(&self, args: &[&str], cwd: &Path, use_root: bool) -> (i32, String, String) {
+        self.run_opts_direct(args, use_root, Some(cwd), &[])
+    }
 
     pub fn run_opts(
         &self,
@@ -290,6 +303,27 @@ impl T {
         use_root: bool,
         cwd: Option<&Path>,
         extra_env: &[(&str, &str)],
+    ) -> (i32, String, String) {
+        self.run_opts_with_marker(args, use_root, cwd, extra_env, true)
+    }
+
+    pub fn run_opts_direct(
+        &self,
+        args: &[&str],
+        use_root: bool,
+        cwd: Option<&Path>,
+        extra_env: &[(&str, &str)],
+    ) -> (i32, String, String) {
+        self.run_opts_with_marker(args, use_root, cwd, extra_env, false)
+    }
+
+    fn run_opts_with_marker(
+        &self,
+        args: &[&str],
+        use_root: bool,
+        cwd: Option<&Path>,
+        extra_env: &[(&str, &str)],
+        marker: bool,
     ) -> (i32, String, String) {
         let mut argv: Vec<String> = vec![];
         let has_root = args
@@ -303,6 +337,9 @@ impl T {
         let mut cmd = Command::new(zb_bin());
         cmd.args(&argv);
         isolate_zb_env(&mut cmd, &self.home);
+        if marker {
+            internal_marker(&mut cmd);
+        }
         cmd.current_dir(cwd.unwrap_or(&self.tmp));
         for (k, v) in extra_env {
             cmd.env(k, v);
