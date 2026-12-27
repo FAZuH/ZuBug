@@ -34,6 +34,7 @@ export function fakeCampaignServer() {
     goneSlots: [] as string[],
     slot: { granted: true } as { granted: boolean; reason?: string },
     autoAccept: false,
+    model: undefined as object | null | undefined,
     openRequests: [] as object[],
     decisions: [] as object[],
     requestDeadline: null as string | null,
@@ -147,6 +148,7 @@ export function fakeCampaignServer() {
         limits: mode.limits,
         warn_grace: mode.warnGrace,
         auto_accept: mode.autoAccept,
+        ...(mode.model !== undefined ? { model: mode.model } : {}),
         gone_slots: mode.goneSlots,
         open_requests: listed,
         decisions: mode.decisions.filter((one) => !appliedIds.has((one as { id?: string }).id ?? "")),
@@ -245,13 +247,23 @@ export const forgetProcess = (): void => {
   delete (globalThis as { [key: symbol]: unknown })[Symbol.for("zubug.campaign.runtime.v1")]
 }
 
-export type Sessions = Map<string, { agent?: string; parentID?: string; tokens?: Record<string, unknown> }>
+export type Sessions = Map<
+  string,
+  {
+    agent?: string
+    parentID?: string
+    tokens?: Record<string, unknown>
+    model?: { id: string; providerID: string; variant?: string }
+  }
+>
 
 export interface PluginOptions {
   project?: string
   storage?: MemoryStorage
   sessions?: Sessions
   plugins?: object[]
+  models?: Array<Record<string, unknown>>
+  defaultModel?: { id: string; providerID: string; variant?: string } | null
   env?: Record<string, string | undefined>
   settings?: Record<string, unknown>
   permissions?: Record<string, Array<Record<string, unknown>>>
@@ -300,9 +312,15 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
         }),
       },
       model: {
+        list: async () => ({
+          data: options.models ?? [
+            { id: "m1", providerID: "fake", name: "m1", enabled: true, type: "chat" },
+            { id: "m2", providerID: "fake", name: "m2", enabled: true, type: "chat" },
+          ],
+        }),
         default: async () => {
           if (!readiness.model) throw new Error("model unavailable")
-          return { data: { id: "m1", providerID: "fake" } }
+          return { data: options.defaultModel === undefined ? { id: "m1", providerID: "fake" } : options.defaultModel }
         },
       },
       plugin: {
@@ -350,7 +368,8 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
   const spawn = async (parent: string, child: string, agent = "hunter", id = `call_${child}`): Promise<void> => {
     const input = { agent, description: child, prompt: "hunt" }
     await before(parent, "subagent", input, id)
-    sessions.set(child, { parentID: parent, agent })
+    const parentModel = sessions.get(parent)?.model
+    sessions.set(child, { parentID: parent, agent, ...(parentModel ? { model: parentModel } : {}) })
     await executeAfter({
       sessionID: parent,
       tool: "subagent",

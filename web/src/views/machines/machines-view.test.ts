@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import type { Machine, ModelRef } from "@/lib/machines";
 
-import { MachineRow, MachinesList } from "./machines-view";
+import { MachineDialogBody, MachineRow, MachinesList, withoutError } from "./machines-view";
 
 const modelA: ModelRef = { providerID: "example-provider", id: "example-model-a" };
 const modelB: ModelRef = { providerID: "example-provider", id: "example-model-b", variant: "high" };
@@ -30,8 +30,10 @@ const machine: Machine = {
   stop: null,
 };
 
-const props = {
-  now: Date.parse("2026-01-05T11:35:05Z"),
+const now = Date.parse("2026-01-05T11:35:05Z");
+
+const bodyProps = {
+  now,
   confirming: false,
   busy: false,
   error: "",
@@ -43,8 +45,16 @@ const props = {
   onResume: () => {},
 };
 
+const rowProps = {
+  now,
+  onOpen: () => {},
+};
+
 const modelTrigger = (html: string) =>
   html.match(/<button[^>]*aria-label="Model for hunt-box-1"[^>]*>/)?.[0] ?? "";
+
+const configureButton = (html: string) =>
+  html.match(/<button[^>]*aria-label="Configure hunt-box-1"[^>]*>/)?.[0] ?? "";
 
 const resumeButton = (html: string) => {
   const match = html.match(/<button[^>]*>Resume<\/button>/);
@@ -63,20 +73,18 @@ const switches = (html: string) =>
 const switchFor = (html: string, label: string) => (switches(html) as Record<string, string>)[label] ?? "";
 
 describe("MachineRow", () => {
-  test("shows every problem and warning in the page's words", () => {
-    const html = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
+  test("shows every problem badge in the page's words", () => {
+    const html = renderToStaticMarkup(createElement(MachineRow, { ...rowProps, machine }));
     expect(html).toContain("not checking in");
     expect(html).toContain("wrong zb version");
     expect(html).toContain("no workspace");
     expect(html).toContain("no model");
     expect(html).toContain("context watch not loaded");
-    expect(html).toContain("woken without work");
-    expect(html).toContain("gave up");
     expect(html).not.toMatch(/lane|expired|lapsed/i);
   });
 
   test("shows name, check-in, version and assigned work as plain text", () => {
-    const html = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
+    const html = renderToStaticMarkup(createElement(MachineRow, { ...rowProps, machine }));
     expect(html).toContain("hunt-box-1");
     expect(html).toContain('<time title="2026-01-05T11:30:05Z">5 min ago</time>');
     expect(html).toContain("0.7.0");
@@ -84,10 +92,143 @@ describe("MachineRow", () => {
     expect(html).not.toContain("<a ");
   });
 
+  test("the Configure button names its machine", () => {
+    const html = renderToStaticMarkup(createElement(MachineRow, { ...rowProps, machine }));
+    expect(configureButton(html)).toContain('aria-label="Configure hunt-box-1"');
+    expect(html).toContain(">Configure<");
+  });
+
+  test("the card has no model picker, switches, in-use line, warnings or Resume", () => {
+    const html = renderToStaticMarkup(createElement(MachineRow, { ...rowProps, machine }));
+    expect(html).not.toContain('aria-label="Model for hunt-box-1"');
+    expect(html).not.toContain('role="switch"');
+    expect(html).not.toContain("in use:");
+    expect(html).not.toContain("woken without work");
+    expect(html).not.toContain("gave up");
+    expect(html).not.toContain(">Resume<");
+  });
+
+  test("a machine with no subagent cap shows the no subagent cap badge", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...rowProps,
+        machine: { ...machine, healthy: true, problems: [], subagent_cap: null, work_blocked: "no_subagent_cap" },
+      }),
+    );
+    expect(html).toContain("no subagent cap");
+    expect(html).toContain("Healthy");
+    expect(html).not.toMatch(/lane|expired|lapsed/i);
+  });
+
+  test("unhealthy and excluded machines get no extra badge", () => {
+    for (const work_blocked of ["unhealthy", "excluded"]) {
+      const html = renderToStaticMarkup(
+        createElement(MachineRow, { ...rowProps, machine: { ...machine, work_blocked } }),
+      );
+      expect(html).not.toContain("no subagent cap");
+    }
+  });
+
+  test("a stopped machine shows only the reason on its card", () => {
+    const modelStop = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...rowProps,
+        machine: {
+          ...machine,
+          stop: { reason: "model", since: "2026-01-05T11:20:00Z", detail: "switch failed: model unavailable" },
+        },
+      }),
+    );
+    expect(modelStop).toContain("model stopped working");
+    expect(modelStop).not.toContain("switch failed: model unavailable");
+    expect(modelStop).not.toContain(">Resume<");
+    expect(modelStop).not.toMatch(/lane|expired|lapsed/i);
+    const quotaStop = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...rowProps,
+        machine: {
+          ...machine,
+          stop: { reason: "quota", since: "2026-01-05T11:20:00Z", detail: "quota reached" },
+        },
+      }),
+    );
+    expect(quotaStop).toContain("provider quota ran out");
+    expect(quotaStop).not.toContain("quota reached");
+    expect(quotaStop).not.toContain(">Resume<");
+    expect(quotaStop).not.toMatch(/lane|expired|lapsed/i);
+  });
+
+  test("duplicate problem codes still render one badge each", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineRow, { ...rowProps, machine: { ...machine, problems: ["model", "model"] } }),
+    );
+    expect(html.match(/no model/g)?.length).toBe(2);
+  });
+
+  test("the machine name and its labels spell out hidden characters", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineRow, { ...rowProps, machine: { ...machine, name: "box\u202e-1" } }),
+    );
+    expect(html).not.toContain("\u202e");
+    expect(html).toContain('aria-label="Configure boxU+202E-1"');
+    expect(html).toContain("boxU+202E-1");
+  });
+
+  test("the list renders prototype-like machine names", () => {
+    const names = ["__proto__", "constructor", "toString"];
+    const machines = names.map((name) => ({ ...machine, name }));
+    const html = renderToStaticMarkup(
+      createElement(MachinesList, {
+        machines,
+        now,
+        onOpen: () => {},
+      }),
+    );
+    for (const name of names) expect(html).toContain(name);
+    expect(html).toContain('aria-label="Configure __proto__"');
+    expect(html).not.toContain("function");
+  });
+});
+
+describe("withoutError", () => {
+  test("drops only the closed machine's error and keeps the rest", () => {
+    const errors = new Map([
+      ["hunt-box-1", "Could not change auto accept."],
+      ["hunt-box-2", "Could not change excluded."],
+    ]);
+    const next = withoutError(errors, "hunt-box-1");
+    expect(next.has("hunt-box-1")).toBe(false);
+    expect(next.get("hunt-box-2")).toBe("Could not change excluded.");
+    expect(withoutError(next, "hunt-box-1")).toBe(next);
+    expect(withoutError(errors, null)).toBe(errors);
+  });
+});
+
+describe("MachineDialogBody", () => {
+  test("shows the model picker, in-use line, switches and warnings", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: { ...machine, model: modelB, current_model: modelA },
+      }),
+    );
+    expect(modelTrigger(html)).toContain('aria-label="Model for hunt-box-1"');
+    expect(html).toContain("in use:");
+    expect(html).toContain("example-provider/example-model-a");
+    expect(switchFor(html, "Auto accept for hunt-box-1")).not.toBe("");
+    expect(switchFor(html, "Excluded for hunt-box-1")).not.toBe("");
+    expect(html).toContain("woken without work");
+    expect(html).toContain("gave up");
+    expect(html).not.toMatch(/lane|expired|lapsed/i);
+  });
+
   test("the auto accept control is a switch with the machine's state", () => {
-    const off = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
+    const off = renderToStaticMarkup(createElement(MachineDialogBody, { ...bodyProps, machine }));
     const on = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, auto_accept: true, healthy: true, problems: [] } }),
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: { ...machine, auto_accept: true, healthy: true, problems: [] },
+      }),
     );
     const autoOff = switchFor(off, "Auto accept for hunt-box-1");
     const autoOn = switchFor(on, "Auto accept for hunt-box-1");
@@ -101,12 +242,11 @@ describe("MachineRow", () => {
     expect(autoOn).not.toContain("bg-muted");
     expect(switchFor(off, "Excluded for hunt-box-1")).toContain('aria-checked="false"');
     expect(switchFor(on, "Excluded for hunt-box-1")).toContain('aria-checked="false"');
-    expect(on).toContain("Healthy");
   });
 
   test("the excluded control is its own switch and sends no confirmation", () => {
     const excluded = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, excluded: true } }),
+      createElement(MachineDialogBody, { ...bodyProps, machine: { ...machine, excluded: true } }),
     );
     const tag = switchFor(excluded, "Excluded for hunt-box-1");
     expect(tag).toContain('aria-checked="true"');
@@ -117,90 +257,100 @@ describe("MachineRow", () => {
   });
 
   test("turning auto accept on shows the inline confirmation", () => {
-    const html = renderToStaticMarkup(createElement(MachineRow, { ...props, machine, confirming: true }));
+    const html = renderToStaticMarkup(
+      createElement(MachineDialogBody, { ...bodyProps, machine, confirming: true }),
+    );
     expect(html).toContain("Allow auto accept for hunt-box-1?");
     expect(html).toContain("Turn on");
     expect(html).toContain("Cancel");
     const on = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, auto_accept: true }, confirming: true }),
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: { ...machine, auto_accept: true },
+        confirming: true,
+      }),
     );
     expect(on).not.toContain("Allow auto accept for hunt-box-1?");
   });
 
-  test("a busy machine disables both switches and shows its error", () => {
+  test("a busy machine disables both switches, the model picker and Resume and shows its error", () => {
+    const stopped = { ...machine, stop: { reason: "model" as const, since: "", detail: "" } };
     const html = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine, busy: true, confirming: true, error: "Could not change auto accept." }),
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: stopped,
+        busy: true,
+        confirming: true,
+        error: "Could not change auto accept.",
+      }),
     );
     expect(switchFor(html, "Auto accept for hunt-box-1")).toContain(' disabled=""');
     expect(switchFor(html, "Excluded for hunt-box-1")).toContain(' disabled=""');
+    expect(modelTrigger(html)).toContain(' disabled=""');
+    expect(resumeButton(html)).toContain(' disabled=""');
     expect(html).toContain("Could not change auto accept.");
-    const idle = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
+    const idle = renderToStaticMarkup(createElement(MachineDialogBody, { ...bodyProps, machine: stopped }));
     expect(switchFor(idle, "Auto accept for hunt-box-1")).not.toContain(' disabled=""');
     expect(switchFor(idle, "Excluded for hunt-box-1")).not.toContain(' disabled=""');
-  });
-
-  test("a machine with no subagent cap shows the no subagent cap badge", () => {
-    const html = renderToStaticMarkup(
-      createElement(MachineRow, {
-        ...props,
-        machine: { ...machine, healthy: true, problems: [], subagent_cap: null, work_blocked: "no_subagent_cap" },
-      }),
-    );
-    expect(html).toContain("no subagent cap");
-    expect(html).toContain("Healthy");
-    expect(html).not.toMatch(/lane|expired|lapsed/i);
-  });
-
-  test("unhealthy and excluded machines get no extra badge", () => {
-    for (const work_blocked of ["unhealthy", "excluded"]) {
-      const html = renderToStaticMarkup(
-        createElement(MachineRow, { ...props, machine: { ...machine, work_blocked } }),
-      );
-      expect(html).not.toContain("no subagent cap");
-    }
+    expect(modelTrigger(idle)).not.toContain(' disabled=""');
+    expect(resumeButton(idle)).not.toContain(' disabled=""');
   });
 
   test("the model picker is labelled for the machine and disabled only while saving or with no models and no chosen model", () => {
     const empty = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, model: null, models: [] } }),
+      createElement(MachineDialogBody, { ...bodyProps, machine: { ...machine, model: null, models: [] } }),
     );
     expect(modelTrigger(empty)).toContain('aria-label="Model for hunt-box-1"');
     expect(modelTrigger(empty)).toContain(' disabled=""');
     const chosenOnly = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, models: [] } }),
+      createElement(MachineDialogBody, { ...bodyProps, machine: { ...machine, models: [] } }),
     );
     expect(modelTrigger(chosenOnly)).not.toContain(' disabled=""');
-    const ready = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
+    const ready = renderToStaticMarkup(createElement(MachineDialogBody, { ...bodyProps, machine }));
     expect(modelTrigger(ready)).not.toContain(' disabled=""');
-    const busy = renderToStaticMarkup(createElement(MachineRow, { ...props, machine, busy: true }));
+    const busy = renderToStaticMarkup(
+      createElement(MachineDialogBody, { ...bodyProps, machine, busy: true }),
+    );
     expect(modelTrigger(busy)).toContain(' disabled=""');
   });
 
   test("the model in use shows only when it differs from the chosen one", () => {
     const noChosen = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, model: null, current_model: modelA } }),
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: { ...machine, model: null, current_model: modelA },
+      }),
     );
     expect(noChosen).toContain("in use:");
     expect(noChosen).toContain("example-provider/example-model-a");
     const same = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, model: modelA, current_model: modelA } }),
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: { ...machine, model: modelA, current_model: modelA },
+      }),
     );
     expect(same).not.toContain("in use:");
     const differs = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, model: modelB, current_model: modelA } }),
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: { ...machine, model: modelB, current_model: modelA },
+      }),
     );
     expect(differs).toContain("in use:");
     expect(differs).toContain("example-provider/example-model-a");
     const none = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, model: modelA, current_model: null } }),
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: { ...machine, model: modelA, current_model: null },
+      }),
     );
     expect(none).not.toContain("in use:");
   });
 
-  test("a stopped machine shows the reason, detail and Resume button", () => {
+  test("a stopped machine shows the reason, full detail and Resume button", () => {
     const modelStop = renderToStaticMarkup(
-      createElement(MachineRow, {
-        ...props,
+      createElement(MachineDialogBody, {
+        ...bodyProps,
         machine: {
           ...machine,
           stop: { reason: "model", since: "2026-01-05T11:20:00Z", detail: "switch failed: model unavailable" },
@@ -210,10 +360,11 @@ describe("MachineRow", () => {
     expect(modelStop).toContain("model stopped working");
     expect(modelStop).toContain("switch failed: model unavailable");
     expect(modelStop).toContain(">Resume<");
+    expect(modelStop).not.toContain("line-clamp-2");
     expect(modelStop).not.toMatch(/lane|expired|lapsed/i);
     const quotaStop = renderToStaticMarkup(
-      createElement(MachineRow, {
-        ...props,
+      createElement(MachineDialogBody, {
+        ...bodyProps,
         machine: {
           ...machine,
           stop: { reason: "quota", since: "2026-01-05T11:20:00Z", detail: "quota reached" },
@@ -221,30 +372,21 @@ describe("MachineRow", () => {
       }),
     );
     expect(quotaStop).toContain("provider quota ran out");
+    expect(quotaStop).toContain("quota reached");
     expect(quotaStop).toContain(">Resume<");
     expect(quotaStop).not.toMatch(/lane|expired|lapsed/i);
   });
 
-  test("a long stop detail is clamped so the row stays usable", () => {
+  test("a long stop detail is shown in full", () => {
     const detail = "provider error: " + "x".repeat(500);
     const html = renderToStaticMarkup(
-      createElement(MachineRow, {
-        ...props,
+      createElement(MachineDialogBody, {
+        ...bodyProps,
         machine: { ...machine, stop: { reason: "model", since: "2026-01-05T11:20:00Z", detail } },
       }),
     );
-    expect(html).toContain("line-clamp-2");
     expect(html).toContain(detail);
-  });
-
-  test("a busy machine disables the model picker and Resume", () => {
-    const stopped = { ...machine, stop: { reason: "model" as const, since: "", detail: "" } };
-    const busy = renderToStaticMarkup(createElement(MachineRow, { ...props, machine: stopped, busy: true }));
-    expect(modelTrigger(busy)).toContain(' disabled=""');
-    expect(resumeButton(busy)).toContain(' disabled=""');
-    const idle = renderToStaticMarkup(createElement(MachineRow, { ...props, machine: stopped }));
-    expect(modelTrigger(idle)).not.toContain(' disabled=""');
-    expect(resumeButton(idle)).not.toContain(' disabled=""');
+    expect(html).not.toContain("line-clamp-2");
   });
 
   test("model labels spell out hidden characters in the picker, title and in-use line", () => {
@@ -252,8 +394,8 @@ describe("MachineRow", () => {
     const label = "example-provider/modelU+202E-aU+200B#hiU+202Egh";
     const textOf = (html: string) => html.replace(/<[^>]*>/g, "");
     const chosen = renderToStaticMarkup(
-      createElement(MachineRow, {
-        ...props,
+      createElement(MachineDialogBody, {
+        ...bodyProps,
         machine: { ...machine, model: hostile, current_model: hostile, models: [hostile] },
       }),
     );
@@ -262,8 +404,8 @@ describe("MachineRow", () => {
     expect(textOf(chosen)).toContain(label);
     expect(modelTrigger(chosen)).toContain('title="' + label + '"');
     const inUse = renderToStaticMarkup(
-      createElement(MachineRow, {
-        ...props,
+      createElement(MachineDialogBody, {
+        ...bodyProps,
         machine: { ...machine, model: modelA, current_model: hostile, models: [modelA, hostile] },
       }),
     );
@@ -275,45 +417,39 @@ describe("MachineRow", () => {
 
   test("the machine name and its labels spell out hidden characters", () => {
     const html = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, name: "box\u202e-1" }, confirming: true }),
+      createElement(MachineDialogBody, {
+        ...bodyProps,
+        machine: { ...machine, name: "box\u202e-1" },
+        confirming: true,
+      }),
     );
     expect(html).not.toContain("\u202e");
-    expect(html).toContain('aria-label="boxU+202E-1"');
+    expect(html).toContain('aria-label="Model for boxU+202E-1"');
     expect(html).toContain('aria-label="Auto accept for boxU+202E-1"');
     expect(html).toContain('aria-label="Excluded for boxU+202E-1"');
     expect(html).toContain("Allow auto accept for boxU+202E-1?");
-    expect(html).toContain("boxU+202E-1");
   });
 
-  test("the list renders prototype-like machine names and problem codes", () => {
+  test("prototype-like machine names render in the dialog", () => {
     const names = ["__proto__", "constructor", "toString"];
-    const machines = names.map((name) => ({
-      ...machine,
-      name,
-      problems: ["constructor", "__proto__"],
-      warnings: [{ kind: "toString", session: "__proto__", at: "2026-01-05T11:00:00Z" }],
-    }));
-    const html = renderToStaticMarkup(
-      createElement(MachinesList, {
-        machines,
-        now: props.now,
-        confirming: "__proto__",
-        busy: new Set(["constructor"]),
-        errors: new Map([["toString", "Could not change auto accept."]]),
-        onToggle: () => {},
-        onToggleExcluded: () => {},
-        onConfirm: () => {},
-        onCancel: () => {},
-        onModelChange: () => {},
-        onResume: () => {},
-      }),
-    );
-    for (const name of names) expect(html).toContain(name);
-    expect(html).toContain("Allow auto accept for __proto__?");
-    expect(html).toContain("Could not change auto accept.");
-    expect(html).toContain('aria-label="Excluded for __proto__"');
-    expect(html).toContain("constructor");
-    expect(html).toContain("toString");
-    expect(html).not.toContain("function");
+    for (const name of names) {
+      const html = renderToStaticMarkup(
+        createElement(MachineDialogBody, {
+          ...bodyProps,
+          machine: {
+            ...machine,
+            name,
+            warnings: [
+              { kind: "constructor", session: "__proto__", at: "2026-01-05T11:00:00Z" },
+              { kind: "toString", session: "constructor", at: "2026-01-05T11:10:00Z" },
+            ],
+          },
+        }),
+      );
+      expect(html).toContain('aria-label="Excluded for ' + name + '"');
+      expect(html).toContain("constructor");
+      expect(html).toContain("toString");
+      expect(html).not.toContain("function");
+    }
   });
 });

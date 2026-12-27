@@ -1,11 +1,13 @@
-// /machines: one row per machine with its health, work, warnings and auto accept.
-import { useState } from "react";
+// /machines: one card per machine with its health, check-in and a Configure
+// dialog for the model, switches and stop.
+import { useEffect, useRef, useState, type Ref } from "react";
 
 import { Visible } from "@/components/exact-text";
 import { InlineConfirm } from "@/components/inline-confirm";
 import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { resumeMachine, setAutoAccept, setExcluded, setMachineModel, type ActionResult } from "@/lib/campaigns-api";
 import { ago } from "@/lib/format";
@@ -32,21 +34,11 @@ const DEFAULT_MODEL = "__default__";
 /** "5 min ago", the full time on hover. */
 function Ago({ ts, now }: { ts: string; now: number }) {
   const at = Date.parse(ts);
-  return <time title={ts}>{Number.isNaN(at) ? ts : ago(now - at) + " ago"}</time>;
-}
-
-export interface MachineRowProps {
-  machine: Machine;
-  now: number;
-  confirming: boolean;
-  busy: boolean;
-  error: string;
-  onToggle: () => void;
-  onToggleExcluded: () => void;
-  onConfirm: () => void;
-  onCancel: () => void;
-  onModelChange: (model: ModelRef | null) => void;
-  onResume: () => void;
+  return (
+    <time title={visibleText(ts)}>
+      {Number.isNaN(at) ? <Visible text={ts} /> : ago(now - at) + " ago"}
+    </time>
+  );
 }
 
 function ModelPicker({
@@ -139,7 +131,83 @@ function Switch({
   );
 }
 
-export function MachineRow({
+export interface MachineRowProps {
+  machine: Machine;
+  now: number;
+  onOpen: (button: HTMLElement) => void;
+}
+
+export function MachineRow({ machine, now, onOpen }: MachineRowProps) {
+  const work = assignmentWords(machine.assignment);
+  const badges = machine.healthy ? ["Healthy"] : machine.problems.length ? machine.problems.map(problemWords) : ["Unhealthy"];
+  return (
+    <article aria-label={visibleText(machine.name)} className="space-y-3 rounded-lg border bg-card p-4">
+      <div className="flex items-start justify-between gap-x-4">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <h2 className="min-w-0 font-mono text-sm font-semibold break-all">
+            <Visible text={machine.name} />
+          </h2>
+          {badges.map((badge, i) => (
+            <Badge
+              key={badge + ":" + i}
+              variant="outline"
+              className={cn("font-mono text-[11px] whitespace-normal", machine.healthy ? BADGE_OK : BADGE_BAD)}
+            >
+              <Visible text={badge} />
+            </Badge>
+          ))}
+          {machine.work_blocked === "no_subagent_cap" && (
+            <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", BADGE_BAD)}>
+              no subagent cap
+            </Badge>
+          )}
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label={"Configure " + visibleText(machine.name)}
+          onClick={(event) => onOpen(event.currentTarget)}
+          className="shrink-0 pointer-coarse:min-h-11"
+        >
+          Configure
+        </Button>
+      </div>
+
+      <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {machine.last_check_in && (
+          <span>
+            checked in <Ago ts={machine.last_check_in} now={now} />
+          </span>
+        )}
+        {machine.zb_version && (
+          <span>
+            zb <Visible text={machine.zb_version} />
+          </span>
+        )}
+        {work && <span className="text-foreground">{work}</span>}
+      </p>
+
+      {machine.stop && <p className="text-sm text-red-300">{machineStopWords(machine.stop)}</p>}
+    </article>
+  );
+}
+
+export interface MachineDialogBodyProps {
+  machine: Machine;
+  now: number;
+  confirming: boolean;
+  busy: boolean;
+  error: string;
+  onToggle: () => void;
+  onToggleExcluded: () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  onModelChange: (model: ModelRef | null) => void;
+  onResume: () => void;
+}
+
+export function MachineDialogBody({
   machine,
   now,
   confirming,
@@ -151,48 +219,39 @@ export function MachineRow({
   onCancel,
   onModelChange,
   onResume,
-}: MachineRowProps) {
-  const work = assignmentWords(machine.assignment);
+}: MachineDialogBodyProps) {
   const current = currentModelShown(machine);
-  const badges = machine.healthy ? ["Healthy"] : machine.problems.length ? machine.problems.map(problemWords) : ["Unhealthy"];
   return (
-    <article aria-label={visibleText(machine.name)} className="space-y-3 rounded-lg border bg-card p-4">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="min-w-0 font-mono text-sm font-semibold break-all">
-            <Visible text={machine.name} />
-          </h2>
-          {badges.map((badge) => (
-            <Badge
-              key={badge}
-              variant="outline"
-              className={cn("font-mono text-[11px] whitespace-normal", machine.healthy ? BADGE_OK : BADGE_BAD)}
-            >
-              {badge}
-            </Badge>
-          ))}
-          {machine.work_blocked === "no_subagent_cap" && (
-            <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", BADGE_BAD)}>
-              no subagent cap
-            </Badge>
-          )}
+    <div className="space-y-4">
+      <div className="flex flex-col gap-2">
+        <div className="w-full min-w-0">
+          <ModelPicker machine={machine} disabled={busy} onPick={onModelChange} />
         </div>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
-          <Switch
-            label="Auto accept"
-            machine={machine.name}
-            checked={machine.auto_accept}
-            disabled={busy}
-            onToggle={onToggle}
-          />
-          <Switch
-            label="Excluded"
-            machine={machine.name}
-            checked={machine.excluded}
-            disabled={busy}
-            onToggle={onToggleExcluded}
-          />
-        </div>
+        {current && (
+          <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            in use:{" "}
+            <span className="font-mono">
+              <Visible text={modelLabel(current)} />
+            </span>
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <Switch
+          label="Auto accept"
+          machine={machine.name}
+          checked={machine.auto_accept}
+          disabled={busy}
+          onToggle={onToggle}
+        />
+        <Switch
+          label="Excluded"
+          machine={machine.name}
+          checked={machine.excluded}
+          disabled={busy}
+          onToggle={onToggleExcluded}
+        />
       </div>
 
       {confirming && !machine.auto_accept && (
@@ -212,20 +271,6 @@ export function MachineRow({
         </ErrorText>
       )}
 
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-x-3">
-        <div className="w-full min-w-0 sm:flex-1">
-          <ModelPicker machine={machine} disabled={busy} onPick={onModelChange} />
-        </div>
-        {current && (
-          <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            in use:{" "}
-            <span className="font-mono">
-              <Visible text={modelLabel(current)} />
-            </span>
-          </span>
-        )}
-      </div>
-
       {machine.stop && (
         <div className="space-y-2 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -242,28 +287,20 @@ export function MachineRow({
             </Button>
           </div>
           {machine.stop.detail && (
-            <p title={visibleText(machine.stop.detail)} className="line-clamp-2 text-xs [overflow-wrap:anywhere]">
+            <p className="text-xs [overflow-wrap:anywhere]">
               <Visible text={machine.stop.detail} />
             </p>
           )}
         </div>
       )}
 
-      <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        {machine.last_check_in && (
-          <span>
-            checked in <Ago ts={machine.last_check_in} now={now} />
-          </span>
-        )}
-        {machine.zb_version && <span>zb {machine.zb_version}</span>}
-        {work && <span className="text-foreground">{work}</span>}
-      </p>
-
       {machine.warnings.length > 0 && (
         <ul aria-label="Warnings" className="space-y-1">
           {machine.warnings.map((warning, i) => (
             <li key={i} className="flex flex-wrap items-baseline gap-x-3 text-sm [overflow-wrap:anywhere]">
-              <span className="text-amber-300">{warningWords(warning.kind)}</span>
+              <span className="text-amber-300">
+                <Visible text={warningWords(warning.kind)} />
+              </span>
               <span className="font-mono text-[11px] break-all text-muted-foreground">
                 <Visible text={warning.session} />
               </span>
@@ -276,71 +313,144 @@ export function MachineRow({
           ))}
         </ul>
       )}
-    </article>
+    </div>
   );
 }
 
-export interface MachinesListProps {
-  machines: Machine[];
-  now: number;
-  confirming: string | null;
-  busy: ReadonlySet<string>;
-  errors: ReadonlyMap<string, string>;
-  onToggle: (name: string, autoAccept: boolean) => void;
-  onToggleExcluded: (name: string, excluded: boolean) => void;
-  onConfirm: (name: string) => void;
-  onCancel: () => void;
-  onModelChange: (name: string, model: ModelRef | null) => void;
-  onResume: (name: string) => void;
+export interface MachineDialogProps extends Omit<MachineDialogBodyProps, "machine"> {
+  machine: Machine | null;
+  onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
 }
 
-export function MachinesList({
-  machines,
+export function MachineDialog({
+  machine,
   now,
   confirming,
   busy,
-  errors,
+  error,
+  onClose,
+  onCloseAutoFocus,
   onToggle,
   onToggleExcluded,
   onConfirm,
   onCancel,
   onModelChange,
   onResume,
-}: MachinesListProps) {
+}: MachineDialogProps) {
   return (
-    <div className="space-y-3">
+    <Dialog open={machine !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        aria-describedby={undefined}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain"
+        onCloseAutoFocus={onCloseAutoFocus}
+      >
+        {machine && (
+          <>
+            <DialogHeader>
+              <DialogTitle className="px-8 font-mono leading-5 sm:pl-0">
+                <Visible text={machine.name} />
+              </DialogTitle>
+            </DialogHeader>
+            <MachineDialogBody
+              machine={machine}
+              now={now}
+              confirming={confirming}
+              busy={busy}
+              error={error}
+              onToggle={onToggle}
+              onToggleExcluded={onToggleExcluded}
+              onConfirm={onConfirm}
+              onCancel={onCancel}
+              onModelChange={onModelChange}
+              onResume={onResume}
+            />
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export interface MachinesListProps {
+  machines: Machine[];
+  now: number;
+  onOpen: (name: string, button: HTMLElement) => void;
+  listRef?: Ref<HTMLDivElement>;
+}
+
+export function MachinesList({ machines, now, onOpen, listRef }: MachinesListProps) {
+  return (
+    <div ref={listRef} tabIndex={-1} className="space-y-3">
       {machines.map((machine) => (
         <MachineRow
           key={machine.name}
           machine={machine}
           now={now}
-          confirming={confirming === machine.name}
-          busy={busy.has(machine.name)}
-          error={errors.get(machine.name) ?? ""}
-          onToggle={() => onToggle(machine.name, machine.auto_accept)}
-          onToggleExcluded={() => onToggleExcluded(machine.name, machine.excluded)}
-          onConfirm={() => onConfirm(machine.name)}
-          onCancel={onCancel}
-          onModelChange={(model) => onModelChange(machine.name, model)}
-          onResume={() => onResume(machine.name)}
+          onOpen={(button) => onOpen(machine.name, button)}
         />
       ))}
     </div>
   );
 }
 
+export function withoutError(
+  errors: ReadonlyMap<string, string>,
+  name: string | null,
+): ReadonlyMap<string, string> {
+  if (!name || !errors.has(name)) return errors;
+  const next = new Map(errors);
+  next.delete(name);
+  return next;
+}
+
 export function MachinesView() {
   const machines = useMachines();
   const now = useNow(10_000);
+  const [openName, setOpenName] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const opener = useRef<{ button: HTMLElement; name: string } | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+
+  const openMachine = openName && machines.data ? machines.data.find((machine) => machine.name === openName) ?? null : null;
+
+  useEffect(() => {
+    if (openName && machines.data && !machines.data.some((machine) => machine.name === openName)) {
+      setErrors((old) => withoutError(old, openName));
+      setOpenName(null);
+      setConfirming(null);
+    }
+  }, [openName, machines.data]);
+
+  function focusBack() {
+    const button = opener.current?.button;
+    if (button?.isConnected && !button.matches(":disabled")) {
+      button.focus();
+      return;
+    }
+    (listRef.current ?? pageRef.current)?.focus({ preventScroll: true });
+  }
+
+  function open(name: string, button: HTMLElement) {
+    opener.current = { button, name };
+    setOpenName(name);
+    setConfirming(null);
+  }
+
+  function close() {
+    setErrors((old) => withoutError(old, openName));
+    setOpenName(null);
+    setConfirming(null);
+  }
 
   async function run(name: string, action: () => Promise<ActionResult>, done?: () => void) {
     setBusy((old) => new Set(old).add(name));
     setErrors((old) => new Map(old).set(name, ""));
     const result = await action();
-    // Busy until the row shows the server's answer.
+    // Busy until the dialog shows the server's answer.
     await machinesStore.refresh();
     if (result.kind === "failed") setErrors((old) => new Map(old).set(name, result.message));
     done?.();
@@ -357,7 +467,7 @@ export function MachinesView() {
   }
 
   return (
-    <div className="max-w-3xl space-y-5">
+    <div ref={pageRef} tabIndex={-1} className="max-w-3xl space-y-5 outline-none">
       <ViewTitle>Machines</ViewTitle>
       {machines.data === null && machines.error ? (
         <ErrorAlert title="Couldn't load machines." onRetry={() => void machinesStore.refresh()} />
@@ -369,26 +479,41 @@ export function MachinesView() {
           {machines.data.length === 0 ? (
             <p className="text-sm text-muted-foreground">No machines.</p>
           ) : (
-            <MachinesList
-              machines={machines.data}
-              now={now}
-              confirming={confirming}
-              busy={busy}
-              errors={errors}
-              onToggle={(name, autoAccept) => {
-                // Turning it on asks first; turning it off goes at once.
-                if (autoAccept) void change(name, "auto_accept", false);
-                else setConfirming(name);
-              }}
-              onToggleExcluded={(name, excluded) => void change(name, "excluded", !excluded)}
-              onConfirm={(name) => void change(name, "auto_accept", true)}
-              onCancel={() => setConfirming(null)}
-              onModelChange={(name, model) => void run(name, () => setMachineModel(name, model))}
-              onResume={(name) => void run(name, () => resumeMachine(name))}
-            />
+            <MachinesList machines={machines.data} now={now} onOpen={open} listRef={listRef} />
           )}
         </>
       )}
+      <MachineDialog
+        machine={openMachine}
+        now={now}
+        confirming={openMachine ? confirming === openMachine.name : false}
+        busy={openMachine ? busy.has(openMachine.name) : false}
+        error={openMachine ? errors.get(openMachine.name) ?? "" : ""}
+        onClose={close}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          focusBack();
+        }}
+        onToggle={() => {
+          if (!openMachine) return;
+          // Turning it on asks first; turning it off goes at once.
+          if (openMachine.auto_accept) void change(openMachine.name, "auto_accept", false);
+          else setConfirming(openMachine.name);
+        }}
+        onToggleExcluded={() => {
+          if (openMachine) void change(openMachine.name, "excluded", !openMachine.excluded);
+        }}
+        onConfirm={() => {
+          if (openMachine) void change(openMachine.name, "auto_accept", true);
+        }}
+        onCancel={() => setConfirming(null)}
+        onModelChange={(model) => {
+          if (openMachine) void run(openMachine.name, () => setMachineModel(openMachine.name, model));
+        }}
+        onResume={() => {
+          if (openMachine) void run(openMachine.name, () => resumeMachine(openMachine.name));
+        }}
+      />
     </div>
   );
 }

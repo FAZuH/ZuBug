@@ -47,7 +47,10 @@ export interface AgentSource {
 }
 
 export interface ReadySource {
-  model?: { default?: () => Promise<unknown> }
+  model?: {
+    list?: (input?: { location?: { directory?: string } }) => Promise<unknown>
+    default?: (input?: { location?: { directory?: string } }) => Promise<unknown>
+  }
   plugin?: { list?: () => Promise<unknown> }
   agent?: AgentSource
 }

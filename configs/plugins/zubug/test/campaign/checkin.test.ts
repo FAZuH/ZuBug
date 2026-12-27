@@ -68,7 +68,12 @@ describe("check-in", () => {
       sessions: [],
       slots: [],
       findings: [],
-      quota_wait_until: null,
+      models: [
+        { providerID: "fake", id: "m1" },
+        { providerID: "fake", id: "m2" },
+      ],
+      current_model: { providerID: "fake", id: "m1" },
+      model_error: null,
       warnings: [],
       applied: [],
     })

@@ -314,10 +314,27 @@ never reported.
 - `POST /plugin/check-in` every 5 s at first, backing off to 60 s (to 30 s while
   slots are held, capped there until one succeeds), with `api: 1`, machine name,
   a per-process `boot_id`, `zb_version` from `zb --version`, truthful `ready`
-  (`workspace`, `model`, `context_watch`), sessions, slots, findings,
-  `quota_wait_until: null` and `warnings` (`[]`, or `gave_up` when the refill
-  loop gave up). A 404 or non-JSON answer means a
-  server without campaigns: quiet, back off. A failed check-in means offline.
+  (`workspace`, `model`, `context_watch`), sessions, slots, findings, `models`
+  (enabled chat models from `ctx.model.list()` at check-in, deduped, at most
+  4096), `current_model` (the last model the plugin applied, else
+  `ctx.model.default()`, else null), `model_error` (`null`, or
+  `{id, reason, detail}` for a model/quota failure not yet acknowledged by a
+  machine stop) and `warnings` (`[]`, or `gave_up` when the refill loop gave
+  up). A 404 or non-JSON answer means a server without campaigns: quiet, back
+  off. A failed check-in means offline.
+- The web app's chosen model arrives as `model` in the check-in answer. Absent
+  (an older server) changes nothing; `null` stops applying it; a ref is applied
+  with `session.switchModel` to every session in the workspace (campaign and
+  hand-started, running included) and to new sessions on `session.created`,
+  `prompt`, `context` and campaign root creation. A session is switched only
+  when the web setting changes or the session has not had it applied, so a
+  model picked by hand stays until the next web change. The chosen model and
+  what was applied are persisted, so a restart keeps them. A failed switch
+  records `model_error` with reason `model` and refuses campaign turns; a
+  provider quota or missing-model failure from `session.step.failed` or
+  `session.execution.failed` records reason `quota` or `model` (transient rate
+  limits are ignored). The error is sent until a machine stop with cause
+  `model` or `quota` arrives, then dropped.
 - Tokens are the session's running totals, mapped to `cache_read`/`cache_write`,
   never lowered. Findings are refs from `create_finding`, and `update_finding`
   whose `set` includes a `state=` entry, in campaign sessions. Sessions are
@@ -356,11 +373,13 @@ never reported.
 - `interrupt: true` latches every counted session first (the `context` hook throws
   and fails the turn before a model call), then interrupts each, kills their
   background shell process groups (`shell.created` pid, SIGTERM then SIGKILL after
-  3 s) and releases their board claims; this repeats each round. The foreman
-  is never latched or interrupted. A campaign that ended or was replaced stops its
-  counted sessions the same way. When the stop is lifted the latch goes and the
-  foreman is told to continue (`resume: true`). Board notices do not resume a
-  latched session.
+  3 s) and releases their board claims; this repeats each round. A machine stop
+  with cause `model` or `quota` latches and interrupts the same way but does not
+  release claims: they stay until they expire, and the plugin does not renew
+  them. The foreman is never latched or interrupted. A campaign that ended or
+  was replaced stops its counted sessions the same way. When the stop is lifted
+  the latch goes and the foreman is told to continue (`resume: true`). Board
+  notices do not resume a latched session.
 - Campaign sessions claim only tasks carrying the campaign's `task_label` (and are
   woken for those only); a task a campaign session creates gets the label added by
   the plugin, and hand-made or old tasks without it are not taken. A coordinator
