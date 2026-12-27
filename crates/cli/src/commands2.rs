@@ -3990,27 +3990,6 @@ pub fn cmd_snapshot_fetch(
     Ok(0)
 }
 
-fn has_login_wall_segment(url: &str) -> bool {
-    let Ok(parsed) = zb_http::parse_url(url) else {
-        return false;
-    };
-    let path = parsed
-        .path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("");
-    path.split('/').any(|segment| {
-        matches!(
-            segment.to_ascii_lowercase().as_str(),
-            "login" | "signin" | "sign-in"
-        )
-    })
-}
-
-fn redirected_to_login_wall(requested: &str, final_url: &str) -> bool {
-    has_login_wall_segment(final_url) && !has_login_wall_segment(requested)
-}
-
 pub fn cmd_snapshot_list(
     store: &Store,
     program: Option<String>,

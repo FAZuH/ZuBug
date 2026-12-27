@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -10,6 +11,7 @@ use tungstenite::client::client_with_config;
 use tungstenite::http::Request;
 use tungstenite::{Message, WebSocket};
 
+use crate::net::redirected_to_login_wall;
 use crate::store::Store;
 use crate::util::*;
 
@@ -24,7 +26,54 @@ const LOCK_STALE_SECS: u64 = 120;
 
 const VISIBLE_TEXT_JS: &str = "(() => { const b = document.body; if (b) return b.innerText; const d = document.documentElement; return d ? d.innerText : ''; })()";
 const HTML_JS: &str = "document.documentElement ? document.documentElement.outerHTML : ''";
-const PASSWORD_JS: &str = "(() => { for (const el of document.querySelectorAll('input[type=\"password\"]')) { const style = window.getComputedStyle(el); if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') continue; if (typeof el.checkVisibility === 'function' && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) continue; const rect = el.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) continue; return true; } return false; })()";
+const LOGIN_WALL_JS: &str = r#"(() => {
+  const visible = (el) => {
+    const view = el.ownerDocument && el.ownerDocument.defaultView ? el.ownerDocument.defaultView : window;
+    const style = view.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const identifier = (el) => {
+    const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+    if (autocomplete.includes('username')) return true;
+    const names = new Set(['username','user_name','user-name','userid','user_id','user-id','user','login','loginname','login_name','identifier','account','account_name','accountname']);
+    const name = (el.getAttribute('name') || '').toLowerCase();
+    const id = (el.getAttribute('id') || '').toLowerCase();
+    return names.has(name) || names.has(id);
+  };
+  const scan = (root, seen) => {
+    if (!root || seen.has(root)) return '';
+    seen.add(root);
+    const elements = root.querySelectorAll ? root.querySelectorAll('*') : [];
+    for (const el of elements) {
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'input') {
+        const type = (el.getAttribute('type') || 'text').toLowerCase();
+        if (type === 'password') {
+          if (visible(el)) return 'password';
+        } else if (['text','email','tel','search','url'].includes(type) && visible(el) && identifier(el)) {
+          return 'username';
+        }
+      }
+      if (el.shadowRoot) {
+        const found = scan(el.shadowRoot, seen);
+        if (found) return found;
+      }
+      if (tag === 'iframe' || tag === 'frame') {
+        let doc = null;
+        try { doc = el.contentDocument; } catch (e) { doc = null; }
+        if (doc) {
+          const found = scan(doc, seen);
+          if (found) return found;
+        }
+      }
+    }
+    return '';
+  };
+  return scan(document, new Set());
+})()"#;
 
 pub struct LoginCapture {
     pub html: String,
@@ -185,11 +234,31 @@ fn ws_key() -> String {
     zb_core::snapshots::base64_encode(&bytes)
 }
 
+fn resolve_addrs(host: &str, port: u16, deadline: Instant) -> Res<Vec<SocketAddr>> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return zb_err("login browser capture timed out (hard cap reached)");
+    }
+    let (tx, rx) = mpsc::channel();
+    let host_owned = host.to_string();
+    std::thread::spawn(move || {
+        let result = (host_owned.as_str(), port)
+            .to_socket_addrs()
+            .map(|addrs| addrs.collect::<Vec<_>>());
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(remaining) {
+        Ok(Ok(addrs)) => Ok(addrs),
+        Ok(Err(e)) => zb_err(format!(
+            "login browser CDP address {}:{}: {}",
+            host, port, e
+        )),
+        Err(_) => zb_err("login browser capture timed out (hard cap reached)"),
+    }
+}
+
 fn tcp_connect(host: &str, port: u16, deadline: Instant) -> Res<TcpStream> {
-    let addrs: Vec<_> = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("login browser CDP address {}:{}: {}", host, port, e))?
-        .collect();
+    let addrs = resolve_addrs(host, port, deadline)?;
     if addrs.is_empty() {
         return zb_err(format!(
             "login browser CDP address {}:{} resolved to no addresses",
@@ -414,7 +483,13 @@ impl Cdp {
                         .map_err(|e| format!("login browser CDP sent invalid JSON: {}", e))?;
                     return Ok(Some(value));
                 }
-                Ok(Message::Binary(_)) | Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
+                Ok(Message::Ping(data)) => {
+                    self.ws
+                        .send(Message::Pong(data))
+                        .map_err(|e| format!("login browser CDP pong failed: {}", e))?;
+                    continue;
+                }
+                Ok(Message::Binary(_)) | Ok(Message::Pong(_)) => continue,
                 Ok(Message::Close(_)) => return zb_err("login browser CDP connection closed"),
                 Ok(Message::Frame(_)) => continue,
                 Err(tungstenite::Error::Io(e))
@@ -707,23 +782,6 @@ fn evaluate_string(cdp: &mut Cdp, session: &str, expression: &str) -> Res<String
     }
 }
 
-fn evaluate_bool(cdp: &mut Cdp, session: &str, expression: &str) -> Res<bool> {
-    let result = cdp.call(
-        "Runtime.evaluate",
-        json!({"expression": expression, "returnByValue": true}),
-        Some(session),
-        EVALUATE_TIMEOUT,
-    )?;
-    if let Some(exception) = result.get("exceptionDetails") {
-        return zb_err(format!("login browser page script failed: {}", exception));
-    }
-    Ok(result
-        .get("result")
-        .and_then(|value| value.get("value"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false))
-}
-
 fn wait_for_load(cdp: &mut Cdp, state: &mut NavState, hosts: &[String]) -> Res<()> {
     let nav_deadline = (Instant::now() + NAVIGATION_TIMEOUT).min(cdp.deadline);
     loop {
@@ -824,28 +882,49 @@ fn capture_session(
         .get("frameId")
         .and_then(Value::as_str)
         .map(str::to_string);
+    state.final_url = url.to_string();
     wait_for_load(cdp, &mut state, &config.hosts)?;
-    if let Some(status) = state.status {
-        if !(200..300).contains(&status) {
-            return zb_err(format!(
-                "snapshot fetch refused: HTTP {} from {}",
-                status,
-                url_text(&state.final_url)
-            ));
-        }
-    }
-    if !state.final_url.is_empty() {
-        check_url(&config.hosts, &state.final_url)?;
-    }
-    let text = settle(cdp, &mut state, &config.hosts, session, settle_window)?;
-    if evaluate_bool(cdp, session, PASSWORD_JS)? {
+    let Some(status) = state.status else {
         return zb_err(format!(
-            "snapshot fetch refused: {} has a visible password input (login wall); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
-            url_text(url)
+            "snapshot fetch refused: no HTTP status for {}",
+            url_text(&state.final_url)
+        ));
+    };
+    if !(200..300).contains(&status) {
+        return zb_err(format!(
+            "snapshot fetch refused: HTTP {} from {}",
+            status,
+            url_text(&state.final_url)
+        ));
+    }
+    check_url(&config.hosts, &state.final_url)?;
+    let text = settle(cdp, &mut state, &config.hosts, session, settle_window)?;
+    check_url(&config.hosts, &state.final_url)?;
+    if redirected_to_login_wall(url, &state.final_url) {
+        return zb_err(format!(
+            "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+            url_text(url),
+            url_text(&state.final_url)
+        ));
+    }
+    let wall = evaluate_string(cdp, session, LOGIN_WALL_JS)?;
+    if !wall.is_empty() {
+        let detail = match wall.as_str() {
+            "password" => "a visible password input",
+            "username" => "a visible username-first login form",
+            _ => "a login form",
+        };
+        return zb_err(format!(
+            "snapshot fetch refused: {} has {} (login wall); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+            url_text(url),
+            detail
         ));
     }
     let html = evaluate_string(cdp, session, HTML_JS)?;
-    Ok(LoginCapture { html, text })
+    Ok(LoginCapture {
+        html: sanitize_login_html(&html),
+        text,
+    })
 }
 
 pub fn capture(store: &Store, url: &str) -> Res<LoginCapture> {
@@ -867,6 +946,256 @@ pub fn capture(store: &Store, url: &str) -> Res<LoginCapture> {
     let result = capture_session(&mut cdp, &config, &session, url, settle_window);
     let _ = close_target(&mut cdp, &target_id);
     result
+}
+
+fn find_tag_end(tail: &str) -> Option<usize> {
+    let bytes = tail.as_bytes();
+    let mut quote: Option<u8> = None;
+    for (index, &byte) in bytes.iter().enumerate().skip(1) {
+        match quote {
+            Some(open) => {
+                if byte == open {
+                    quote = None;
+                }
+            }
+            None => {
+                if byte == b'"' || byte == b'\'' {
+                    quote = Some(byte);
+                } else if byte == b'>' {
+                    return Some(index);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_attrs(inner: &str) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    let mut rest = inner.trim_start();
+    let name_len: usize = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
+        .map(char::len_utf8)
+        .sum();
+    rest = &rest[name_len..];
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        if rest.is_empty() {
+            break;
+        }
+        let key_len: usize = rest
+            .chars()
+            .take_while(|c| !c.is_whitespace() && *c != '=' && *c != '/' && *c != '>')
+            .map(char::len_utf8)
+            .sum();
+        if key_len == 0 {
+            break;
+        }
+        let key = rest[..key_len].to_ascii_lowercase();
+        rest = &rest[key_len..];
+        rest = rest.trim_start();
+        let mut value = String::new();
+        if let Some(after_eq) = rest.strip_prefix('=') {
+            rest = after_eq.trim_start();
+            if let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                rest = &rest[quote.len_utf8()..];
+                if let Some(end) = rest.find(quote) {
+                    value = rest[..end].to_string();
+                    rest = &rest[end + quote.len_utf8()..];
+                } else {
+                    value = rest.to_string();
+                    rest = "";
+                }
+            } else {
+                let val_len: usize = rest
+                    .chars()
+                    .take_while(|c| !c.is_whitespace() && *c != '>')
+                    .map(char::len_utf8)
+                    .sum();
+                value = rest[..val_len].to_string();
+                rest = &rest[val_len..];
+            }
+        }
+        attrs.push((key, value));
+    }
+    attrs
+}
+
+fn rebuild_tag_without_attr(tag: &str, attr_name: &str) -> String {
+    let inner = &tag[1..tag.len() - 1];
+    let trimmed = inner.trim_end();
+    let self_closing = trimmed.ends_with('/');
+    let inner = if self_closing {
+        trimmed[..trimmed.len() - 1].trim_end()
+    } else {
+        inner
+    };
+    let mut rest = inner.trim_start();
+    let name_len: usize = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '/')
+        .map(char::len_utf8)
+        .sum();
+    let name = &rest[..name_len];
+    rest = &rest[name_len..];
+    let mut out = format!("<{}", name);
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let key_len: usize = rest
+            .chars()
+            .take_while(|c| !c.is_whitespace() && *c != '=' && *c != '/')
+            .map(char::len_utf8)
+            .sum();
+        if key_len == 0 {
+            break;
+        }
+        let key = &rest[..key_len];
+        let after_key = &rest[key_len..];
+        let trimmed_after = after_key.trim_start();
+        let mut consumed = key_len;
+        let mut value_part = String::new();
+        if let Some(after_eq) = trimmed_after.strip_prefix('=') {
+            let ws_before_eq = after_key.len() - trimmed_after.len();
+            let after_eq_trim = after_eq.trim_start();
+            let ws_after_eq = after_eq.len() - after_eq_trim.len();
+            let (val, val_len) = if let Some(quote) = after_eq_trim
+                .chars()
+                .next()
+                .filter(|c| *c == '"' || *c == '\'')
+            {
+                let rest_val = &after_eq_trim[quote.len_utf8()..];
+                if let Some(end) = rest_val.find(quote) {
+                    (
+                        format!("{}{}{}", quote, &rest_val[..end], quote),
+                        quote.len_utf8() + end + quote.len_utf8(),
+                    )
+                } else {
+                    (
+                        format!("{}{}", quote, rest_val),
+                        quote.len_utf8() + rest_val.len(),
+                    )
+                }
+            } else {
+                let val_len: usize = after_eq_trim
+                    .chars()
+                    .take_while(|c| !c.is_whitespace())
+                    .map(char::len_utf8)
+                    .sum();
+                (after_eq_trim[..val_len].to_string(), val_len)
+            };
+            value_part = format!("={}", val);
+            consumed = key_len + ws_before_eq + 1 + ws_after_eq + val_len;
+        }
+        if !key.eq_ignore_ascii_case(attr_name) {
+            out.push(' ');
+            out.push_str(key);
+            out.push_str(&value_part);
+        }
+        rest = &rest[consumed..];
+    }
+    if self_closing {
+        out.push_str(" />");
+    } else {
+        out.push('>');
+    }
+    out
+}
+
+fn sanitize_login_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let tail = &rest[lt..];
+        if tail.starts_with("<!--") {
+            if let Some(end) = tail.find("-->") {
+                out.push_str(&tail[..end + 3]);
+                rest = &tail[end + 3..];
+            } else {
+                out.push_str(tail);
+                rest = "";
+            }
+            continue;
+        }
+        let next = tail[1..].chars().next();
+        if !matches!(next, Some(c) if c.is_ascii_alphabetic() || c == '/' || c == '!' || c == '?') {
+            out.push('<');
+            rest = &tail[1..];
+            continue;
+        }
+        let Some(gt) = find_tag_end(tail) else {
+            out.push_str(tail);
+            rest = "";
+            break;
+        };
+        let tag = &tail[..=gt];
+        let inner = &tail[1..gt];
+        let trimmed = inner.trim_start();
+        let (closing, name_part) = if let Some(stripped) = trimmed.strip_prefix('/') {
+            (true, stripped)
+        } else {
+            (false, trimmed)
+        };
+        let name: String = name_part
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ':')
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if !closing && name == "script" {
+            if tag.trim_end().ends_with("/>") {
+                rest = &tail[gt + 1..];
+                continue;
+            }
+            let after_open = &tail[gt + 1..];
+            let lower = after_open.to_ascii_lowercase();
+            if let Some(pos) = lower.find("</script") {
+                let close_tail = &after_open[pos..];
+                if let Some(close_gt) = find_tag_end(close_tail) {
+                    rest = &close_tail[close_gt + 1..];
+                } else {
+                    rest = "";
+                }
+            } else {
+                rest = "";
+            }
+            continue;
+        }
+        if !closing && name == "meta" {
+            let attrs = parse_attrs(inner);
+            let key = attrs
+                .iter()
+                .find(|(k, _)| k == "name" || k == "property" || k == "http-equiv")
+                .map(|(_, v)| v.to_ascii_lowercase())
+                .unwrap_or_default();
+            if key.contains("csrf")
+                || key.contains("xsrf")
+                || key.contains("token")
+                || key.contains("authenticity")
+            {
+                rest = &tail[gt + 1..];
+                continue;
+            }
+        }
+        if !closing && name == "input" {
+            let attrs = parse_attrs(inner);
+            let is_hidden = attrs
+                .iter()
+                .any(|(k, v)| k == "type" && v.trim().eq_ignore_ascii_case("hidden"));
+            if is_hidden {
+                out.push_str(&rebuild_tag_without_attr(tag, "value"));
+                rest = &tail[gt + 1..];
+                continue;
+            }
+        }
+        out.push_str(tag);
+        rest = &tail[gt + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -942,5 +1271,30 @@ mod tests {
         assert_eq!(ws_path_from_url("ws://localhost:1").unwrap(), "/");
         assert!(ws_path_from_url("wss://localhost:1/x").is_err());
         assert!(ws_path_from_url("http://localhost:1/x").is_ok());
+    }
+
+    #[test]
+    fn sanitize_login_html_drops_scripts_hidden_values_and_csrf_meta() {
+        let html = "<html><head><meta name=\"csrf-token\" content=\"csrfSecret\"><meta name=\"viewport\" content=\"width=device-width\"></head><body><p>Visible</p><script>window.secret = 'scriptSecret';</script><input type=\"hidden\" name=\"authenticity_token\" value=\"hiddenSecret\"><input type=\"text\" name=\"q\" value=\"keepMe\"></body></html>";
+        let clean = sanitize_login_html(html);
+        assert!(!clean.contains("scriptSecret"), "{}", clean);
+        assert!(!clean.contains("<script"), "{}", clean);
+        assert!(!clean.contains("hiddenSecret"), "{}", clean);
+        assert!(!clean.contains("csrfSecret"), "{}", clean);
+        assert!(!clean.contains("csrf-token"), "{}", clean);
+        assert!(clean.contains("Visible"), "{}", clean);
+        assert!(clean.contains("keepMe"), "{}", clean);
+        assert!(clean.contains("viewport"), "{}", clean);
+    }
+
+    #[test]
+    fn sanitize_login_html_handles_quotes_and_unquoted_attributes() {
+        let html = "<input type=hidden value=secret><input type='hidden' value='secret2'><input type=\"hidden\" value=\"a>b\"><script src=\"x\"></script><p>Text</p>";
+        let clean = sanitize_login_html(html);
+        assert!(!clean.contains("secret"), "{}", clean);
+        assert!(!clean.contains("secret2"), "{}", clean);
+        assert!(!clean.contains("a>b"), "{}", clean);
+        assert!(!clean.contains("<script"), "{}", clean);
+        assert!(clean.contains("<p>Text</p>"), "{}", clean);
     }
 }

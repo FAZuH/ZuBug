@@ -543,9 +543,14 @@ resolving to loopback, private, link-local, unspecified, multicast or other
 local addresses. `ZB_HTTP_ALLOW_PRIVATE=1` overrides that private-address
 refusal for local test servers only.
 `snapshot fetch`/`fetch_snapshot` also refuses, writing nothing, when a
-redirect lands on a login wall: the final URL has a path segment exactly
-`login`, `signin` or `sign-in` (case-insensitive) and the requested URL did
-not. There are no other URL or content heuristics.
+redirect lands on a login wall: the final URL has a whole path segment or host
+label matching a login-ish token (`login`, `signin`, `sign-in`, `sign_in`,
+`auth`, `authenticate`, `sso`, `oauth`, `authorize`, `session-expired`,
+`session_expired`, `expired`, `account`, `accounts`; case-insensitive) and the
+requested URL did not. Substrings such as `/authors` or
+`/authorization-testing-rules` do not match. This URL check is a heuristic;
+plain fetch has no content heuristics, while login capture adds the
+rendered-page checks below.
 `zb policy fetch`'s fixed HackerOne and Bugcrowd API routes are not
 user-supplied URLs and also restrict curl to http/https. A non-2xx response
 fails the fetch before any snapshot or policy file is written; `policy fetch`
@@ -581,10 +586,19 @@ After load, capture waits until the visible text (`document.body.innerText`)
 is unchanged for about 2 s and no document/XHR/fetch request is pending,
 polling about every 250 ms within a 45 s hard cap per call. Hitting the cap
 fails and saves nothing. Timeouts: navigation 30 s, evaluate 5 s, CDP connect
-5 s. Capture also refuses, writing nothing, a visible password input
-(`input[type=password]` visible in the layout), a page with no visible text,
-text or HTML over 8 MiB (not truncated), and a non-2xx response or navigation
-error.
+5 s. Capture also refuses, writing nothing, when the final rendered URL is a
+login-wall redirect (same URL check as plain fetch, applied after JavaScript
+and meta redirects), when the rendered page has a visible password input
+(including inside open shadow roots and same-origin iframes) or a visible
+username-first login form (`autocomplete=username` or an identifier-style
+`name`/`id` such as `username`, `user`, `login`, `identifier`, `account`), a
+page with no visible text, text or HTML over 8 MiB (not truncated), a missing
+HTTP status for the main document, or a non-2xx response or navigation error.
+The rendered-page check is a heuristic: closed shadow roots and cross-origin
+iframes are not inspected, and a public page with an email field or a "Sign
+in" link is not refused. Login captures save HTML with script elements,
+hidden input `value` attributes and CSRF/token `<meta>` tags removed; visible
+text extraction is unchanged.
 
 One capture runs at a time: captures serialize on a cross-process lock file
 under the store (`.locks/login-browser.lock`), wait up to 30 s, then fail
