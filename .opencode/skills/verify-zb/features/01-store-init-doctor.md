@@ -4,7 +4,7 @@ A user creates a fresh `zb` store with a bare `zb init`, asks `zb` where the sto
 
 ## Sub-features
 
-- `store-init` creates the store marker and the data layout in a store that does not exist yet.
+- `store-init` creates the store marker and the data layout in an empty store directory (`new-run` creates the directory; it has no marker yet).
 - `store-path` prints the pinned store root.
 - `store-doctor` reports zero errors (exit 0) on a fresh store; warnings are allowed.
 
@@ -35,4 +35,4 @@ Preconditions:
 - `doctor` (the harness check) initialises the run store when it is uninitialised, so the first `doctor` run is also the feature's init proof. The explicit `init` bullet reruns idempotently; assert its exit 0 and printed store path, not a "created" message.
 - Bare `zb init` rejects only a workspace-role marker: a `.zubug` marker saying `role: workspace` fails with `... is a workspace, not a store`. A non-empty directory without that marker is not rejected on this path; bare `init` adds the store marker and layout to it in place. The non-empty adoption rejection (`workspace directory must be empty`, or `... is not empty and has no workspace marker; pass it as DIR to adopt it or run zb workspace move`) lives on the workspace path only (a `DIR` argument or a recorded workspace pointer), never on bare store init. This journey still starts from the empty dir `new-run` made, so its layout assertions stay exact.
 - Payout-warning coverage: `doctor` warns `payout band not recorded` only when `state=open` && `offers_bounties=true` && `payout.rows` is not a non-empty array && `payout.fetched_at` is falsy. A band-less fetched payout (`rows: []` plus a truthy `fetched_at`) counts as recorded and does not warn; non-open states and `offers_bounties` not true are exempt.
-- Ineligible-exemption coverage: a program with `state=ineligible` is exempt from the `no policy.md` warning; every other state without `policy.md` warns. Do not seed an `ineligible` program in this fresh-store journey to chase the warning away.
+- Ineligible-exemption coverage: a program with `state=ineligible` is exempt from the `no policy.md` warning and from the missing program snapshots and platform rules warnings (`doctor` skips all three for ineligible programs); every other state without `policy.md` warns. Do not seed an `ineligible` program in this fresh-store journey to chase the warning away.

@@ -7,7 +7,7 @@
 - `board-node` selects Node 22 (the CI `setup-node` `node-version`): `$BOARD_NODE` if set, else a `node` already on `PATH` that is v22, else the newest `22.x` installed under `mise`. A missing Node 22 fails the probe instead of falling back to another major.
 - `board-deps` runs `npm ci` in `deploy/zb-serve/board` from the worktree's pinned `package-lock.json` (`@vercel/board` 0.87.1), with `HOME` and the npm cache under the run and `TMPDIR` a short symlink to `instance/tmp`.
 - `board-tests` requires both `server.test.mjs` and `block-expiry.test.mjs` in `deploy/zb-serve/board`, then runs each explicitly with `node --test --test-reporter=tap <file>` on Node 22, requiring every run to report a TAP summary with `pass > 0` and `fail 0` (zero tests, a skipped file, or a missing file is a failure).
-- `board-server` starts `server.mjs` on a run-local `BOARD_DATA` and relative `BOARD_SOCKET`, waits for `board: listening`, then checks `GET /healthz` `200` with body `ok`, `GET /board/api/zubug/settings` as an agent `200` whose JSON equals the four default times, and `POST /board/api/tasks` on `hunts/x` `201` with a task carrying the sent channel/text and state `ready`. It stops the process with `SIGTERM`.
+- `board-server` starts `server.mjs` on a run-local `BOARD_DATA` and relative `BOARD_SOCKET`, waits for `board: listening`, then checks `GET /healthz` `200` with body `ok\n` (the probe's command substitution strips the trailing newline), `GET /board/api/zubug/settings` as an agent `200` whose JSON equals the four default times, and `POST /board/api/tasks` on `hunts/x` `201` with a task carrying the sent channel/text and state `ready`. It stops the process with `SIGTERM`.
 - All board child processes unset inherited `BOARD_*` runtime/test knobs (`BOARD_DATA`, `BOARD_SOCKET`, `BOARD_CLOCK_FILE`, `BOARD_SNAPSHOT_SECONDS`, `BOARD_BLOCK_CHECK_SECONDS`) and `NODE_OPTIONS`; the server gets only the probe's own `BOARD_DATA` and `BOARD_SOCKET`.
 
 ## How to get to it (user POV)
@@ -28,7 +28,7 @@ Preconditions:
 - **Environment proof.** `<run>/evidence/board-env.txt` names the resolved Node binary and its version (`v22.x`), the short `TMPDIR` symlink under `${TMPDIR:-/tmp}` pointing into `instance/tmp`, and the board directory.
 - **Dependency proof.** `<run>/evidence/board-npm-ci.log` holds the `npm ci` output; dependencies install only in `deploy/zb-serve/board` of this worktree.
 - **Test proof.** `<run>/evidence/board-tests.log` holds TAP output for each explicit `node --test server.test.mjs` and `node --test block-expiry.test.mjs` run on Node 22; list the TAP summary for both (`pass > 0`, `fail 0`), not just the exit code.
-- **Server proof.** `<run>/evidence/board-server.out` holds `board: listening on b.sock`; `board-http-health.txt` is exactly `ok`, `board-http-settings.json` equals the four default board times, and `board-http-task.json` holds the created task with the sent channel/text. `<run>/evidence/board-server.log` is the server stderr.
+- **Server proof.** `<run>/evidence/board-server.out` holds `board: listening on b.sock`; `board-http-health.txt` holds `ok` followed by a newline (`ok\n`), `board-http-settings.json` equals the four default board times, and `board-http-task.json` holds the created task with the sent channel/text. `<run>/evidence/board-server.log` is the server stderr.
 - **Cleanup.** `scripts/control-zb cleanup "$RUN"` removes `instance/` (including the board data dir and socket) and keeps `board-*` evidence.
 
 ## Gotchas

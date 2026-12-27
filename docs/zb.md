@@ -28,6 +28,7 @@ separate.
 │   ├── hunts                    name (<date>-<slug>), data
 │   ├── findings                 platform, handle, slug, data
 │   ├── events                   seq, program, data (one row per event)
+│   ├── finding_reach            program, finding, state, seq, ts (earliest reach per state)
 │   ├── ledger                   seq, data (one row per ledger entry)
 │   ├── snapshots                subject_kind, subject, kind, name, version, source, fetched_at, sha256, text, html, sizes
 │   ├── campaigns / campaign_budget_settings / campaign_stops / campaign_slots
@@ -417,7 +418,7 @@ row/group; when priority 4 is present, priority 5 amounts are dropped.
 
 ### Snapshots (program and platform pages)
 
-Full page snapshots are stored in the `snapshots` table (schema v8) for a
+Full page snapshots are stored in the `snapshots` table (schema v9) for a
 program (`subject` is `platform/handle`) or a platform (`subject` is the
 platform id). Each row keeps `kind`, `name`, `version`, `source`, `fetched_at`,
 `sha256`, `text`, `html`, `text_bytes`, `html_bytes` and `login_wall`; the
@@ -717,7 +718,9 @@ git.
 
 finding and hunt `set` appends an event to the owning program's event
 log (the `events` table in `store.db`); finding events carry
-`"finding": "<slug>"`.
+`"finding": "<slug>"`. The `finding_reach` table keeps the earliest
+`finding_set` event per program, finding and state; triggers on `events`
+maintain it, and budget checks read only that table.
 
 `state=ineligible` marks a real team that was checked and ruled out.
 Changing to it requires `--reason TEXT` and appends a `ruled_out` event
@@ -1853,7 +1856,7 @@ Limits:
 
 #### Campaigns, budgets, machines and plugin routes
 
-Campaigns, budgets and machine state are durable in `store.db` (schema v8).
+Campaigns, budgets and machine state are durable in `store.db` (schema v9).
 The `/api/campaigns`, `/api/budgets`, `/api/machines` and `/api/requests` routes are admin-only:
 they need the admin web session cookie (a reviewer gets `403` and no cookie is
 `401`), and a present `Origin` on a mutation (`POST`, `PUT` or `DELETE`) must
@@ -2054,16 +2057,24 @@ absent (`sessions`, `slots`, `findings`, `applied` as empty lists; `campaign`,
 `boot_id`, `zb_version`, `quota_wait_until` as null). A session's `parent`,
 `role`, `state` and `tokens` accept `null` as absent (`role`/`state` keep their
 stored value after the first report; `tokens` stay at zero). `applied` lists
-decided or expired request ids the plugin has handled. `campaign` and each
-`slots`, `findings` and `applied` entry are capped at 1 KiB, and each of those
-lists at 4096 entries; over-limit input answers `400`.
+decided or expired request ids the plugin has handled. `machine`, `boot_id`,
+`campaign`, `zb_version`, `quota_wait_until`, each session's `session`, `parent`,
+`role` and `state`, and each `slots`, `findings` and `applied` entry are capped
+at 1 KiB; the `sessions`, `slots`, `findings`, `applied` and `warnings` lists at
+4096 entries; each warning entry at 16 KiB; over-limit input answers `400`.
 A new `boot_id` (including the first one) frees that machine's slots and marks
 its older pending permissions and questions `stale`; `needs_you` stays.
 Sessions
 reported when the machine has no campaign are stored outside any campaign and
-replaced on its next check-in. Every write is safe to repeat:
-sessions merge by maximum token fields and the latest `counts`/role/state,
-findings dedupe by ref, and listing slots renews them.
+replaced on its next check-in. The plugin lists only sessions that are new or
+changed since the last successful check-in that carried them, at most 4096 per
+check-in (roots and running sessions first); it sends every session again after
+a failed check-in, a campaign change, every 5 minutes and after a restart. A
+session counts as sent only when the check-in succeeded for the campaign it was
+sent for and the session did not change in flight; an ended session is marked
+reported only after a check-in carried its `ended` state. Every write is safe
+to repeat: sessions merge by maximum token fields and the latest
+`counts`/role/state, findings dedupe by ref, and listing slots renews them.
 
 `PUT /plugin/slots/<slot>` takes
 `{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers

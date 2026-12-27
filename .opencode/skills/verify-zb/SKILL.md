@@ -1,6 +1,6 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (CLI, MCP, HTTP and headless-browser lanes), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, verifying the budgets, campaigns, machines, plugin, requests, grants, excluded-machine and Discord HTTP routes, or driving the campaign, budgets, machines and permissions web pages in headless Chromium. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (CLI, MCP, HTTP and headless-browser lanes), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, verifying the budgets, campaigns, machines, plugin, requests, grants, excluded-machine and Discord HTTP routes, driving the campaign, budgets, machines and permissions web pages in headless Chromium, or capturing and checking video, importing policies and records, and packaging and checking evidence. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
@@ -92,10 +92,11 @@ scripts/control-zb ws-remove <name>        # your own name only, when done
 
 `ws-create` makes `target/verify-ws/<name>/instance/{store,home,workspace,cache}`
 plus `evidence/` and prints the workspace path. `ws-env` prints eval-safe
-lines pinning `HOME`, `ZUBUG_DATA` (the workspace store), `ZUBUG_CACHE` and
-`XDG_CONFIG_HOME` to it, plus `OPENCODE_CONFIG_DIR`, `USER`,
-`GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`, and unsets the remaining runtime
-overrides (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_BIN_HOME`,
+lines pinning `HOME`, `ZUBUG_DATA` (the workspace store), `ZUBUG_CACHE`,
+`XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` to it, plus
+`OPENCODE_CONFIG_DIR`, `USER`, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`,
+and unsets the remaining runtime overrides (`XDG_CACHE_HOME`, `XDG_DATA_HOME`,
+`XDG_BIN_HOME`,
 `ZUBUG_CONFIG_DIR`, `ZUBUG_BIN_DIR`, `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
 `ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_PROJECT_CONFIG_DIR`,
 `DISCORD_NOTIFY_SECRETS_FILE`, `ZB_BUGCROWD_TOKEN_FILE`,
@@ -124,8 +125,9 @@ run store only if that store is not initialised yet). It prints one
 - `doctor`: `zb doctor` exit code, with its summary line
   (`doctor: N errors, M warnings`). Exit 0 is the pass; warnings on a fresh
   store (for example `no workspace configured`) are expected.
-- `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25` and
-  that every required default tool name is present (unique, none prefixed `zb_`).
+- `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25`,
+  that every required default tool name is present (unique, none prefixed
+  `zb_`), `ping` and `path` ok, `responses=4` and an empty stderr.
 
 Run `doctor` first whenever anything looks off, and after every build. The
 full transcript is saved to `<run>/evidence/doctor.log`.
@@ -142,8 +144,11 @@ Every call runs the resolved binary with `--root <run>/instance/store <args>`,
 inherited `XDG_*` and `ZUBUG_*` variables plus the test-only env list
 scrubbed, `HOME` pinned to `<run>/instance/home` (with `XDG_CONFIG_HOME`
 pinned to `<run>/instance/home/.config` and `OPENCODE_CONFIG_DIR` to
-`<run>/instance/home/.config/opencode`), `ZUBUG_DATA=` and `ZUBUG_CACHE=`
-emptied (so config/cache resolve under the pinned HOME), the
+`<run>/instance/home/.config/opencode`; `XDG_STATE_HOME` and
+`XDG_RUNTIME_DIR` are re-pinned to `<run>/instance/home/.local/state` and
+`<run>/instance/home/.run` only when inherited non-empty, and left unset
+otherwise so the child keeps the XDG defaults under HOME), `ZUBUG_DATA=` and
+`ZUBUG_CACHE=` emptied (so config/cache resolve under the pinned HOME), the
 current directory set to `<run>`, and the same extra isolation the test
 fixtures use (`USER=tester`, git config pointed at `/dev/null`,
 `ZUBUG_INSTALL_REEXEC` removed; see `crates/cli/tests/common.rs`). The
@@ -282,8 +287,8 @@ throughout). `--help` prints the same list.
 - `scripts/control-zb build`: build `zb` with
   `CARGO_TARGET_DIR=<repo-root>/target` and print the binary path.
 - `scripts/control-zb new-run`: create
-  `target/verify-runs/<id>/instance/{store,home}` plus `evidence/`; print
-  the run dir.
+  `target/verify-runs/<id>/instance/{store,home}` (with `home/.local/state`
+  and `home/.run`, mode 700) plus `evidence/`; print the run dir.
 - `scripts/control-zb doctor <run>`: the checks above (read-only outside
   the run; initialises a fresh run store); exit 0 only when every check
   passes.
@@ -359,8 +364,9 @@ throughout). `--help` prints the same list.
 - `scripts/control-zb ws-list`: list live agent workspaces
   (`<name>\t<path>` per line, sorted).
 - `scripts/control-zb ws-env <name>`: print eval-safe lines pinning
-  `HOME`, `ZUBUG_DATA`, `ZUBUG_CACHE` and `XDG_CONFIG_HOME` to workspace
-  `<name>` and unsetting the other runtime overrides.
+  `HOME`, `ZUBUG_DATA`, `ZUBUG_CACHE`, `XDG_CONFIG_HOME`,
+  `XDG_STATE_HOME` and `XDG_RUNTIME_DIR` to workspace `<name>` and
+  unsetting the other runtime overrides.
 - `scripts/control-zb ws-remove <name>`: remove only workspace `<name>`'s
   `instance/` (and any stray `.opencode`); keep `evidence/`.
 
