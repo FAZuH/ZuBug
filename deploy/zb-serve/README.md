@@ -175,7 +175,7 @@ A release publishes seven images. Always run all seven at the same version:
 | `zb-serve` | as described above | `data` at `/data` | no published port; listens on `0.0.0.0` |
 | `board` | none | `board-data` at `/data`, `board-socket` at `/run/board` | `network_mode: none` |
 | `huntbrowser` | `HUNTBROWSER_ALLOWED_HOST` (optional extra allowed Host) | none | `huntbrowser-relay` and `huntbrowser-egress` only; no published port |
-| `huntbrowser-relay` | `HUNTBROWSER_URL`, `HUNTBROWSER_RELAY_PORT`, `HUNTBROWSER_RELAY_IDLE_MS`, `HUNTBROWSER_RELAY_MAX_CONTEXTS` | none | `huntbrowser-proxy` and `huntbrowser-relay` only; no published port |
+| `huntbrowser-relay` | `HUNTBROWSER_URL`, `HUNTBROWSER_RELAY_PORT`, `HUNTBROWSER_RELAY_IDLE_MS`, `HUNTBROWSER_RELAY_MAX_CONTEXTS`, `HUNTBROWSER_RELAY_CALL_TIMEOUT_MS` | none | `huntbrowser-proxy` and `huntbrowser-relay` only; no published port |
 | `egress-proxy` | none | none | `huntbrowser-egress`, `login-egress` and `egress`; no published port |
 | `login-browser` | `ZB_LOGIN_BROWSER_HOSTS` on `zb-serve` (the allowlist) | `login-profile` at `/config` | `login-cdp`, `login-view` and `login-egress` only; no published port |
 | `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve`, `huntbrowser-relay` and `login-browser` |
@@ -262,6 +262,7 @@ services:
       HUNTBROWSER_RELAY_PORT: "8932"
       HUNTBROWSER_RELAY_IDLE_MS: "900000"
       HUNTBROWSER_RELAY_MAX_CONTEXTS: "8"
+      HUNTBROWSER_RELAY_CALL_TIMEOUT_MS: "180000"
     networks:
       - huntbrowser-proxy
       - huntbrowser-relay
