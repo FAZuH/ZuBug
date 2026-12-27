@@ -175,11 +175,12 @@ impl ModelRef {
         let variant = match obj.get("variant") {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) => {
+                let text = text.trim();
                 super::requests::check_len("model variant", text, super::requests::ID_LIMIT)?;
                 if text.is_empty() {
                     None
                 } else {
-                    Some(text.clone())
+                    Some(text.to_string())
                 }
             }
             Some(_) => return Err(invalid("model variant must be a string")),
@@ -207,8 +208,9 @@ fn model_text(obj: &Map<String, Value>, key: &str) -> CampaignResult<String> {
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| invalid(format!("model {key} is required")))?;
+    let text = text.trim();
     super::requests::check_len(&format!("model {key}"), text, super::requests::ID_LIMIT)?;
-    if text.trim().is_empty() {
+    if text.is_empty() {
         return Err(invalid(format!("model {key} must not be empty")));
     }
     Ok(text.to_string())

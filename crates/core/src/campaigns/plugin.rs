@@ -635,6 +635,8 @@ fn apply_check_in_writes(
     let stopped = machine_stop_reason(&data).is_some();
     let healthy = machine_healthy(&data, now);
     let excluded = super::machine_excluded(&data);
+    // A stop wins over unhealthy: a stopped machine keeps its held slots
+    // (they are not released here) and does not renew them below.
     if !healthy && !excluded && !stopped {
         tx.execute(
             "DELETE FROM campaign_slots WHERE machine = ?1",
@@ -715,6 +717,7 @@ fn apply_check_in_writes(
             gone_slots.push(slot.clone());
             continue;
         }
+        // Stopped wins over unhealthy: keep the slot, do not renew it.
         if stopped {
             continue;
         }
