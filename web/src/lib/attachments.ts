@@ -18,7 +18,7 @@ export function attachmentNote(files: ReviewFile[], path: string): string {
   return `Attached as ${links.join(", ")}.` + (viewOnly ? " View only on this server." : "");
 }
 
-/** `zb evidence package` zips .scratch/evidence/ into .scratch/<slug>-evidence.zip. */
+/** `package_evidence` zips .scratch/evidence/ into .scratch/<slug>-evidence.zip. */
 export function zipNote(files: ReviewFile[], path: string, slug: string): string {
   const zipped = path.startsWith(".scratch/evidence/") && files.some((f) => f.path === `.scratch/${slug}-evidence.zip`);
   return zipped ? "The evidence zip is built from this file. Saving it does not rebuild the zip." : "";

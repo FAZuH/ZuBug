@@ -1241,15 +1241,26 @@ stdio server.
 
 A workspace is a server workspace when its `.opencode/opencode.json` or
 `.opencode/opencode.jsonc` has an enabled zb entry that reaches a server. Its
-records are there, so without `--root` the CLI refuses record commands, reads
-included, and exits 1:
+records are there, and `zb file` moves record files to and from that server.
+
+Record commands are refused everywhere, with or without `--root`, in a local
+store and in a server workspace, and exit 1:
 
 ```text
-zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "program add" would use the local store.
-Use the MCP tool add_program. --root DIR targets a local store on purpose.
+zb: "program add" is an internal command; Use the MCP tool add_program.
 ```
 
-`--root` does not change which server `zb file` uses (see Record files).
+The message names the MCP tool that does the same. A server workspace also
+refuses `finding remote` with the old message:
+
+```text
+zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "finding remote" would use the local store.
+Use zb file pull and zb file push. --root DIR targets a local store on purpose.
+```
+
+`--root` only affects `finding remote`: it lets that command run against a
+local store. It does not get past the record-command refusal and does not
+change which server `zb file` uses (see Record files).
 
 A zb entry is one under `mcp.servers` (or `mcp`) named `zb`, `zb-<number>` or
 `zb-<8 hex>`. It reaches a server when, with arguments split at spaces:
@@ -1265,16 +1276,19 @@ The workspace counts when the current directory is in it (the nearest `.zubug`
 marker), or when the resolved store's `config.json` names it, so a command run
 from the cache folder counts too.
 
-zb refuses the same way when it cannot tell which store is meant: the store's
-`config.json` is unreadable, or one of the two project files is not strict JSON
-(zb reads no comments or trailing commas) and mentions `zb`.
+zb refuses `finding remote` the same way when it cannot tell which store is
+meant: the store's `config.json` is unreadable, or one of the two project files
+is not strict JSON (zb reads no comments or trailing commas) and mentions `zb`.
 
-| Still runs | Refused |
+| Still runs | Refused everywhere |
 |---|---|
-| `init`, `workspace`, `mcp`, `auth`, `account`, `serve`, `file`, `gc`, `import`, `doctor` | `platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`, `snapshot`, `gate`, `path`, `status` |
+| `init`, `workspace`, `mcp`, `auth`, `account`, `serve`, `file`, `gc`, `import`, `doctor` | `platform`, `vendor`, `program`, `hunt`, `finding` (except `remote`, `migrate`), `ledger`, `policy`, `snapshot`, `gate`, `path`, `status` |
 | `schema`, `cvss score`, `config show`/`set` | `report`, `compliance`, `poc`, `receipt`, `stages`, `check`, `video set` |
 | `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `evidence`, `agent` |
-| `wiki` except notes | |
+| `wiki` except notes, `finding migrate` | |
+
+In a server workspace, `finding remote` is also refused; in a local store it
+runs.
 
 For `finding git-init` and `commit` the message names `commit_finding`; for
 `finding remote`, `zb file pull` and `zb file push`.

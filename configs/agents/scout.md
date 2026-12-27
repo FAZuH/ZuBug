@@ -159,7 +159,7 @@ platform list:
 ```
 get_path()                              # store root
 list_records(kind: "program")                      # program records; follow next_offset for all
-list_records(kind: "platform")                     # platform records that exist now
+list_records(kind: "platform")                     # platform records that exist now; follow next_offset for all
 get_status()                            # open hunts and findings
 ```
 

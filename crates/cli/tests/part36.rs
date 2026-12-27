@@ -70,7 +70,7 @@ impl Live {
         fs::write(self.web.join(format!("{name}.code")), status.to_string()).unwrap();
     }
 
-    /// Change the program with `zb program set` while the request for `url`
+    /// Change the program with `update_program` while the request for `url`
     /// is still unanswered.
     fn change_during(&self, url: &str, changes: &[&str]) {
         let quoted: Vec<String> = changes.iter().map(|c| format!("'{c}'")).collect();

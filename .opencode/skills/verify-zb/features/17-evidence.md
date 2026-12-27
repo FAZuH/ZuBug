@@ -5,7 +5,7 @@ An operator packages a finding's `.scratch/evidence/` directory into a determini
 ## Sub-features
 
 - `evidence-package` builds `.scratch/<slug>-evidence.zip` and `.scratch/<slug>-evidence.zip.sha256` from `<finding>/.scratch/evidence/`; prints the sidecar line and byte count; is deterministic across mtimes; refuses a missing evidence directory, newline/CR filenames and links out of the finding. The CLI leaf passes `limit: None` (`crates/core/src/evidence.rs:872-878`), so it has no bundle size cap; only the server's `evidence-zip` route passes `Some(MAX_FILE_BYTES)` (256 MiB, `crates/server/src/review.rs:1071`).
-- `evidence-check` verifies the sidecar hash, `SHA256SUMS.txt` against the evidence directory, and rebuilt-bytes equality; returns `OK: <zip> sha256:<hash> bytes:<n>`; fails on tampered evidence, a stale sidecar, a missing zip, a missing `SHA256SUMS.txt` entry or a legacy deflate entry (naming the CLI remedy string `repackage with: zb evidence package <finding>`; repackage with MCP `package_evidence`).
+- `evidence-check` verifies the sidecar hash, `SHA256SUMS.txt` against the evidence directory, and rebuilt-bytes equality; returns `OK: <zip> sha256:<hash> bytes:<n>`; fails on tampered evidence, a stale sidecar, a missing zip, a missing `SHA256SUMS.txt` entry or a legacy deflate entry (naming the remedy `repackage with the MCP tool package_evidence for <finding>`; repackage with MCP `package_evidence`).
 
 ## How to get to it (user POV)
 
@@ -34,7 +34,7 @@ Preconditions:
 
 - **Missing evidence directory.** On a finding with no `.scratch/evidence/`, run `package_evidence` `{"ref":"<ref>"}`: exit code `1`; stderr says `no evidence directory`.
 
-- **Legacy deflate bundle.** Flip every entry's compression method byte in the zip from `0` to `8` (local header offset +8, central directory offset +10), refresh the sidecar to the new zip hash, and run `check_finding` `check: "evidence"`. Exit code `1`; stderr says the entry uses an unsupported method and names `repackage with: zb evidence package hackerone/acme/leak`; repackage with MCP `package_evidence`.
+- **Legacy deflate bundle.** Flip every entry's compression method byte in the zip from `0` to `8` (local header offset +8, central directory offset +10), refresh the sidecar to the new zip hash, and run `check_finding` `check: "evidence"`. Exit code `1`; stderr says the entry uses an unsupported method and names `repackage with the MCP tool package_evidence for hackerone/acme/leak`; repackage with MCP `package_evidence`.
 
 - **Proof.** Keep the `zb-NNN.log` files for every call, the zip and sidecar, and the `check_finding` output before and after each tamper.
 

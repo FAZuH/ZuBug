@@ -93,9 +93,10 @@ After writing a feedback brief or `Attack story`,
 
 Call `list_findings(state: "reportable")` for the rows and
 `get_path(finding: <ref>)` for each finding's directory. Feed one
-`ref<TAB>severity<TAB>dir` line per finding into this loop. `rank` sorts by
-the first whole band word (critical, high, medium, low), falling back to
-severity.
+`ref<TAB>severity_derived.level (or severity_band)<TAB>dir` line per finding
+into this loop.
+`rank` sorts by the first whole band word (critical, high, medium, low),
+falling back to severity.
 
 ```bash
 rank() { local w; w=$(printf '%s' "$1" | grep -oiwE 'critical|high|medium|low' | head -1 | tr 'A-Z' 'a-z'); [ -n "$w" ] || w=$2; case $w in critical) echo 0;; high) echo 1;; medium) echo 2;; low) echo 3;; *) echo 4;; esac; }
@@ -122,10 +123,11 @@ separate, so read the column, not the state.
 
 ### Ready to submit, no video check
 
-Call `list_findings(state: "reportable")` and sort the rows by severity:
+Call `list_findings(state: "reportable")` and sort the rows by severity. A
+list is one page: follow `next_offset` and combine the pages before sorting.
 
 ```bash
-jq -r 'def r: if .=="critical" then 0 elif .=="high" then 1 elif .=="medium" then 2 elif .=="low" then 3 else 4 end; .[] | "\(.severity | r)\t\(.severity // "-")\t\(.program)/\(.id)"' \
+jq -r 'def r: if .=="critical" then 0 elif .=="high" then 1 elif .=="medium" then 2 elif .=="low" then 3 else 4 end; .items[] | "\((.severity_derived.level // .severity_band) | r)\t\(.severity_derived.level // .severity_band // "-")\t\(.program)/\(.id)"' \
 | sort -n | cut -f2-
 ```
 
@@ -133,10 +135,11 @@ jq -r 'def r: if .=="critical" then 0 elif .=="high" then 1 elif .=="medium" the
 
 The price comes from the program payout table, never off `payout`:
 
-Call `list_findings(withPrice: true)` and sort the rows:
+Call `list_findings(withPrice: true)` and sort the rows. Follow `next_offset`
+and combine the pages before sorting:
 
 ```bash
-jq -r '.[] | [(.price.band.low // 0), .price.status, .program, .id] | @tsv' | sort -rn
+jq -r '.items[] | [(.price.band.low // 0), .price.status, .program, .id] | @tsv' | sort -rn
 ```
 
 `payout` on the record is the agent's subjective estimate, not the price: it is an unconstrained object, by convention `{band_low, band_high, currency, source, note}`, so never sort it as if it were the paid amount. For one finding, `get_record(kind: "price", ref: <ref>)`.
@@ -171,7 +174,8 @@ not PASS (video) or READY (critic), is the blocker.
 ### What changed since a date
 
 Call `get_status(since: "<YYYY-MM-DD>")` and read the `submitted` and
-`resolved` rows:
+`resolved` rows. Long output continues from `offset`; join the windows before
+`jq`:
 
 ```bash
 jq -r '(.submitted[] | "submitted \(.program)/\(.id) \(.submitted)"), (.resolved[] | "resolved \(.program)/\(.id) \(.closed) estimate=\(.payout // "-")")'
@@ -267,7 +271,7 @@ Four gates, in order:
 4. **User review**: the user reads `FORM.md`, `NOTES.md` and `POC.mp4`,
    decides, pastes and submits. You never skip or claim this gate.
 
-Use `read_artifact(ref: <ref>)` / `read_artifact` to
+Use `read_artifact(ref: <ref>, path: "<path>")` to
 quote `NOTES.md`, `REVIEW.md` and `CRITIQUE.md` verbatim (explain them to the
 user in your own words; quote only what the user needs).
 
@@ -278,12 +282,13 @@ and video-review PASS), once per finding+round, via the `discord-notify` tool.
 
 ### Band and payout
 
-- the finding record has `severity` (critical, high, medium, low), `payout` (the
+- the finding record has a derived severity level (`severity_derived.level`, or
+  `severity_band` when that is absent: critical, high, medium, low), `payout` (the
   agent's subjective estimate: `band_low`, `band_high`, `currency`, `source`,
   `note` - never the resolved price), `report_id`, `submitted` and `closed`.
   A resolved number is `get_record(kind: "price", ref: <ref>)` (or `list_findings(
   withPrice: true)`), never `payout`.
-- There is no band field on the finding record. The payout band is prose in
+- There is no payout band field on the finding record. The payout band is prose in
   `NOTES.md`, usually under a "Payout band" heading or a "Band:" line. Quote
   it; never invent one. When `NOTES.md` has none, fall back to the program
   record's payout table (below). When that is also empty, report the band

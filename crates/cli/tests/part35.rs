@@ -314,7 +314,7 @@ fn gate_text_output_prints_the_warning() {
 }
 
 /// A GitHub stand-in for a live repository that changes the program, with
-/// `zb program set`, before it answers.
+/// `update_program`, before it answers.
 fn changing_program(t: &T, changes: &[&str]) -> String {
     let (root, home) = (t.root.clone(), t.home.clone());
     let mut args = vec!["program", "set", "org-alpha"];

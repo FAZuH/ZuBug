@@ -429,9 +429,9 @@ The full walk-through, with each screen's labels, is
 
 ## Add a platform or program
 
-On the hunting machine, `zb platform add` and `zb program add` are refused once
-its workspace uses this server. Register the admin toolset and use the
-`add_platform` and `add_program` tools from a session:
+On the hunting machine, `zb platform add` and `zb program add` are always
+refused. Register the admin toolset and use the `add_platform` and
+`add_program` tools from a session:
 
 ```bash
 zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,admin'

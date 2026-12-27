@@ -1,6 +1,6 @@
-//! A workspace whose zb MCP entry reaches a server keeps its records there, so
-//! record commands are refused instead of using the local store. `--root` is
-//! the way to target a local store on purpose.
+//! Record commands are refused everywhere, with or without `--root`, and name
+//! the MCP tool instead. A workspace whose zb MCP entry reaches a server also
+//! refuses `finding remote`; `--root` only affects that command.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -444,7 +444,8 @@ fn group_refusal(prefix: &[&str]) -> String {
 
 /// Refuse a record command unless an MCP tool call is running it, and refuse
 /// `finding remote` in a server workspace. `root_override` is true when
-/// `--root` was passed, which targets a local store on purpose.
+/// `--root` was passed; it only affects `finding remote`, which then targets a
+/// local store on purpose.
 pub(crate) fn check(store: &Store, verb: Verb, words: &[String], root_override: bool) -> Res<()> {
     let leading = leading_words(words);
     if leading.is_empty() {

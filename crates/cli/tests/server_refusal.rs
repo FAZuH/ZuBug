@@ -225,12 +225,11 @@ fn every_leaf_is_either_refused_or_runs() {
 /// title.
 #[test]
 fn source_strings_do_not_name_refused_commands() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
         .parent()
-        .unwrap()
-        .join("crates");
+        .unwrap();
     let allowed = ["\"zb stages generate\"", "\"zb finding price resolution\""];
     let leaves: Vec<&str> = REFUSED
         .iter()
@@ -238,7 +237,7 @@ fn source_strings_do_not_name_refused_commands() {
         .filter(|leaf| *leaf != "finding remote")
         .collect();
     let mut hits = Vec::new();
-    let mut stack = vec![root];
+    let mut stack = vec![repo.join("crates")];
     while let Some(dir) = stack.pop() {
         for entry in fs::read_dir(&dir).unwrap().flatten() {
             let path = entry.path();
@@ -250,19 +249,23 @@ fn source_strings_do_not_name_refused_commands() {
                 stack.push(path);
             } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                 let text = fs::read_to_string(&path).unwrap();
-                for (i, line) in text.lines().enumerate() {
-                    if line.trim_start().starts_with("//") {
+                scan_refused_commands(&path, &text, &leaves, &allowed, true, &mut hits);
+            }
+        }
+    }
+    for dir in ["configs", "scripts"] {
+        let mut stack = vec![repo.join(dir)];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    let name = path.file_name().and_then(|n| n.to_str());
+                    if name == Some("node_modules") || name == Some("__pycache__") {
                         continue;
                     }
-                    let mut rest = line.to_string();
-                    for literal in allowed {
-                        rest = rest.replace(literal, "");
-                    }
-                    for leaf in &leaves {
-                        if rest.contains(&format!("zb {leaf}")) {
-                            hits.push(format!("{}:{}: zb {}", path.display(), i + 1, leaf));
-                        }
-                    }
+                    stack.push(path);
+                } else if let Ok(text) = fs::read_to_string(&path) {
+                    scan_refused_commands(&path, &text, &leaves, &allowed, false, &mut hits);
                 }
             }
         }
@@ -272,6 +275,30 @@ fn source_strings_do_not_name_refused_commands() {
         "source strings name refused commands:\n{}",
         hits.join("\n")
     );
+}
+
+fn scan_refused_commands(
+    path: &Path,
+    text: &str,
+    leaves: &[&str],
+    allowed: &[&str],
+    skip_comments: bool,
+    hits: &mut Vec<String>,
+) {
+    for (i, line) in text.lines().enumerate() {
+        if skip_comments && line.trim_start().starts_with("//") {
+            continue;
+        }
+        let mut rest = line.to_string();
+        for literal in allowed {
+            rest = rest.replace(literal, "");
+        }
+        for leaf in leaves {
+            if rest.contains(&format!("zb {leaf}")) {
+                hits.push(format!("{}:{}: zb {}", path.display(), i + 1, leaf));
+            }
+        }
+    }
 }
 
 #[test]

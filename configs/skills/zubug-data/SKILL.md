@@ -54,8 +54,8 @@ The CLI refuses every record command, reads included, with exit 1:
 `platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`,
 `gate`, `report`, `compliance`, `poc`, `receipt`, `stages`, `check`,
 `video set`, `wiki note`, `evidence`, `agent`, `status` and `path`. Use the
-MCP tool the message names. `--root DIR` targets a local store on purpose:
-never add it to get past the refusal.
+MCP tool the message names. `--root DIR` only affects `finding remote`; it
+does not get past the refusal.
 
 These still run: `init`, `workspace`, `mcp`, `auth`, `serve`, `file`, `gc`,
 `schema`, `cvss score`, `config`, `doctor`, `import`, `video

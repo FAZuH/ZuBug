@@ -46,8 +46,8 @@ exactly one bucket, so the totals are the honest picture of the pipeline.
 State is the foreman's claim, not proof the artifacts exist. For the
 winner, confirm the package on disk: `get_path(finding: <ref>)` (server
 workspace: `zb file pull --finding <ref>`),
-`read_artifact(ref: <ref>)` (for `FORM.md` and `NOTES.md`, with
-`read_artifact` to quote one), and `POC.mp4`.
+`read_artifact(ref: <ref>)` (lists `FORM.md` and `NOTES.md`; pass `path` to
+quote one), and `POC.mp4`.
 
 ## 2. Resolve the price
 
@@ -114,10 +114,10 @@ band lands high - say that rather than silently ranking on the midpoint.
 
 `sort` has no price key, so call `list_findings(ready: true, withPrice: true)`
 and sort the rows by the conservative band in `jq` (odds are your judgment,
-applied after):
+applied after). Follow `next_offset` and combine the pages before sorting:
 
 ```bash
-jq '[.[] | {ref: (.program + "/" + .id), sev: .price.effective_severity,
+jq '[.items[] | {ref: (.program + "/" + .id), sev: .price.effective_severity,
         band: .price.band, status: .price.status,
         warn: .price.warnings}] | sort_by(-(.band.low // 0))'
 ```
