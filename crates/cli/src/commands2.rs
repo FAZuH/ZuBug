@@ -3951,17 +3951,24 @@ pub fn cmd_snapshot_fetch(
     kind: String,
     name: String,
     url: String,
+    login: bool,
 ) -> Res<i32> {
     let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
-    let (html, final_url) = http_get_final(&url)?;
-    if redirected_to_login_wall(&url, &final_url) {
-        return zb_err(format!(
-            "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
-            url_text(&url),
-            url_text(&final_url)
-        ));
-    }
-    let text = html_to_text(&html);
+    let (html, text) = if login {
+        let capture = crate::cdp::capture(store, &url)?;
+        (capture.html, capture.text)
+    } else {
+        let (html, final_url) = http_get_final(&url)?;
+        if redirected_to_login_wall(&url, &final_url) {
+            return zb_err(format!(
+                "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+                url_text(&url),
+                url_text(&final_url)
+            ));
+        }
+        let text = html_to_text(&html);
+        (html, text)
+    };
     let outcome = crate::snapshots::save_snapshot(
         store,
         &crate::snapshots::SnapshotSave {

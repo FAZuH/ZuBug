@@ -477,7 +477,7 @@ fn fetch_snapshot(a: &Args) -> Result<Plan, String> {
     snapshot_subject(a)?;
     Ok(run(
         "snapshot_fetch",
-        take(a, &["program", "platform", "kind", "name", "url"]),
+        take(a, &["program", "platform", "kind", "name", "url", "login"]),
     ))
 }
 
@@ -910,8 +910,8 @@ static TOOLS: &[Tool] = &[
     // Program snapshots (scout-only writes).
     tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot from a browser-written {text, html} capture file, mark a checked kind notStated, or mark the latest version loginWall. Visible text required; HTML alone is refused. Over HTTP pass the file via zb mcp proxy, not a server path.",
         &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("source").req(), s("file").about("JSON capture file {text, html} under the workspace .scratch or cache work folder; the browser writes it with files.write and save_snapshot reads it on the hunting machine"), b("notStated").about("the page was checked and does not state this kind; stores no text or html"), b("loginWall").about("mark the latest saved version as a login wall without changing its content")], save_snapshot),
-    tool("fetch_snapshot", PROGRAMS, WRITE_OPEN, "Fetch a public page over HTTP on the server and save its text and HTML snapshot for a program or platform. A redirect to a login wall or a page with no visible text is refused; capture it in the browser. Logged-in pages use save_snapshot.",
-        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("url").req()], fetch_snapshot),
+    tool("fetch_snapshot", PROGRAMS, WRITE_OPEN, "Fetch a page and save its text and HTML snapshot. Without login it fetches over HTTP (refuses login-wall redirects and textless pages). With login=true it renders in the server's login browser over CDP (allowlisted hosts; refuses a password input).",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("url").req(), b("login").about("render the page in the server's login browser over CDP instead of a plain HTTP fetch")], fetch_snapshot),
 
     // Operator administration.
     tool("add_platform", ADMIN, WRITE, "Create a platform record.",

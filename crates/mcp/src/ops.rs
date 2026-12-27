@@ -290,6 +290,7 @@ pub(crate) static OPS: &[Op] = &[
             str_opt("kind", "--kind", true),
             str_opt("name", "--name", true),
             str_opt("url", "--url", true),
+            bool_flag("login", "--login"),
         ],
         false,
     ),
