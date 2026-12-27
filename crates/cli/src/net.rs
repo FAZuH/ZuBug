@@ -753,21 +753,53 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
+const NON_RENDERED_TAGS: &[&str] = &["title", "noscript", "template", "script", "style"];
+const HEAD_TAGS: &[&str] = &[
+    "base",
+    "basefont",
+    "bgsound",
+    "link",
+    "meta",
+    "title",
+    "noscript",
+    "noframes",
+    "style",
+    "script",
+    "template",
+];
+
 pub fn html_to_text(html: &str) -> String {
     let mut parts: Vec<String> = vec![];
-    let mut skip: i32 = 0;
+    let mut hidden: Vec<&'static str> = vec![];
     let mut rest = html;
     while let Some(lt) = rest.find('<') {
-        if lt > 0 && skip == 0 {
-            parts.push(decode_entities(&rest[..lt]));
+        if lt > 0 {
+            push_text(&mut parts, &mut hidden, &rest[..lt]);
         }
-        let Some(gt_rel) = rest[lt..].find('>') else {
+        let tail = &rest[lt..];
+        if tail.starts_with("<!--") {
+            rest = match tail.find("-->") {
+                Some(end) => &tail[end + 3..],
+                None => "",
+            };
+            continue;
+        }
+        let Some(gt_rel) = tail.find('>') else {
+            let looks_like_tag = tail[1..]
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic() || c == '/' || c == '!')
+                .unwrap_or(false);
+            if !looks_like_tag {
+                push_text(&mut parts, &mut hidden, tail);
+            }
+            rest = "";
             break;
         };
-        let tag_raw = &rest[lt + 1..lt + gt_rel];
+        let tag_raw = &tail[1..gt_rel];
         let tag_trimmed = tag_raw.trim();
         let (closing, name_part) = if let Some(stripped) = tag_trimmed.strip_prefix('/') {
-            (true, stripped)
+            (true, stripped.trim_start())
         } else {
             (false, tag_trimmed)
         };
@@ -776,20 +808,55 @@ pub fn html_to_text(html: &str) -> String {
             .take_while(|c| c.is_ascii_alphanumeric())
             .collect::<String>()
             .to_lowercase();
-        if name == "script" || name == "style" {
-            if closing {
-                skip = (skip - 1).max(0);
-            } else {
-                skip += 1;
+        let self_closing = !closing && tag_trimmed.ends_with('/');
+        rest = &tail[gt_rel + 1..];
+        if name.is_empty() {
+            continue;
+        }
+
+        if closing {
+            if let Some(pos) = hidden.iter().rposition(|tag| *tag == name) {
+                hidden.truncate(pos);
+            } else if name == "head" {
+                if let Some(pos) = hidden.iter().rposition(|tag| *tag == "title") {
+                    hidden.truncate(pos);
+                }
             }
-        } else if BLOCK_TAGS.contains(&name.as_str()) {
+            continue;
+        }
+
+        let in_head = hidden.iter().any(|tag| *tag == "head");
+        let top_title = hidden.last().map(|tag| *tag == "title").unwrap_or(false);
+        let head_tag = HEAD_TAGS.contains(&name.as_str());
+        if (in_head || top_title) && !head_tag {
+            if let Some(pos) = hidden.iter().rposition(|tag| *tag == "head") {
+                hidden.truncate(pos);
+            } else if top_title {
+                hidden.pop();
+            }
+        }
+
+        if name == "head" {
+            if !self_closing && !hidden.contains(&"head") {
+                hidden.push("head");
+            }
+        } else if let Some(tag) = NON_RENDERED_TAGS
+            .iter()
+            .find(|tag| **tag == name)
+            .copied()
+        {
+            let top_is_raw = matches!(
+                hidden.last().copied(),
+                Some("title") | Some("script") | Some("style")
+            );
+            if !self_closing && !top_is_raw {
+                hidden.push(tag);
+            }
+        } else if BLOCK_TAGS.contains(&name.as_str()) && hidden.is_empty() {
             parts.push("\n".to_string());
         }
-        rest = &rest[lt + gt_rel + 1..];
     }
-    if skip == 0 && !rest.is_empty() {
-        parts.push(decode_entities(rest));
-    }
+    push_text(&mut parts, &mut hidden, rest);
     // Python logic: strip lines, drop leading/repeated blank lines
     let joined: String = parts.concat();
     let mut out: Vec<String> = vec![];
@@ -803,6 +870,23 @@ pub fn html_to_text(html: &str) -> String {
         out.push(stripped);
     }
     out.join("\n").trim().to_string()
+}
+
+fn push_text(parts: &mut Vec<String>, hidden: &mut Vec<&'static str>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if hidden.is_empty() {
+        parts.push(decode_entities(text));
+        return;
+    }
+    if hidden.len() == 1 && hidden[0] == "head" {
+        let decoded = decode_entities(text);
+        if decoded.chars().any(|c| !c.is_whitespace()) {
+            hidden.pop();
+            parts.push(decoded);
+        }
+    }
 }
 
 fn band_value(node: &Value, key: &str, use_range: bool) -> Value {
@@ -3055,6 +3139,62 @@ mod tests {
                 Some("/home/u".to_string()),
             ),
             std::path::PathBuf::from("/xdg/zubug/bugcrowd-token")
+        );
+    }
+
+    #[test]
+    fn html_to_text_ignores_non_rendered_elements() {
+        assert_eq!(
+            html_to_text("<html><head><title>Just a moment...</title></head><body><div id=\"root\"></div><script>boot()</script></body></html>"),
+            ""
+        );
+        assert_eq!(
+            html_to_text("<html><body><noscript>Enable JavaScript and cookies to continue</noscript><div id=\"root\"></div></body></html>"),
+            ""
+        );
+        assert_eq!(
+            html_to_text("<html><body><template><p>Template only</p></template><div id=\"root\"></div></body></html>"),
+            ""
+        );
+        assert_eq!(
+            html_to_text("<HTML><HEAD class=\"x\"><TITLE id=\"t\">Just a moment...</TITLE></HEAD><BODY><P>Real body text</P></BODY></HTML>"),
+            "Real body text"
+        );
+    }
+
+    #[test]
+    fn html_to_text_recovers_from_unclosed_head_or_title() {
+        assert_eq!(
+            html_to_text("<html><head><title>Just a moment...</title><body><p>Real body text</p></body></html>"),
+            "Real body text"
+        );
+        assert_eq!(
+            html_to_text("<html><head><title>Just a moment...<body><p>Real body text</p></body></html>"),
+            "Real body text"
+        );
+        assert_eq!(
+            html_to_text("<html><head><title>Just a moment...</head><p>Real body text</p></html>"),
+            "Real body text"
+        );
+        assert_eq!(
+            html_to_text("<html><head><title>Just a moment...</title><p>Real body text</p></html>"),
+            "Real body text"
+        );
+        assert_eq!(
+            html_to_text("<html><head><title>Just a moment...<p>Real body text</p></html>"),
+            "Real body text"
+        );
+        assert_eq!(
+            html_to_text("<html><TITLE>Just a moment...<P>Real body text</P></HTML>"),
+            "Real body text"
+        );
+        assert_eq!(
+            html_to_text("<html><head><title>Just a moment...</title>Real body text"),
+            "Real body text"
+        );
+        assert_eq!(
+            html_to_text("<html><head><title>Just a moment...</title><body>Real body text</body>"),
+            "Real body text"
         );
     }
 }

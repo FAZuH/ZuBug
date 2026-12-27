@@ -1711,7 +1711,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 leaf_help(
                     &cmd_path,
                     "[--program REF | --platform ID] --kind KIND --name NAME --source URL [--text TEXT --html HTML | --payload-stdin | --not-stated]",
-                    "saves one version of a page snapshot; --payload-stdin reads {text, html} JSON from stdin; --not-stated records that the page was checked and does not state this kind\n",
+                    "saves one version of a page snapshot; normal saves require non-empty visible text (HTML alone, title-only and noscript-only pages are refused; whitespace and invisible-only text counts as empty); --payload-stdin reads {text, html} JSON from stdin; --not-stated records that the page was checked and does not state this kind\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -1743,7 +1743,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 leaf_help(
                     &cmd_path,
                     "[--program REF | --platform ID] --kind KIND --name NAME --url URL",
-                    "fetches a public page over HTTP and saves its text and HTML snapshot\n",
+                    "fetches a public page over HTTP and saves its visible text and HTML snapshot; a page with no visible text (for example a script-only, title-only or noscript-only page) fails closed\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
