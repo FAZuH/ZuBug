@@ -29,7 +29,6 @@ import {
   removeMachineFromDraft,
   stopWords,
   usageText,
-  waitingWords,
   withCurrent,
   type BudgetSettings,
   type Campaign,
@@ -169,27 +168,26 @@ describe("parseCampaignDetail", () => {
         interrupt: false,
       },
     ],
-    waiting: { reason: "quota", until: "2026-01-05T15:00:00Z" },
     findings: ["example-platform/example-program/idor-export"],
     grants: [
       { id: "g-1", tool: "bash", target: "curl https://app.example.com/export", created_at: "2026-01-05T10:20:00Z" },
     ],
   };
 
-  test("reads limits, stops, waiting, findings and grants", () => {
+  test("reads limits, stops, findings and grants", () => {
     const detail = parseCampaignDetail(answer);
     expect(detail?.limits).toHaveLength(2);
     expect(detail?.limits[1]).toMatchObject({ scope: "machine", machine: "hunt-box-1", budget: "tokens" });
     expect(detail?.stops[0]).toMatchObject({ cause: "budget", budget: "tokens", interrupt: false });
-    expect(detail?.waiting).toEqual({ reason: "quota", until: "2026-01-05T15:00:00Z" });
+    expect(detail).not.toHaveProperty("waiting");
     expect(detail?.findings).toEqual(["example-platform/example-program/idor-export"]);
     expect(detail?.grants[0].target).toBe("curl https://app.example.com/export");
   });
 
-  test("a null waiting stays null and bad entries are skipped", () => {
+  test("a waiting field from the server is ignored and bad entries are skipped", () => {
     const detail = parseCampaignDetail({
       ...answer,
-      waiting: null,
+      waiting: { reason: "quota", until: "2026-01-05T15:00:00Z" },
       limits: [
         { scope: "elsewhere", budget: "tokens", limit: 1, used: 0 },
         { scope: "machine", budget: "tokens", limit: 1, used: 0 },
@@ -197,7 +195,8 @@ describe("parseCampaignDetail", () => {
       stops: [{ scope: "fleet", cause: "unknown" }],
       grants: [{ id: "g-2" }, null],
     });
-    expect(detail).toMatchObject({ waiting: null, limits: [], stops: [] });
+    expect(detail).toMatchObject({ limits: [], stops: [] });
+    expect(detail).not.toHaveProperty("waiting");
     expect(detail?.grants).toEqual([{ id: "g-2", tool: "", target: "", created_at: "" }]);
   });
 
@@ -238,19 +237,10 @@ test.each<[Omit<Stop, "since" | "interrupt">, string]>([
   expect(stopWords({ ...stop, since: "", interrupt: false })).toBe(words);
 });
 
-test.each([
-  [{ reason: "quota", until: "2026-01-05T15:00:00Z" }, "Waiting for quota until 2026-01-05 15:00 UTC"],
-  [{ reason: "quota", until: null }, "Waiting for quota"],
-  [{ reason: "review", until: null }, "Waiting: review"],
-])("waiting %p reads %p", (waiting, words) => {
-  expect(waitingWords(waiting)).toBe(words);
-});
-
-test("stop and waiting words never say lane, expired or lapsed", () => {
+test("stop words never say lane, expired or lapsed", () => {
   const words = [
     stopWords({ scope: "fleet", cause: "admin", since: "", interrupt: false }),
     stopWords({ scope: "machine", machine: "hunt-box-1", cause: "budget", budget: "subagents", since: "", interrupt: false }),
-    waitingWords({ reason: "quota", until: null }),
   ].join(" ");
   expect(words).not.toMatch(/lane|expired|lapsed/i);
 });

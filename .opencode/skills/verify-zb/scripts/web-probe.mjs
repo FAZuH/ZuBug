@@ -716,6 +716,23 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       const version = await api("/api/version", { cookie: null });
       expect(version.status === 200 && version.data && typeof version.data.api_version === "string", "GET /api/version failed");
       apiVersion = version.data.api_version;
+      const modelA = { providerID: "example-provider", id: "example-model-a" };
+      const modelB = { providerID: "example-provider", id: "example-model-b", variant: "high" };
+      const models = {
+        "hunt-box-1": [modelA, modelB],
+        "hunt-box-2": [modelA],
+        "hunt-box-3": [modelA],
+      };
+      const current = {
+        "hunt-box-1": modelA,
+        "hunt-box-2": modelA,
+        "hunt-box-3": modelA,
+      };
+      const modelError = {
+        "hunt-box-1": null,
+        "hunt-box-2": null,
+        "hunt-box-3": { id: "err-hunt-box-3", reason: "model", detail: "switch failed: model unavailable" },
+      };
       for (const name of ["hunt-box-1", "hunt-box-2", "hunt-box-3"]) {
         const res = await plugin("/plugin/check-in", "POST", {
           api: 1,
@@ -723,6 +740,9 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
           boot_id: "boot-" + name,
           zb_version: apiVersion,
           ready: { workspace: true, model: true, context_watch: true },
+          models: models[name],
+          current_model: current[name],
+          model_error: modelError[name],
           campaign: null,
           sessions: [],
           slots: [],
@@ -898,12 +918,14 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
 
     await step("campaigns_list", async () => {
       await adminPage.waitCardText("Campaign c-1", "Running");
+      await adminPage.waitCardText("Campaign c-1", "hunt-box-3: model stopped working");
       const card = await adminPage.textOf({ cardText: "Campaign c-1" });
       expect(card && card.includes("verify-platform/verify-program"), `card missing program: ${card}`);
+      expect(card && card.includes("hunt-box-3: model stopped working"), `card missing machine stop: ${card}`);
       expect(await adminPage.isVisible({ selector: "a", text: "Budgets", exact: true }), "Budgets link missing");
       expect(await adminPage.isVisible({ selector: "a", text: "New campaign", exact: true }), "New campaign link missing");
       expect(!(await adminPage.isVisible({ cardText: "Campaign c-2" })), "discarded c-2 still shown");
-      return "c-1 Running, c-2 gone";
+      return "c-1 Running with machine stop, c-2 gone";
     });
 
     await step("budgets_page", async () => {
@@ -1022,7 +1044,65 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         return Boolean(article && __text(article).includes("no subagent cap"));
       });
       expect(!capped, "hunt-box-1 has a cap but shows no subagent cap");
-      return "3 healthy machine rows with both switches and no subagent cap badge";
+      expect(
+        await adminPage.isVisible({ selector: 'button[aria-label="Model for hunt-box-1"]' }),
+        "model picker missing for hunt-box-1",
+      );
+      const inUse = await adminPage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-1");
+        return Boolean(article && __text(article).includes("in use: example-provider/example-model-a"));
+      });
+      expect(inUse, "hunt-box-1 missing model in use");
+      const stopped = await adminPage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-3");
+        return Boolean(
+          article &&
+            __text(article).includes("model stopped working") &&
+            __text(article).includes("switch failed: model unavailable") &&
+            [...article.querySelectorAll("button")].some((el) => __text(el) === "Resume"),
+        );
+      });
+      expect(stopped, "hunt-box-3 missing stop reason, detail or Resume");
+      await adminPage.click({ selector: 'button[aria-label="Model for hunt-box-1"]' });
+      await adminPage.waitFor(
+        () => {
+          const options = [...document.querySelectorAll('[role="option"]')].filter(__visible).map(__text);
+          return (
+            options.includes("Machine default") &&
+            options.includes("example-provider/example-model-a") &&
+            options.includes("example-provider/example-model-b#high")
+          );
+        },
+        [],
+        "model picker options",
+      );
+      await adminPage.click({ selector: '[role="option"]', text: "example-provider/example-model-b#high", exact: true });
+      await waitUntil(async () => {
+        const res = await api("/api/machines");
+        const machine = res.data.machines.find((item) => item.name === "hunt-box-1");
+        return (
+          machine &&
+          machine.model &&
+          machine.model.providerID === "example-provider" &&
+          machine.model.id === "example-model-b" &&
+          machine.model.variant === "high"
+        );
+      }, "hunt-box-1 model saved");
+      await adminPage.waitFor(
+        () => {
+          const trigger = document.querySelector('button[aria-label="Model for hunt-box-1"]');
+          const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-1");
+          return Boolean(
+            trigger &&
+              __text(trigger).includes("example-provider/example-model-b#high") &&
+              article &&
+              __text(article).includes("in use: example-provider/example-model-a"),
+          );
+        },
+        [],
+        "hunt-box-1 model picker and in use after save",
+      );
+      return "3 healthy machine rows with switches, no subagent cap badge, model picker and stop";
     });
 
     await step("machines_auto_accept", async () => {
@@ -1379,6 +1459,11 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         [],
         "campaign detail status",
       );
+      await phonePage.waitFor(
+        () => document.body.innerText.includes("hunt-box-3: model stopped working"),
+        [],
+        "campaign detail machine stop",
+      );
       const detail = await api("/api/campaigns/c-1");
       const limits = detail.data && Array.isArray(detail.data.limits) ? detail.data.limits : [];
       expect(
@@ -1431,6 +1516,33 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         return Boolean(article && __text(article).includes("no subagent cap"));
       });
       expect(noCap, "phone hunt-box-2 missing no subagent cap badge");
+      expect(
+        await phonePage.isVisible({ selector: 'button[aria-label="Model for hunt-box-1"]' }),
+        "phone model picker missing for hunt-box-1",
+      );
+      const stopped = await phonePage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-3");
+        return Boolean(
+          article &&
+            __text(article).includes("model stopped working") &&
+            [...article.querySelectorAll("button")].some((el) => __text(el) === "Resume"),
+        );
+      });
+      expect(stopped, "phone hunt-box-3 missing stop reason or Resume");
+      await phonePage.click({ cardText: "hunt-box-3", selector: "button", text: "Resume", exact: true });
+      await waitUntil(async () => {
+        const res = await api("/api/machines");
+        const machine = res.data.machines.find((item) => item.name === "hunt-box-3");
+        return machine && machine.stop === null;
+      }, "hunt-box-3 resumed");
+      await phonePage.waitFor(
+        () => {
+          const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-3");
+          return Boolean(article && !__text(article).includes("model stopped working"));
+        },
+        [],
+        "phone hunt-box-3 stop cleared",
+      );
       const layout = await assertNoSideScroll(phonePage, "phone machines");
       return layout;
     });

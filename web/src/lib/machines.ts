@@ -12,6 +12,18 @@ export interface MachineWarning {
   at: string;
 }
 
+export interface ModelRef {
+  providerID: string;
+  id: string;
+  variant?: string;
+}
+
+export interface MachineStop {
+  reason: "model" | "quota";
+  since: string;
+  detail: string;
+}
+
 export interface Machine {
   name: string;
   healthy: boolean;
@@ -24,6 +36,10 @@ export interface Machine {
   warnings: MachineWarning[];
   subagent_cap: number | null;
   work_blocked: string | null;
+  model: ModelRef | null;
+  current_model: ModelRef | null;
+  models: ModelRef[];
+  stop: MachineStop | null;
 }
 
 export const PROBLEM_WORDS: ReadonlyMap<string, string> = new Map([
@@ -70,6 +86,23 @@ function parseWarning(value: unknown): MachineWarning | null {
   return { kind, session: text(raw.session), at: text(raw.at) };
 }
 
+function parseModelRef(value: unknown): ModelRef | null {
+  const raw = rec(value);
+  if (!raw) return null;
+  const providerID = text(raw.providerID);
+  const id = text(raw.id);
+  if (!providerID || !id) return null;
+  const variant = text(raw.variant);
+  return variant ? { providerID, id, variant } : { providerID, id };
+}
+
+function parseMachineStop(value: unknown): MachineStop | null {
+  const raw = rec(value);
+  if (!raw) return null;
+  if (raw.reason !== "model" && raw.reason !== "quota") return null;
+  return { reason: raw.reason, since: text(raw.since), detail: text(raw.detail) };
+}
+
 export function parseMachines(body: unknown): Machine[] | null {
   const raw = rec(body);
   if (!raw || !Array.isArray(raw.machines)) return null;
@@ -96,6 +129,12 @@ export function parseMachines(body: unknown): Machine[] | null {
           ? machine.subagent_cap
           : null,
       work_blocked: typeof machine.work_blocked === "string" && machine.work_blocked ? machine.work_blocked : null,
+      model: parseModelRef(machine.model),
+      current_model: parseModelRef(machine.current_model),
+      models: Array.isArray(machine.models)
+        ? machine.models.map(parseModelRef).filter((model): model is ModelRef => model !== null)
+        : [],
+      stop: parseMachineStop(machine.stop),
     });
   }
   return machines;
@@ -103,4 +142,34 @@ export function parseMachines(body: unknown): Machine[] | null {
 
 export function machineNames(machines: Machine[]): string[] {
   return machines.map((machine) => machine.name);
+}
+
+export function modelLabel(model: ModelRef): string {
+  return model.providerID + "/" + model.id + (model.variant ? "#" + model.variant : "");
+}
+
+export function sameModel(a: ModelRef | null, b: ModelRef | null): boolean {
+  if (!a || !b) return a === b;
+  return a.providerID === b.providerID && a.id === b.id && (a.variant ?? "") === (b.variant ?? "");
+}
+
+export function modelOptions(machine: Pick<Machine, "model" | "models">): ModelRef[] {
+  const options: ModelRef[] = [];
+  for (const model of machine.models) {
+    if (!options.some((option) => sameModel(option, model))) options.push(model);
+  }
+  if (machine.model && !options.some((option) => sameModel(option, machine.model))) {
+    options.push(machine.model);
+  }
+  return options;
+}
+
+export function currentModelShown(machine: Pick<Machine, "model" | "current_model">): ModelRef | null {
+  const current = machine.current_model;
+  if (!current) return null;
+  return sameModel(current, machine.model) ? null : current;
+}
+
+export function machineStopWords(stop: MachineStop): string {
+  return stop.reason === "quota" ? "provider quota ran out" : "model stopped working";
 }
