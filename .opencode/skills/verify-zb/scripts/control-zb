@@ -46,6 +46,7 @@ Repo-local control surface for verifying zb (see SKILL.md).
   web-probe <run>        build web and server from this tree, seed a run store, and drive the campaigns, budgets, machines and permissions pages in headless Chromium at desktop and phone width
   gc-probe <run>         seed a synthetic gc fixture in the run store; assert plan no-write, dedup inode/hash/idempotence, sweep dry-run vs approved-only keep-list
   board-probe <run>      npm ci and node --test the board server on Node 22, then start it on a run-local socket and check health/settings/task
+  plugin-probe <run>     npm ci the board deps and run the ZuBug plugin suite (bun test) on Node 22, requiring a positive pass count and zero failures
   cleanup <run>          remove <run>/instance (chmod u+w first) and any stray <run>/.opencode; keep evidence/ (no server exists to kill)
   ws-create <name>       create target/verify-ws/<name>/instance/{store,home,workspace,cache} plus evidence/; print ws path
   ws-list                list agent workspaces under target/verify-ws/ (one <name>\t<path> line each, sorted)
@@ -2985,6 +2986,114 @@ PYEOF
   return 1
 }
 
+cmd_plugin_probe() {
+  local run plugindir node nodedir npm assertions log bun_path bun_version rc
+  local node22=missing npm_ci=fail tests=fail
+  local parsed parsed_ok tests_passed=0 tests_failed=0 tests_ran=0 tests_files=0
+  if [ $# -ne 1 ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  assertions="$run/evidence/plugin-assertions.txt"
+  : >"$assertions"
+  plugindir="$REPO_ROOT/configs/plugins/zubug"
+  if [ ! -d "$plugindir/test" ]; then
+    printf 'plugin_probe=no-plugin (missing %s/test)\n' "$plugindir" >"$assertions"
+    printf 'FAIL plugin: no plugin tests under %s\n' "$plugindir" >&2
+    return 1
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'python3=missing\n' >"$assertions"
+    printf 'FAIL plugin: python3 not found (needed to parse the bun test summary)\n' >&2
+    return 1
+  fi
+  if ! bun_path=$(command -v bun 2>/dev/null) || [ ! -x "$bun_path" ]; then
+    printf 'bun=missing\n' >"$assertions"
+    printf 'FAIL plugin: bun not found on PATH\n' >&2
+    return 1
+  fi
+  bun_version=$("$bun_path" --version 2>/dev/null || true)
+  if ! node=$(board_node_path); then
+    printf 'node22=missing\n' >"$assertions"
+    printf 'FAIL plugin: Node 22 not found (see plugin-assertions.txt)\n' >&2
+    return 1
+  fi
+  nodedir=$(dirname -- "$node")
+  npm="$nodedir/npm"
+  if [ ! -x "$npm" ]; then
+    npm=$(command -v npm 2>/dev/null || true)
+  fi
+  node22=ok
+  mkdir -p "$run/instance/tmp" "$run/instance/npm-cache" || return 1
+
+  # The plugin's board and memory suites run deploy/zb-serve/board/server.mjs,
+  # so its pinned packages must be installed first.
+  log="$run/evidence/plugin-npm-ci.log"
+  if [ -n "$npm" ] && [ -x "$npm" ] && (
+      CDPATH= cd -- "$REPO_ROOT/deploy/zb-serve/board" &&
+        env "${ENV_SCRUB_ARGS[@]}" PATH="$nodedir:$PATH" HOME="$run/instance/home" \
+          npm_config_cache="$run/instance/npm-cache" TMPDIR="$run/instance/tmp" \
+          "$npm" ci
+    ) >"$log" 2>&1; then
+    npm_ci=ok
+  fi
+
+  log="$run/evidence/plugin-tests.log"
+  : >"$log"
+  rc=0
+  (
+    CDPATH= cd -- "$plugindir" &&
+      env "${ENV_SCRUB_ARGS[@]}" PATH="$nodedir:$PATH" HOME="$run/instance/home" \
+        TMPDIR="$run/instance/tmp" \
+        "$bun_path" test
+  ) >"$log" 2>&1 || rc=$?
+  parsed=$(python3 - "$log" <<'PYEOF'
+import re, sys
+try:
+    text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+except OSError:
+    text = ""
+text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+passes = [int(m) for m in re.findall(r"^\s*(\d+)\s+pass\s*$", text, re.M)]
+fails = [int(m) for m in re.findall(r"^\s*(\d+)\s+fail\s*$", text, re.M)]
+ran = re.findall(r"^Ran\s+(\d+)\s+tests?\s+across\s+(\d+)\s+files?\.", text, re.M)
+if not passes or not fails or not ran:
+    print("fail 0 0 0 0")
+else:
+    p, f = passes[-1], fails[-1]
+    t, files = int(ran[-1][0]), int(ran[-1][1])
+    ok = "ok" if p > 0 and f == 0 and t > 0 and files > 0 else "fail"
+    print(ok, p, f, t, files)
+PYEOF
+)
+  read -r parsed_ok tests_passed tests_failed tests_ran tests_files <<<"$parsed"
+  if [ "$rc" -eq 0 ] && [ "${parsed_ok:-fail}" = ok ]; then
+    tests=ok
+  fi
+
+  {
+    printf 'bun=%s\n' "$bun_path"
+    printf 'bun_version=%s\n' "$bun_version"
+    printf 'node22=%s\n' "$node22"
+    printf 'node=%s\n' "$node"
+    printf 'board_npm_ci=%s\n' "$npm_ci"
+    printf 'tests=%s\n' "$tests"
+    printf 'tests_passed=%s\n' "$tests_passed"
+    printf 'tests_failed=%s\n' "$tests_failed"
+    printf 'tests_ran=%s\n' "$tests_ran"
+    printf 'tests_files=%s\n' "$tests_files"
+  } >"$assertions"
+  cat "$assertions"
+  if [ "$node22" = ok ] && [ "$npm_ci" = ok ] && [ "$tests" = ok ]; then
+    printf 'PASS plugin: bun test in configs/plugins/zubug on Node 22 (%s passed, 0 failed)\n' "$tests_passed"
+    printf 'evidence: %s/evidence/plugin-assertions.txt\n' "$run"
+    return 0
+  fi
+  printf 'FAIL plugin: probe assertions failed (see evidence/plugin-assertions.txt)\n' >&2
+  return 1
+}
+
 cmd_ws_create() {
   local name ws
   if [ $# -ne 1 ]; then
@@ -3144,6 +3253,7 @@ main() {
     campaign-requests-probe) shift; cmd_campaign_requests_probe "$@" ;;
     gc-probe) shift; cmd_gc_probe "$@" ;;
     board-probe) shift; cmd_board_probe "$@" ;;
+    plugin-probe) shift; cmd_plugin_probe "$@" ;;
     cleanup) shift; cmd_cleanup "$@" ;;
     ws-create) shift; cmd_ws_create "$@" ;;
     ws-list) shift; cmd_ws_list "$@" ;;
