@@ -3489,3 +3489,156 @@ fn check_in_campaign_and_id_lists_are_bounded() {
     let response = plugin_check_in(store, &boundary, t0);
     assert!(response.is_ok(), "{response:?}");
 }
+
+#[test]
+fn check_in_sessions_list_and_fields_are_bounded() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id_limit = super::requests::ID_LIMIT;
+    let list_limit = super::requests::MAX_LIST_ITEMS;
+    let multibyte = "é".repeat(id_limit / 2);
+    assert_eq!(multibyte.len(), id_limit);
+    let one = session("ses_a1", "member", false, tokens(0, 0, 0, 0, 0));
+
+    let mut body = checkin("hunt-box-1", None, vec![one.clone(); list_limit], vec![]);
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+
+    body["sessions"] = json!(vec![one.clone(); list_limit + 1]);
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    for key in ["parent", "role", "state"] {
+        let mut ok = one.clone();
+        ok[key] = json!(multibyte);
+        let mut body = checkin("hunt-box-1", None, vec![ok], vec![]);
+        assert!(plugin_check_in(store, &body, t0).is_ok(), "{key} boundary");
+
+        let mut bad = one.clone();
+        bad[key] = json!(format!("{multibyte}x"));
+        body["sessions"] = json!([bad]);
+        assert!(
+            matches!(plugin_check_in(store, &body, t0), Err(CampaignError::Invalid(_))),
+            "{key} multibyte over limit"
+        );
+
+        let mut bad = one.clone();
+        bad[key] = json!("x".repeat(id_limit + 1));
+        body["sessions"] = json!([bad]);
+        assert!(
+            matches!(plugin_check_in(store, &body, t0), Err(CampaignError::Invalid(_))),
+            "{key} over limit"
+        );
+    }
+}
+
+#[test]
+fn check_in_warnings_are_bounded() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let list_limit = super::requests::MAX_LIST_ITEMS;
+    let text_limit = super::requests::TEXT_LIMIT;
+    let warning = json!({"kind": "gave_up"});
+
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["warnings"] = json!(vec![warning.clone(); list_limit]);
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+
+    body["warnings"] = json!(vec![warning; list_limit + 1]);
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    let base = json!({"kind": "gave_up", "detail": ""});
+    let overhead = crate::util::compact_json(&base).len();
+    let filler = "x".repeat(text_limit - overhead);
+    let at_limit = json!({"kind": "gave_up", "detail": filler});
+    assert_eq!(crate::util::compact_json(&at_limit).len(), text_limit);
+    body["warnings"] = json!([at_limit]);
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+
+    let over = json!({"kind": "gave_up", "detail": format!("{filler}x")});
+    body["warnings"] = json!([over]);
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    let multibyte_filler = format!("{}x", "é".repeat((text_limit - overhead - 1) / 2));
+    let multibyte = json!({"kind": "gave_up", "detail": multibyte_filler});
+    assert_eq!(crate::util::compact_json(&multibyte).len(), text_limit);
+    body["warnings"] = json!([multibyte]);
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+
+    let multibyte_over = json!({"kind": "gave_up", "detail": format!("{multibyte_filler}x")});
+    body["warnings"] = json!([multibyte_over]);
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+}
+
+#[test]
+fn check_in_version_and_quota_wait_until_are_bounded() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id_limit = super::requests::ID_LIMIT;
+    let multibyte = "é".repeat(id_limit / 2);
+    assert_eq!(multibyte.len(), id_limit);
+
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["zb_version"] = json!(multibyte);
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+
+    body["zb_version"] = json!(format!("{multibyte}x"));
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    body["zb_version"] = json!("x".repeat(id_limit + 1));
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    let mut unsupported = checkin("hunt-box-1", None, vec![], vec![]);
+    unsupported["api"] = json!(2);
+    unsupported["zb_version"] = json!(multibyte);
+    assert!(matches!(
+        plugin_check_in(store, &unsupported, t0),
+        Err(CampaignError::UnsupportedApi(_))
+    ));
+    unsupported["zb_version"] = json!("x".repeat(id_limit + 1));
+    assert!(matches!(
+        plugin_check_in(store, &unsupported, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    let stamp = "2026-01-05T15:00:00Z";
+    let padded = format!("{}{stamp}", " ".repeat(id_limit - stamp.len()));
+    assert_eq!(padded.len(), id_limit);
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["quota_wait_until"] = json!(padded);
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+
+    let over = format!("{}{stamp}", " ".repeat(id_limit - stamp.len() + 1));
+    body["quota_wait_until"] = json!(over);
+    let response = plugin_check_in(store, &body, t0);
+    assert!(
+        matches!(&response, Err(CampaignError::Invalid(message)) if message.contains("quota_wait_until is too long")),
+        "{response:?}"
+    );
+
+    body["quota_wait_until"] = json!("é".repeat(id_limit / 2 + 1));
+    let response = plugin_check_in(store, &body, t0);
+    assert!(
+        matches!(&response, Err(CampaignError::Invalid(message)) if message.contains("quota_wait_until is too long")),
+        "{response:?}"
+    );
+}
