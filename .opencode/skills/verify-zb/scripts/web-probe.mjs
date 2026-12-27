@@ -925,6 +925,11 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       await adminPage.fill({ selector: "#fleet-tokens" }, "2");
       await adminPage.click({ selector: 'button[aria-label="Machine to add"]' });
       await adminPage.click({ selector: '[role="option"]', text: "hunt-box-2", exact: true });
+      await adminPage.waitFor(
+        () => !document.querySelector('[role="option"]'),
+        [],
+        "machine option list closed",
+      );
       await adminPage.click({ selector: "button", text: "Add machine", exact: true });
       await adminPage.waitFor(
         () => Boolean(document.getElementById("machines.hunt-box-2-subagents")),
@@ -973,12 +978,12 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       );
       const reloaded = await adminPage.valueOf({ selector: "#fleet-tokens" });
       expect(reloaded === "2", `expected fleet tokens 2 after reload, got ${JSON.stringify(reloaded)}`);
-      const reloadedSubagents = await adminPage.valueOf({ selector: "#machines.hunt-box-1-subagents" });
+      const reloadedSubagents = await adminPage.valueOf({ selector: '[id="machines.hunt-box-1-subagents"]' });
       expect(
         reloadedSubagents === "2",
         `expected machine subagents 2 after reload, got ${JSON.stringify(reloadedSubagents)}`,
       );
-      const reloadedCapless = await adminPage.valueOf({ selector: "#machines.hunt-box-2-subagents" });
+      const reloadedCapless = await adminPage.valueOf({ selector: '[id="machines.hunt-box-2-subagents"]' });
       expect(
         reloadedCapless === "",
         `expected hunt-box-2 subagents empty after reload, got ${JSON.stringify(reloadedCapless)}`,
@@ -1402,7 +1407,7 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       const value = await phonePage.valueOf({ selector: "#fleet-tokens" });
       expect(value === "2", `phone fleet tokens=${JSON.stringify(value)}`);
       expect(!(await phonePage.isVisible({ selector: "#fleet-subagents" })), "phone fleet subagents field shown");
-      const subagents = await phonePage.valueOf({ selector: "#machines.hunt-box-1-subagents" });
+      const subagents = await phonePage.valueOf({ selector: '[id="machines.hunt-box-1-subagents"]' });
       expect(subagents === "2", `phone machine subagents=${JSON.stringify(subagents)}`);
       const layout = await assertNoSideScroll(phonePage, "phone budgets");
       return layout;
