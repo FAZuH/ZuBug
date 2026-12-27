@@ -16,6 +16,12 @@ export type RouteName =
   | "findingById"
   | "hunts"
   | "events"
+  | "campaigns"
+  | "campaignNew"
+  | "campaignDetail"
+  | "campaignBudgets"
+  | "machines"
+  | "permissions"
   | "settings";
 
 export interface Route {
@@ -23,6 +29,7 @@ export interface Route {
   platform?: string;
   handle?: string;
   slug?: string;
+  id?: string;
 }
 
 function safeDecode(s: string): string {
@@ -40,6 +47,14 @@ export function parseRoute(pathname: string): Route {
   if (seg[0] === "agents") return { name: "agents" };
   if (seg[0] === "events") return { name: "events" };
   if (seg[0] === "settings") return { name: "settings" };
+  if (seg[0] === "campaigns") {
+    if (seg[1] === "new") return { name: "campaignNew" };
+    if (seg[1] === "budgets") return { name: "campaignBudgets" };
+    if (seg[1]) return { name: "campaignDetail", id: seg[1] };
+    return { name: "campaigns" };
+  }
+  if (seg[0] === "machines") return { name: "machines" };
+  if (seg[0] === "permissions") return { name: "permissions" };
   if (seg[0] === "programs") {
     if (seg.length >= 3) return { name: "programDetail", platform: seg[1], handle: seg[2] };
     return { name: "programs" };

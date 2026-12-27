@@ -1,4 +1,4 @@
-// One request that is repeated once a minute while the page shows it. The last
+// One request that is repeated every minute while the page shows it. The last
 // answer stays on screen when a later request fails.
 import { Job, PollStore, withTimeLimit, type PollHost } from "@/lib/poller";
 
@@ -15,7 +15,11 @@ const LIMIT_MS = 15_000;
 export class ResourceStore<T> extends PollStore<Resource<T>> {
   private readonly job: Job;
 
-  constructor(host: PollHost, load: (signal: AbortSignal) => Promise<T>) {
+  constructor(
+    host: PollHost,
+    load: (signal: AbortSignal) => Promise<T>,
+    private readonly everyMs = EVERY_MS,
+  ) {
     super(host, { data: null, error: "", at: 0 });
     this.job = new Job(host, async () => {
       try {
@@ -33,7 +37,7 @@ export class ResourceStore<T> extends PollStore<Resource<T>> {
   }
 
   protected poll(): void {
-    this.job.ifDue(EVERY_MS);
+    this.job.ifDue(this.everyMs);
   }
 
   protected catchUp(): Promise<void> {

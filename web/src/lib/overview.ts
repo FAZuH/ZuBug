@@ -437,6 +437,8 @@ export function findingsInState(state: string, byState: Record<string, number> |
 }
 
 export interface Waiting {
+  /** Permissions, questions and requests for the admin. */
+  requests: number;
   ready: number;
   blockedFindings: number;
   blockedHunts: number;
@@ -453,6 +455,7 @@ export interface WaitingItem {
 }
 
 const WAITING: [keyof Waiting, string, string, string][] = [
+  ["requests", "request waiting for you", "requests waiting for you", "/permissions"],
   ["ready", "finding ready to submit", "findings ready to submit", "/findings?state=reportable"],
   ["blockedFindings", "blocked finding", "blocked findings", "/findings?state=blocked"],
   ["blockedHunts", "blocked hunt", "blocked hunts", "/hunts?state=blocked"],
@@ -466,8 +469,9 @@ export function waitingItems(waiting: Waiting): WaitingItem[] {
   );
 }
 
-export function summarySentence({ ready, blockedFindings, blockedHunts, blockedWork, agents }: Waiting): string {
+export function summarySentence({ requests, ready, blockedFindings, blockedHunts, blockedWork, agents }: Waiting): string {
   const out: string[] = [];
+  if (requests) out.push(plural(requests, "request is", "requests are") + " waiting for you.");
   if (ready) out.push(plural(ready, "finding is", "findings are") + " ready to submit.");
   if (blockedFindings || blockedHunts) {
     const what = [
