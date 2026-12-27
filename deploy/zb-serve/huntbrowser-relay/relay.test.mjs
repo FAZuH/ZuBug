@@ -577,11 +577,26 @@ test("a client disconnect keeps the session and its pages", async () => {
   const clock = fakeClock()
   const gate = deferred()
   const opened = []
+  let upstreamAborted = false
   const relay = new Relay({
     openUpstream: async () => {
       const upstream = fakeUpstream({
-        onCall: async () => {
-          await gate.promise
+        onCall: async (name, args, options) => {
+          await new Promise((resolve, reject) => {
+            if (options?.signal?.aborted) {
+              upstreamAborted = true
+              return reject(new Error("aborted"))
+            }
+            options?.signal?.addEventListener(
+              "abort",
+              () => {
+                upstreamAborted = true
+                reject(new Error("aborted"))
+              },
+              { once: true },
+            )
+            gate.promise.then(resolve, reject)
+          })
           return { content: [{ type: "text", text: "done" }] }
         },
       })
@@ -597,34 +612,40 @@ test("a client disconnect keeps the session and its pages", async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   const { port } = server.address()
   const url = `http://127.0.0.1:${port}/mcp`
-  const { client, transport } = await connectClient(url, { modern: false })
   try {
     const controller = new AbortController()
-    const pending = client.callTool(
-      {
-        name: "browser_navigate",
-        arguments: {},
-        _meta: { [SESSION_ID_META_KEY]: "ses_a" },
+    const pending = fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
       },
-      { signal: controller.signal },
-    )
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "browser_navigate",
+          arguments: {},
+          _meta: { [SESSION_ID_META_KEY]: "ses_a" },
+        },
+      }),
+      signal: controller.signal,
+    })
     await waitFor(() => opened.length === 1 && opened[0].state.calls.length === 1)
     controller.abort()
     await assert.rejects(pending)
+    await waitFor(() => upstreamAborted, 100).catch(() => {})
     gate.resolve()
     await waitFor(() => relay.sessions.get("ses_a")?.inFlight === 0)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(upstreamAborted, false, "client disconnect does not abort the upstream call")
     assert.equal(relay.sessions.size, 1, "session stays open after client abort")
     assert.equal(opened[0].state.closed, 0)
-    const next = await client.callTool({
-      name: "browser_click",
-      arguments: {},
-      _meta: { [SESSION_ID_META_KEY]: "ses_a" },
-    })
+    const next = await relay.callTool("ses_a", "browser_click", {})
     assert.equal(textOf(next), "done")
     assert.equal(opened.length, 1, "same upstream reused")
   } finally {
-    await client.close()
-    await transport.close().catch(() => {})
     await new Promise((resolve) => server.close(resolve))
     await relay.close()
   }
