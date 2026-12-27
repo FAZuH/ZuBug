@@ -11,6 +11,7 @@ import { asRecord } from "../json.js"
 import { McpClient, type FetchLike } from "../mcp.js"
 import type { PluginContextLike } from "../server.js"
 import { zbToolName } from "../zb-tool.js"
+import { releaseOnly } from "./actions.js"
 import { moreNotices, type CheckContext } from "./checks.js"
 import { openFront, pausedNames, programState, type FrontSession } from "./front.js"
 import { createClaimHooks } from "./late.js"
@@ -323,13 +324,6 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     nameOf: async (sessionID) => (await create(sessionID)).name,
     avatars: false,
     moreNotices: (sessionID, entry) => moreNotices(checks, sessionID, entry),
-    onRunEnd: async (sessionID, type) => {
-      const session = front.sessions[sessionID]
-      if (session?.parent !== undefined) await notifyChildEnded(sessionID, type.replace("session.execution.", ""))
-    },
-    onClaimEnded: async (sessionID, task) => {
-      await endTie(ties(), sessionID, task)
-    },
   }).catch((error: unknown) => {
     close()
     throw error
@@ -432,23 +426,34 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     if (event.tool !== "subagent") return
     const callID = event.id ?? ""
     const reserved = front.reservations.get(callID)
-    releaseReservation(front, callID)
-    if (event.status !== "completed" || !reserved) return
-    const childID = asRecord(asRecord(event.result)?.output)?.sessionID
-    if (typeof childID !== "string" || !childID) return
-    const parent = front.sessions[event.sessionID]
-    const pending = parent?.pendingClaims?.find((one) => one.task === reserved)
-    if (!pending) return
     try {
-      const { session: childSession, entry: childEntry } = await join(childID)
-      const child = await storeTie(ties(), childID, event.sessionID, pending)
-      if (child) await programs.sync(child, childEntry).catch((error: unknown) => options.log(error))
-    } catch (error) {
-      options.log(new Error(`subagent tie failed: ${errorMessage(error)}`))
+      if (event.status !== "completed" || !reserved) return
+      const childID = asRecord(asRecord(event.result)?.output)?.sessionID
+      if (typeof childID !== "string" || !childID) return
+      const parent = front.sessions[event.sessionID]
+      const pending = parent?.pendingClaims?.find((one) => one.task === reserved)
+      if (!pending) return
+      try {
+        const { session: childSession, entry: childEntry } = await join(childID)
+        const child = await storeTie(ties(), childID, event.sessionID, pending)
+        if (child) await programs.sync(child, childEntry).catch((error: unknown) => options.log(error))
+      } catch (error) {
+        options.log(new Error(`subagent tie failed: ${errorMessage(error)}`))
+      }
+    } finally {
+      releaseReservation(front, callID)
     }
   })
   let boardStopped = false
-  const boardEvents = ctx.event.subscribe({ types: ["session.execution.started", "session.deleted"] })[Symbol.asyncIterator]()
+  const boardEvents = ctx.event.subscribe({
+    types: [
+      "session.execution.started",
+      "session.execution.succeeded",
+      "session.execution.failed",
+      "session.execution.interrupted",
+      "session.deleted",
+    ],
+  })[Symbol.asyncIterator]()
   void (async () => {
     try {
       for (let next = await boardEvents.next(); !next.done && !boardStopped; next = await boardEvents.next()) {
@@ -459,6 +464,11 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
         if (!session) continue
         if (event.type === "session.execution.started") {
           session.ended = false
+          continue
+        }
+        if (event.type.startsWith("session.execution.")) {
+          if (session.parent !== undefined)
+            await notifyChildEnded(sessionID, event.type.slice("session.execution.".length)).catch(options.log)
           continue
         }
         if (event.type !== "session.deleted") continue
@@ -611,7 +621,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       const claim = entry?.claims.find((one) => one.task === task)
       if (entry && claim && !claim.lapsed) {
         try {
-          await watcher.tasks(entry).releaseOnly(task)
+          await releaseOnly({ watcher, hooks }, entry, task)
           const warning = await writeLabels(watcher.client, entry.name, task, releasedChange(entry.name))
           if (warning) options.log(new Error(warning))
         } catch (error) {

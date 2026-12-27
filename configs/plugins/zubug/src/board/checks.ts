@@ -19,7 +19,7 @@ import {
 } from "./settings.js"
 import { blockEnded, blockedKind, claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
-import { isTied, prunePending, withClaimLock } from "./ties.js"
+import { endTie, isTied, prunePending, withClaimLock } from "./ties.js"
 
 export interface CheckContext {
   front: Front
@@ -255,6 +255,10 @@ async function leaveIfIdle(context: CheckContext, sessionID: string, entry: Sess
   return true
 }
 
+const hasTieOrPending = (front: Front, parentID: string, task: string): boolean =>
+  (front.sessions[parentID]?.pendingClaims?.some((one) => one.task === task) ?? false) ||
+  Object.values(front.sessions).some((one) => one.claim?.parent === parentID && one.claim.task === task)
+
 /** A campaign session hears of its campaign's tasks only. */
 async function claimableBy(context: CheckContext, sessionID: string, tasks: Message[]): Promise<Message[]> {
   const wanted = await context.campaignLabel?.(sessionID)
@@ -273,6 +277,11 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
     for (const notice of held) await context.deliver(sessionID, notice).catch(log)
   }
   prunePending(front, sessionID, entry, context.now())
+  for (const claim of entry.claims) {
+    if (!claim.lapsed) continue
+    if (hasTieOrPending(front, sessionID, claim.task))
+      await endTie({ front, watcher: watcher(), save, now: context.now }, sessionID, claim.task)
+  }
   const times = await context.times()
   await renewTiedClaim(context, sessionID, session, times)
   const warnings = claimWarnings(context, sessionID, entry, times)

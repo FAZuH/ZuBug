@@ -163,7 +163,7 @@ describe("a stop", () => {
   test.each(["model", "quota"])("a %s stop keeps the claims of the stopped session", async (cause) => {
     const { board, plugin, server, tick, taskFor } = await campaign()
     const mine = await taskFor("c-3", "Labelled")
-    await plugin.task("ses_hunter", { action: "claim", id: mine })
+    await plugin.startChild("ses_orc", "ses_hunter", mine)
     server.stop({ scope: "machine", machine: "hunt-box-1", cause, mode: "force", interrupt: true })
 
     await tick()

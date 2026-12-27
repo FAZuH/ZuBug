@@ -43,10 +43,6 @@ export interface Settings {
   avatars?: false
   /** Notices of the front layer's own, asked for at each poll of a session. */
   moreNotices?: (sessionID: string, entry: SessionState) => MoreNotice[] | Promise<MoreNotice[]>
-  /** A session's run ended (succeeded, failed or interrupted). */
-  onRunEnd?: (sessionID: string, type: string) => Promise<void> | void
-  /** A claim's lease ran out. */
-  onClaimEnded?: (sessionID: string, task: string) => Promise<void> | void
 }
 
 export interface MoreNotice extends NoticeText {
@@ -313,7 +309,6 @@ export async function startWatcher(host: Host, settings: Settings) {
         if (settings.taskHooks?.claimLost) claim.lapsed = true
         else dropClaim(entry, claim)
         await save()
-        await settings.onClaimEnded?.(sessionID, claim.task)
         if (hasNotified(entry, ended)) continue
         await tell(sessionID, entry, { ...wording.claimEnded(claim), metadata: { threadID: claim.task } }, [ended], { kind: "claim" })
       } else if (left < (settings.claimWarningMs ?? Math.min(CLAIM_WARNING_MS, (claim.lease * 1000) / 4)) && !hasNotified(entry, key)) {
@@ -453,7 +448,6 @@ export async function startWatcher(host: Host, settings: Settings) {
           continue
         }
         runtime.busy.delete(sessionID)
-        await settings.onRunEnd?.(sessionID, next.value.type)
         const entry = sessions[sessionID]
         if (!entry) continue
         if (next.value.type === succeeded) {

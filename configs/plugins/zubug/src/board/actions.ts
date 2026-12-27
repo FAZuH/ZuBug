@@ -3,11 +3,12 @@ import { BoardError, errorMessage, messageID, nameOf, plainName, type BoardClien
 import { when } from "../../lib/notices.js"
 import type { SessionState } from "../../lib/state.js"
 import { postMessage, type Told } from "../../lib/tasks.js"
+import type { Watcher } from "../../lib/watcher.js"
 import { explain } from "./errors.js"
 import type { FrontSession } from "./front.js"
 import { optional, required, wholeNumber, type Input } from "./input.js"
 import { endedChange, progressLabel, releasedChange, unclaimedChange, writeLabels, type Change } from "./labels.js"
-import { ClaimOver } from "./late.js"
+import { ClaimOver, type ClaimHooks } from "./late.js"
 import { unmention } from "./guard.js"
 import { actorOf } from "./names.js"
 import { fence, REVIEW_ASK, SOURCE } from "./settings.js"
@@ -234,6 +235,34 @@ async function release(
   const warning = await relabel(context, me, id, releasedChange(label(task, "claimed-by")!))
   const { message } = await postMessage(watcher.client, me, { re: id }, `Released. ${note}`, [task.task!.by].filter((actor) => nameOf(actor) !== me))
   return `Released #${message.re}: ${claimedBy(task)}'s claim had run out. It is ready for others.${warning}`
+}
+
+/** Releases a claim without posting a note; the caller posts it. */
+export async function releaseOnly(
+  context: { watcher: Watcher; hooks: ClaimHooks },
+  entry: SessionState,
+  id: string,
+): Promise<{ task: Message }> {
+  const { watcher, hooks } = context
+  const claim = entry.claims.find((one) => one.task === id)
+  if (!claim) throw new Error(`You do not hold #${id}.`)
+  const drop = async (): Promise<void> => {
+    entry.claims = entry.claims.filter((one) => one.task !== id)
+    await watcher.save()
+  }
+  try {
+    const { task } = await watcher.client.post<{ task: Message }>(entry.name, `/tasks/${id}/release`, {
+      epoch: claim.epoch,
+      token: claim.token,
+    })
+    await drop()
+    return { task }
+  } catch (error) {
+    if (!(error instanceof BoardError && error.code === "claim_lost")) throw error
+    await drop()
+    hooks.released.add(id)
+    return { task: await readTask(watcher.client, entry.name, id) }
+  }
 }
 
 /** The board takes 10,000 characters per message; mentions and the heading need room too. */
@@ -512,7 +541,7 @@ export async function childAct(
     if (id !== tie.tie.task) throw new Error(`You hold only #${tie.tie.task}, not #${id}.`)
     const note = required(input, "note", "where you stopped, for whoever takes it next")
     const parentName = tie.parentEntry.name
-    const { task } = await withClaimLock(context.front, id, () => watcher.tasks(tie.parentEntry).releaseOnly(id))
+    const { task } = await withClaimLock(context.front, id, () => releaseOnly(context, tie.parentEntry, id))
     const warning = await relabel(context, parentName, id, releasedChange(parentName))
     const mentions = [task.task?.assignedBy?.actor, task.task?.by].filter(
       (actor): actor is string => !!actor && nameOf(actor) !== session.name,

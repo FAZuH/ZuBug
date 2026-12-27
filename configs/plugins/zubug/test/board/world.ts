@@ -201,6 +201,8 @@ export interface AgentOptions {
   memory?: Record<string, unknown>
   /** Extra OpenCode context members, such as the agent domain. */
   context?: Record<string, unknown>
+  /** Runs inside session.get, to see or delay a lookup. */
+  onSessionGet?: HarnessOptions["onSessionGet"]
 }
 
 /** One OpenCode process's worth of the plugin, against `proxy`. */
@@ -225,6 +227,7 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     events: options.events,
     failingTransform: options.failingTransform,
     sessionGetFails: options.sessionGetFails,
+    ...(options.onSessionGet ? { onSessionGet: options.onSessionGet } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
     context: options.context,
     env: { HOSTNAME: "box-a", ...options.env },

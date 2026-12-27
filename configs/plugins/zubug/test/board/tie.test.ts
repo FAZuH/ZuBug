@@ -79,6 +79,55 @@ async function startCall(plugin: Plugin, parentID: string, childID: string, id: 
   })
 }
 
+interface Schema {
+  type?: string
+  enum?: unknown[]
+  properties?: Record<string, Schema>
+  required?: string[]
+  additionalProperties?: boolean
+  items?: Schema
+}
+
+/** The subset of JSON Schema the host checks tool input against. */
+function schemaErrors(schema: Schema, value: unknown, path = "$"): string[] {
+  if (schema.type === "object") {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return [`${path}: expected object`]
+    const object = value as Record<string, unknown>
+    const errors = (schema.required ?? []).filter((key) => !(key in object)).map((key) => `${path}.${key}: required`)
+    for (const [key, item] of Object.entries(object)) {
+      const property = schema.properties?.[key]
+      if (!property) {
+        if (schema.additionalProperties === false) errors.push(`${path}.${key}: additional property`)
+        continue
+      }
+      errors.push(...schemaErrors(property, item, `${path}.${key}`))
+    }
+    return errors
+  }
+  if (schema.type === "string") {
+    if (typeof value !== "string") return [`${path}: expected string`]
+    if (schema.enum && !schema.enum.includes(value)) return [`${path}: not one of ${schema.enum.join(", ")}`]
+    return []
+  }
+  if (schema.type === "integer") return Number.isInteger(value) ? [] : [`${path}: expected integer`]
+  if (schema.type === "boolean") return typeof value === "boolean" ? [] : [`${path}: expected boolean`]
+  if (schema.type === "array") {
+    if (!Array.isArray(value)) return [`${path}: expected array`]
+    if (!schema.items) return []
+    return value.flatMap((item, index) => schemaErrors(schema.items!, item, `${path}[${index}]`))
+  }
+  return []
+}
+
+/** Calls a tool the way the host does: validate the input against its schema first. */
+async function callAsHost(plugin: Plugin, sessionID: string, name: string, input: Record<string, unknown>): Promise<string> {
+  const tool = plugin.tools.get(name)
+  if (!tool) throw new Error(`no tool ${name}`)
+  const errors = schemaErrors(tool.input as Schema, input)
+  if (errors.length > 0) throw new Error(`Invalid input for tool ${name}: ${errors.join("; ")}`)
+  return (await tool.execute(input, { sessionID })).content!
+}
+
 describe("a claim tied to a subagent", () => {
   test("the parent claims, the child renews with a note, and the parent completes while it runs", async () => {
     const { board, plugin } = await world({ sessions: family() })
@@ -176,6 +225,24 @@ describe("a claim tied to a subagent", () => {
     await expect(plugin.call("ses_child", "zboard_post", { program: OTHER, text: "x" })).rejects.toThrow(
       "A subagent may post only in its task thread or its program channel.",
     )
+    await expect(
+      plugin.call("ses_child", "zboard_post", { reply_to: id, text: "x", to: ["someone"] }),
+    ).rejects.toThrow("A subagent may post only in its task thread or its program channel: no to.")
+    await expect(
+      plugin.call("ses_child", "zboard_post", { program: PROGRAM, text: "x", to: ["someone"] }),
+    ).rejects.toThrow("A subagent may post only in its task thread or its program channel: no to.")
+  })
+
+  test("an untied subagent cannot list or read tasks", async () => {
+    const { plugin } = await world({ sessions: family() })
+    const id = await plugin.create("ses_maker")
+
+    await expect(plugin.call("ses_child", "zboard_tasks", {})).rejects.toThrow(
+      "You have no task from your parent. Ask your parent for a task.",
+    )
+    await expect(plugin.call("ses_child", "zboard_read", { id })).rejects.toThrow(
+      "You have no task from your parent. Ask your parent for a task.",
+    )
   })
 
   test("the child releases early with a handoff note posted as the child", async () => {
@@ -240,6 +307,51 @@ describe("the tie race", () => {
     expect(await renew).toContain(`You hold task #${id}`)
   })
 
+  test("the child's first board call waits while the tie is being stored", async () => {
+    let releaseGet!: () => void
+    const getGate = new Promise<void>((resolve) => {
+      releaseGet = resolve
+    })
+    let getSeen!: () => void
+    const getStarted = new Promise<void>((resolve) => {
+      getSeen = resolve
+    })
+    let gated = false
+    const { plugin } = await world({
+      sessions: family(),
+      onSessionGet: async (sessionID) => {
+        if (sessionID !== "ses_child" || gated) return
+        gated = true
+        getSeen()
+        await getGate
+      },
+    })
+    const id = await plugin.create("ses_maker")
+    await plugin.task("ses_parent", { action: "claim", id })
+    const input = { agent: "hunter", prompt: `Take #${id}` }
+    await plugin.executeBefore({ sessionID: "ses_parent", tool: "subagent", input, id: "call_store" })
+
+    const after = plugin.executeAfter({
+      sessionID: "ses_parent",
+      tool: "subagent",
+      id: "call_store",
+      input,
+      status: "completed",
+      result: { output: { sessionID: "ses_child" } },
+    })
+    await getStarted
+    let settled = false
+    const renew = plugin.task("ses_child", { action: "renew", id, note: "early" }).then((answer) => {
+      settled = true
+      return answer
+    })
+    await Bun.sleep(50)
+    expect(settled).toBe(false)
+    releaseGet()
+    await after
+    expect(await renew).toContain(`You hold task #${id}`)
+  })
+
   test("a child with no tie is told to ask its parent", async () => {
     const { plugin } = await world({ sessions: family() })
     const id = await plugin.create("ses_maker")
@@ -290,7 +402,9 @@ describe("the tie race", () => {
     await expect(plugin.task("ses_child2", { action: "renew", id, note: "mine" })).rejects.toThrow(
       "You have no task from your parent. Ask your parent for a task.",
     )
-    expect(await plugin.call("ses_child2", "zboard_tasks", {})).toContain(`#${id} `)
+    await expect(plugin.call("ses_child2", "zboard_tasks", {})).rejects.toThrow(
+      "You have no task from your parent. Ask your parent for a task.",
+    )
   })
 
   test("a subagent call naming no task gets no claim", async () => {
@@ -386,6 +500,22 @@ describe("one program and one task per child", () => {
 })
 
 describe("asking for another claim", () => {
+  test("the zboard_task schema accepts request for a subagent", async () => {
+    const { plugin } = await world({ sessions: family() })
+    const id = await plugin.create("ses_maker")
+    await plugin.startChild("ses_parent", "ses_child", id)
+    const tool = plugin.tools.get("zboard_task")!
+    const schema = tool.input as Schema
+
+    expect(tool.description).toContain("request")
+    expect(schemaErrors(schema, { action: "request", note: "more" })).toEqual([])
+    expect(schemaErrors(schema, { action: "renew", id, note: "working" })).toEqual([])
+    expect(schemaErrors(schema, { action: "bogus" })).not.toEqual([])
+    expect(await callAsHost(plugin, "ses_child", "zboard_task", { action: "request", note: "more" })).toContain(
+      `Asked your parent for another task of ${PROGRAM}.`,
+    )
+  })
+
   test("the child asks its parent, which completes, claims the same program and resumes it", async () => {
     const { board, plugin } = await world({ sessions: family() })
     const first = await plugin.create("ses_maker", { focus: "first" })

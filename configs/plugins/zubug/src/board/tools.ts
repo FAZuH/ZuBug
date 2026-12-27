@@ -50,6 +50,7 @@ export interface ToolContext {
 }
 
 const ACTIONS = ["create", "claim", "renew", "release", "complete", "fail", "block", "unblock", "reopen", "assign", "cancel"]
+const SCHEMA_ACTIONS = [...ACTIONS, "request"]
 const ASSISTANT_ACTIONS = ["claim", "renew", "release", "complete", "fail"]
 const CHILD_ACTIONS = ["renew", "release", "request"]
 const COORDINATOR_ACTIONS = ["create"]
@@ -191,9 +192,12 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     if (input.wake === true && session.parent)
       throw new Error("A subagent cannot be woken: it ends with its turn. Leave wake to the session that started you.")
     if (input.wake === true && !kind) throw new Error("wake needs a kind: the sort of task to be woken for")
+    if (session.parent !== undefined && !tie)
+      throw new Error("You have no task from your parent. Ask your parent for a task.")
     const hunt = optional(input.hunt) ? (await lookup(optional(input.hunt)!)).id : undefined
     const wantedMachine = optional(input.machine)?.toLowerCase()
-    const program = session.parent !== undefined ? tie?.tie.program : optional(input.program)
+    const active = session.parent !== undefined ? tie : undefined
+    const program = active ? active.tie.program : optional(input.program)
     const found = (
       await listTasks(client, me, state === "open" ? undefined : state, { hunt, kind, program })
     )
@@ -208,9 +212,9 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
           [one.task!.claim?.actor, one.task!.for, one.task!.by].some((actor) => actor && nameOf(actor) === me),
       )
       .filter((one) => {
-        if (session.parent === undefined) return true
-        if (tie?.tie.program) return label(one, "program") === tie.tie.program
-        return tie ? one.id === tie.tie.task : true
+        if (!active) return true
+        if (active.tie.program) return label(one, "program") === active.tie.program
+        return one.id === active.tie.task
       })
       .sort(byUrgency)
     const limit = wholeNumber(input, "limit", 1, 500) ?? 50
@@ -255,6 +259,8 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     const program = optional(input.program)
     if (session.parent !== undefined) {
       if (!tie) throw new Error("You have no task from your parent. Ask your parent for a task.")
+      if (toInputs.length > 0)
+        throw new Error("A subagent may post only in its task thread or its program channel: no to.")
       if (optional(input.hunt) !== undefined)
         throw new Error("A subagent may post only in its task thread or its program channel.")
       if (program !== undefined && program !== tie.tie.program)
@@ -321,7 +327,8 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     if (name === "zboard_post") return write(session, entry, input, tie)
     if (name === "zboard_inbox") return inbox(entry, input)
     const id = messageID(input.id)
-    if (session.parent !== undefined && tie) {
+    if (session.parent !== undefined) {
+      if (!tie) throw new Error("You have no task from your parent. Ask your parent for a task.")
       const channel = (await readTask(client, entry.name, id)).channel
       const own = id === tie.tie.task
       const inProgram = tie.tie.program !== undefined && channel === programChannel(tie.tie.program)
@@ -379,9 +386,9 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     for (const definition of [
       tool(
         "zboard_task",
-        "Work with a hunt task. create: needs hunt, kind and text; the same hunt, kind, finding, focus and round give the same task. claim: by id, or the next ready one of a kind. renew: hold it longer, or extend a block. release, complete, fail, block: end your claim, or your subagent's, with a note. unblock, reopen, assign, cancel: tidy up.",
+        "Work with a hunt task. create: needs hunt, kind and text; the same hunt, kind, finding, focus and round give the same task. claim: by id, or the next ready one of a kind. renew: hold it longer, or extend a block. release, complete, fail, block: end your claim, or your subagent's, with a note. unblock, reopen, assign, cancel: tidy up. request: subagent only, ask your parent for another task of the same program.",
         {
-          action: { type: "string", enum: ACTIONS },
+          action: { type: "string", enum: SCHEMA_ACTIONS },
           id: ID,
           note: { type: "string", description: "Result, reason or where you stopped. Required for release, complete, fail, block and cancel. renew: shown as progress or in the block's reply" },
           lease: { type: "integer", description: "claim, renew: seconds, 30 to 3600. Default the board's claim length" },
