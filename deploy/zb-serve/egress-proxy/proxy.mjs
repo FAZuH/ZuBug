@@ -195,8 +195,22 @@ function localAddresses() {
   return addresses
 }
 
+function normalizeAddress(address) {
+  if (net.isIP(address) !== 6) return address
+  const groups = parseIPv6(address)
+  if (!groups) return address
+  return formatIPv6Hex(groups.map((group) => group.toString(16).padStart(4, "0")).join(""))
+}
+
+function normalizeSet(addresses) {
+  const normalized = new Set()
+  for (const address of addresses) normalized.add(normalizeAddress(address))
+  return normalized
+}
+
 export function isDenied(address, gateways = defaultGateways(), locals = localAddresses()) {
-  return isDeniedAddress(address) || gateways.has(address) || locals.has(address)
+  const normalized = normalizeAddress(address)
+  return isDeniedAddress(normalized) || normalizeSet(gateways).has(normalized) || normalizeSet(locals).has(normalized)
 }
 
 async function resolveAndCheck(host, lookup) {

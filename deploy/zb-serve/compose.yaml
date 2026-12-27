@@ -243,6 +243,7 @@ services:
       context: ./login-browser
     image: zb-login-browser:${ZB_SERVE_IMAGE_TAG:-dev}
     restart: unless-stopped
+    stop_grace_period: 30s
     read_only: true
     tmpfs:
       - /tmp
@@ -262,7 +263,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - curl -fsS http://127.0.0.1:9222/json/version >/dev/null && curl -fsS -o /dev/null http://127.0.0.1:6080/vnc.html
+        - curl -fsS http://127.0.0.1:9222/json/version >/dev/null && curl -fsS -o /dev/null "http://$$(cat /tmp/view-ip):6080/vnc.html"
       interval: 30s
       timeout: 5s
       retries: 3
