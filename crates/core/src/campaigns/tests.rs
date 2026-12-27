@@ -81,6 +81,18 @@ fn set_budget(store: &Store, value: &Value, now: DateTime<Utc>) {
 }
 
 fn start_one(store: &Store, now: DateTime<Utc>) -> String {
+    let mut budgets = get_budgets(store).unwrap();
+    let machines = budgets["machines"]
+        .as_object_mut()
+        .expect("machines object");
+    let entry = machines
+        .entry("hunt-box-1".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(map) = entry.as_object_mut() {
+        map.entry("subagents".to_string())
+            .or_insert_with(|| json!({"limit": 5}));
+    }
+    set_budget(store, &budgets, now);
     let body = checkin("hunt-box-1", None, vec![], vec![]);
     plugin_check_in(store, &body, now).unwrap();
     let created = create_campaign(store, &campaign_body(json!("hunt-box-1")), now).unwrap();
@@ -370,7 +382,10 @@ fn machine_budget_warn_soft_force_strictest_and_grace() {
         store,
         &settings(
             json!({"time_seconds": {"limit": 60, "mode": "soft"}}),
-            json!({"hunt-box-1": {"time_seconds": {"limit": 30, "mode": "force"}}}),
+            json!({"hunt-box-1": {
+                "time_seconds": {"limit": 30, "mode": "force"},
+                "subagents": {"limit": 5},
+            }}),
         ),
         t72,
     );
@@ -384,7 +399,10 @@ fn machine_budget_warn_soft_force_strictest_and_grace() {
         store,
         &settings(
             json!({"time_seconds": {"limit": 60, "mode": "force"}}),
-            json!({"hunt-box-1": {"time_seconds": {"limit": 30, "mode": "soft"}}}),
+            json!({"hunt-box-1": {
+                "time_seconds": {"limit": 30, "mode": "soft"},
+                "subagents": {"limit": 5},
+            }}),
         ),
         t72,
     );
@@ -468,7 +486,7 @@ fn time_budget_counts_stopped_time_and_budget_changes_resume() {
         store,
         &settings(
             json!({"time_seconds": {"limit": 120, "mode": "warn"}}),
-            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
         ),
         t120,
     );
@@ -478,7 +496,7 @@ fn time_budget_counts_stopped_time_and_budget_changes_resume() {
         store,
         &settings(
             json!({"time_seconds": {"limit": 121, "mode": "warn"}}),
-            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
         ),
         t120,
     );
@@ -489,7 +507,14 @@ fn time_budget_counts_stopped_time_and_budget_changes_resume() {
     // Removing the budget removes any stop.
     let t200 = at("2026-01-05T10:03:20Z");
     get_campaign(store, &id, t200).unwrap();
-    set_budget(store, &settings(json!({}), json!({})), t200);
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
+        ),
+        t200,
+    );
     let detail = get_campaign(store, &id, t200).unwrap();
     assert_eq!(detail["campaign"]["status"], json!("running"));
     assert_eq!(detail["stops"], json!([]));
@@ -764,7 +789,7 @@ fn finding_budget_counts_from_and_price_filter() {
                 "counts_from": "verified",
                 "min_price_usd": 600,
             }}),
-            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
         ),
         at("2026-01-05T10:04:00Z"),
     );
@@ -804,7 +829,10 @@ fn machine_findings_budget_is_scoped_and_uses_join_time() {
             json!({}),
             json!({
                 "hunt-box-1": {"findings": {"limit": 1, "mode": "force"}},
-                "hunt-box-2": {"findings": {"limit": 1, "mode": "force"}},
+                "hunt-box-2": {
+                    "findings": {"limit": 1, "mode": "force"},
+                    "subagents": {"limit": 5},
+                },
             }),
         ),
         t0,
@@ -846,15 +874,18 @@ fn machine_findings_budget_is_scoped_and_uses_join_time() {
 }
 
 #[test]
-fn subagent_caps_permit_repeats_machine_cap_fleet_cap_and_stopped() {
+fn subagent_caps_are_per_machine_and_permit_repeats_and_stopped() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
     set_budget(
         store,
         &settings(
-            json!({"subagents": {"limit": 2}}),
-            json!({"hunt-box-1": {"subagents": {"limit": 1}}}),
+            json!({}),
+            json!({
+                "hunt-box-1": {"subagents": {"limit": 2}},
+                "hunt-box-2": {"subagents": {"limit": 1}},
+            }),
         ),
         t0,
     );
@@ -872,31 +903,527 @@ fn subagent_caps_permit_repeats_machine_cap_fleet_cap_and_stopped() {
     let repeated = plugin_slot_put(store, "s-1", &body("hunt-box-1", "ses_a1"), t0).unwrap();
     assert_eq!(repeated, first);
 
-    let machine_cap = plugin_slot_put(store, "s-2", &body("hunt-box-1", "ses_a2"), t0).unwrap();
+    let second = plugin_slot_put(store, "s-2", &body("hunt-box-1", "ses_a2"), t0).unwrap();
+    assert_eq!(second["granted"], json!(true));
+    let machine_cap = plugin_slot_put(store, "s-3", &body("hunt-box-1", "ses_a3"), t0).unwrap();
     assert_eq!(
         machine_cap,
         json!({"granted": false, "reason": "machine_cap"})
     );
-    let second = plugin_slot_put(store, "s-3", &body("hunt-box-2", "ses_b1"), t0).unwrap();
-    assert_eq!(second["granted"], json!(true));
-    let fleet_cap = plugin_slot_put(store, "s-4", &body("hunt-box-2", "ses_b2"), t0).unwrap();
-    assert_eq!(fleet_cap, json!({"granted": false, "reason": "fleet_cap"}));
+
+    // The second machine keeps its own number.
+    let other = plugin_slot_put(store, "s-4", &body("hunt-box-2", "ses_b1"), t0).unwrap();
+    assert_eq!(other["granted"], json!(true));
+    let other_cap = plugin_slot_put(store, "s-5", &body("hunt-box-2", "ses_b2"), t0).unwrap();
+    assert_eq!(
+        other_cap,
+        json!({"granted": false, "reason": "machine_cap"})
+    );
 
     plugin_slot_delete(store, "s-1").unwrap();
     // Deleting twice is safe.
     plugin_slot_delete(store, "s-1").unwrap();
-    let after_free = plugin_slot_put(store, "s-5", &body("hunt-box-2", "ses_b2"), t0).unwrap();
+    let after_free = plugin_slot_put(store, "s-6", &body("hunt-box-1", "ses_a3"), t0).unwrap();
     assert_eq!(after_free["granted"], json!(true));
 
     stop_campaign(store, &id, &json!({}), at("2026-01-05T10:00:01Z")).unwrap();
     let stopped = plugin_slot_put(
         store,
-        "s-6",
-        &body("hunt-box-1", "ses_a3"),
+        "s-7",
+        &body("hunt-box-1", "ses_a4"),
         at("2026-01-05T10:00:01Z"),
     )
     .unwrap();
     assert_eq!(stopped, json!({"granted": false, "reason": "stopped"}));
+}
+
+#[test]
+fn fleet_subagents_budget_is_rejected_omitted_and_dropped_from_stored_settings() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+
+    let error = set_budgets(
+        store,
+        &json!({"fleet": {"subagents": {"limit": 2}}, "machines": {}}),
+        t0,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, CampaignError::Invalid(msg) if msg.contains("subagents")),
+        "{error:?}"
+    );
+    let error = set_budgets(
+        store,
+        &json!({"fleet": {"subagents": {"limit": 2, "mode": "warn"}}, "machines": {}}),
+        t0,
+    )
+    .unwrap_err();
+    assert!(matches!(error, CampaignError::Invalid(_)));
+
+    let saved = set_budgets(
+        store,
+        &json!({
+            "fleet": {"tokens": {"limit": 1000, "mode": "warn"}},
+            "machines": {"hunt-box-1": {"subagents": {"limit": 2}}},
+        }),
+        t0,
+    )
+    .unwrap();
+    assert!(saved["fleet"].get("subagents").is_none());
+    assert_eq!(
+        saved["machines"]["hunt-box-1"]["subagents"]["limit"],
+        json!(2)
+    );
+    assert!(get_budgets(store).unwrap()["fleet"]
+        .get("subagents")
+        .is_none());
+
+    // A stored fleet subagents entry from an older server is ignored and
+    // dropped on the next save.
+    store
+        .open_db()
+        .unwrap()
+        .execute(
+            "UPDATE campaign_budget_settings SET data = ?1 WHERE id = 1",
+            params![json!({
+                "fleet": {
+                    "tokens": {"limit": 1000, "mode": "warn"},
+                    "subagents": {"limit": 4}
+                },
+                "machines": {"hunt-box-1": {"subagents": {"limit": 2}}},
+                "warn_grace": {"percent": 120, "seconds": 300}
+            })
+            .to_string()],
+        )
+        .unwrap();
+    let loaded = get_budgets(store).unwrap();
+    assert!(loaded["fleet"].get("subagents").is_none());
+    assert_eq!(loaded["fleet"]["tokens"]["limit"], json!(1000));
+    assert_eq!(
+        loaded["machines"]["hunt-box-1"]["subagents"]["limit"],
+        json!(2)
+    );
+
+    let saved = set_budgets(
+        store,
+        &json!({"fleet": {"tokens": {"limit": 2000, "mode": "warn"}}, "machines": {}}),
+        t0,
+    )
+    .unwrap();
+    assert!(saved["fleet"].get("subagents").is_none());
+    let stored: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT data FROM campaign_budget_settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!stored.contains("subagents"), "{stored}");
+}
+
+#[test]
+fn machine_budget_entries_without_subagents_roundtrip_and_clear_cap() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+
+    let saved = set_budgets(
+        store,
+        &json!({
+            "fleet": {},
+            "machines": {
+                "hunt-box-1": {},
+                "hunt-box-2": {"tokens": {"limit": 1000, "mode": "warn"}},
+                "hunt-box-3": {"subagents": {"limit": 2}}
+            }
+        }),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(saved["machines"]["hunt-box-1"], json!({}));
+    assert_eq!(
+        saved["machines"]["hunt-box-2"],
+        json!({"tokens": {"limit": 1000, "mode": "warn"}})
+    );
+    assert_eq!(
+        saved["machines"]["hunt-box-3"],
+        json!({"subagents": {"limit": 2}})
+    );
+    assert_eq!(get_budgets(store).unwrap(), saved);
+
+    let replaced = set_budgets(
+        store,
+        &json!({
+            "fleet": {},
+            "machines": {"hunt-box-3": {"tokens": {"limit": 500, "mode": "warn"}}}
+        }),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(
+        replaced["machines"],
+        json!({"hunt-box-3": {"tokens": {"limit": 500, "mode": "warn"}}})
+    );
+    assert!(replaced["machines"]["hunt-box-3"].get("subagents").is_none());
+    let settings = BudgetSettings::from_json(&replaced).unwrap();
+    assert_eq!(settings.subagent_cap("hunt-box-3"), None);
+}
+
+#[test]
+fn machine_without_subagent_cap_gets_no_work_and_no_slots() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({
+                "hunt-box-1": {"subagents": {"limit": 2}},
+                "hunt-box-3": {"tokens": {"limit": 1000, "mode": "warn"}},
+            }),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    healthy_checkin(store, "hunt-box-2", t0);
+    healthy_checkin(store, "hunt-box-3", t0);
+
+    for machine in ["hunt-box-2", "hunt-box-3"] {
+        let body = checkin(machine, Some(&id), vec![], vec![]);
+        let response = plugin_check_in(store, &body, t0 + chrono::Duration::seconds(1)).unwrap();
+        assert_eq!(response["campaign"], Value::Null, "{machine}");
+        let joined: i64 = store
+            .open_db()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM campaign_machine_joins WHERE campaign = ?1 AND machine = ?2",
+                params![id, machine],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(joined, 0, "{machine} must not join without a cap");
+        let slot = plugin_slot_put(
+            store,
+            &format!("s-{machine}"),
+            &json!({"campaign": id, "machine": machine, "session": "ses_a1"}),
+            t0 + chrono::Duration::seconds(1),
+        )
+        .unwrap();
+        assert_eq!(
+            slot,
+            json!({"granted": false, "reason": "no_cap"}),
+            "{machine}"
+        );
+    }
+
+    let body = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    let response = plugin_check_in(store, &body, t0 + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(
+        response["campaign"]["assignment"],
+        json!({"coordinator": true, "orchestrator": true})
+    );
+    let slot = plugin_slot_put(
+        store,
+        "s-1",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"}),
+        t0 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    assert_eq!(slot["granted"], json!(true));
+}
+
+#[test]
+fn no_cap_machine_is_not_picked_as_coordinator() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-2": {"subagents": {"limit": 1}}}),
+        ),
+        t0,
+    );
+    healthy_checkin(store, "hunt-box-1", t0);
+    healthy_checkin(store, "hunt-box-2", t0);
+    let created = create_campaign(store, &campaign_body(Value::Null), t0).unwrap();
+    let id = created["id"].as_str().unwrap();
+    let started = start_campaign(store, id, t0).unwrap();
+    assert_eq!(started["coordinator_machine"], json!("hunt-box-2"));
+
+    stop_campaign(store, id, &json!({}), t0).unwrap();
+    let named = create_campaign(store, &campaign_body(json!("hunt-box-1")), t0).unwrap();
+    let named_id = named["id"].as_str().unwrap();
+    let error = start_campaign(store, named_id, t0).unwrap_err();
+    assert!(
+        matches!(&error, CampaignError::Conflict(msg) if msg.contains("subagent cap")),
+        "{error:?}"
+    );
+
+    // With only a no-cap machine healthy, automatic pick finds none.
+    let tmp2 = TempStore::new();
+    let store2 = &tmp2.store;
+    healthy_checkin(store2, "hunt-box-1", t0);
+    let only = create_campaign(store2, &campaign_body(Value::Null), t0).unwrap();
+    let error = start_campaign(store2, only["id"].as_str().unwrap(), t0).unwrap_err();
+    assert!(matches!(error, CampaignError::Conflict(_)));
+}
+
+#[test]
+fn no_cap_machine_keeps_running_slots_and_subagents() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 2}}}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    assert_eq!(
+        plugin_slot_put(store, "s-1", &slot_body, t0).unwrap()["granted"],
+        json!(true)
+    );
+    let mut running = checkin(
+        "hunt-box-1",
+        Some(&id),
+        vec![session("ses_a1", "hunter", true, tokens(10, 0, 0, 0, 0))],
+        vec![],
+    );
+    running["slots"] = json!(["s-1"]);
+    plugin_check_in(store, &running, t0 + chrono::Duration::seconds(1)).unwrap();
+
+    // Admin removes the cap mid-campaign.
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"tokens": {"limit": 1000, "mode": "warn"}}}),
+        ),
+        t0 + chrono::Duration::seconds(2),
+    );
+    let t3 = t0 + chrono::Duration::seconds(3);
+    let mut after = checkin(
+        "hunt-box-1",
+        Some(&id),
+        vec![session("ses_a1", "hunter", true, tokens(20, 0, 0, 0, 0))],
+        vec![],
+    );
+    after["slots"] = json!(["s-1"]);
+    let response = plugin_check_in(store, &after, t3).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    let expiry: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expiry, stamp(t3 + chrono::Duration::seconds(90)));
+    let sessions: i64 = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM campaign_sessions WHERE campaign = ?1 AND machine = 'hunt-box-1' AND session = 'ses_a1'",
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(sessions, 1, "running subagent session stays recorded");
+    let new_slot = plugin_slot_put(
+        store,
+        "s-2",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"}),
+        t3,
+    )
+    .unwrap();
+    assert_eq!(new_slot, json!({"granted": false, "reason": "no_cap"}));
+}
+
+#[test]
+fn no_cap_machine_not_joined_keeps_held_slot() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({
+                "hunt-box-1": {"subagents": {"limit": 2}},
+                "hunt-box-2": {"subagents": {"limit": 2}},
+            }),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    healthy_checkin(store, "hunt-box-2", t0);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-2", "session": "ses_b1"});
+    assert_eq!(
+        plugin_slot_put(store, "s-2", &slot_body, t0).unwrap()["granted"],
+        json!(true)
+    );
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 2}}}),
+        ),
+        t0 + chrono::Duration::seconds(1),
+    );
+    let t2 = t0 + chrono::Duration::seconds(2);
+    let mut body = checkin("hunt-box-2", Some(&id), vec![], vec![]);
+    body["slots"] = json!(["s-2"]);
+    let response = plugin_check_in(store, &body, t2).unwrap();
+    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["gone_slots"], json!([]));
+    let expiry: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM campaign_slots WHERE slot = 's-2'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expiry, stamp(t2 + chrono::Duration::seconds(90)));
+}
+
+#[test]
+fn machine_objects_report_subagent_cap_and_work_blocked_priority() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({
+                "hunt-box-1": {"subagents": {"limit": 2}},
+                "hunt-box-3": {"subagents": {"limit": 1}},
+            }),
+        ),
+        t0,
+    );
+    for machine in ["hunt-box-1", "hunt-box-2", "hunt-box-3"] {
+        healthy_checkin(store, machine, t0);
+    }
+    let machines = list_machines(store, 10, 0, t0).unwrap();
+    let row = |name: &str| {
+        machines["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == json!(name))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row("hunt-box-1")["subagent_cap"], json!(2));
+    assert_eq!(row("hunt-box-1")["work_blocked"], Value::Null);
+    assert_eq!(row("hunt-box-2")["subagent_cap"], Value::Null);
+    assert_eq!(row("hunt-box-2")["work_blocked"], json!("no_subagent_cap"));
+    assert_eq!(row("hunt-box-2")["healthy"], json!(true));
+    assert_eq!(row("hunt-box-2")["problems"], json!([]));
+    assert_eq!(row("hunt-box-3")["subagent_cap"], json!(1));
+    assert_eq!(row("hunt-box-3")["work_blocked"], Value::Null);
+
+    // Excluded wins over no cap, but unhealthy wins over both.
+    let excluded =
+        set_machine_auto_accept(store, "hunt-box-2", &json!({"excluded": true}), t0).unwrap();
+    assert_eq!(excluded["subagent_cap"], Value::Null);
+    assert_eq!(excluded["work_blocked"], json!("excluded"));
+    assert_eq!(excluded["healthy"], json!(true));
+    assert_eq!(excluded["problems"], json!([]));
+
+    let mut unhealthy = checkin("hunt-box-2", None, vec![], vec![]);
+    unhealthy["ready"]["workspace"] = json!(false);
+    plugin_check_in(store, &unhealthy, t0).unwrap();
+    let machines = list_machines(store, 10, 0, t0).unwrap();
+    let row = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-2"))
+        .unwrap();
+    assert_eq!(row["work_blocked"], json!("unhealthy"));
+    assert_eq!(row["healthy"], json!(false));
+    assert_eq!(row["problems"], json!(["workspace"]));
+
+    // An excluded healthy machine with a cap is blocked by exclusion.
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
+    let machines = list_machines(store, 10, 0, t0).unwrap();
+    let row = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(row["subagent_cap"], json!(2));
+    assert_eq!(row["work_blocked"], json!("excluded"));
+    assert_eq!(row["healthy"], json!(true));
+    assert_eq!(row["problems"], json!([]));
+}
+
+#[test]
+fn changing_machine_subagent_cap_does_not_stop_or_resume_campaign() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({"tokens": {"limit": 1000, "mode": "warn"}}),
+            json!({"hunt-box-1": {"subagents": {"limit": 2}}}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let body = checkin(
+        "hunt-box-1",
+        Some(&id),
+        vec![session("ses_a1", "hunter", true, tokens(2000, 0, 0, 0, 0))],
+        vec![],
+    );
+    plugin_check_in(store, &body, t0 + chrono::Duration::seconds(1)).unwrap();
+    let detail = get_campaign(store, &id, t0 + chrono::Duration::seconds(1)).unwrap();
+    assert_eq!(detail["campaign"]["status"], json!("stopped"));
+
+    set_budget(
+        store,
+        &settings(
+            json!({"tokens": {"limit": 1000, "mode": "warn"}}),
+            json!({"hunt-box-1": {"subagents": {"limit": 1}}}),
+        ),
+        t0 + chrono::Duration::seconds(2),
+    );
+    let detail = get_campaign(store, &id, t0 + chrono::Duration::seconds(2)).unwrap();
+    assert_eq!(detail["campaign"]["status"], json!("stopped"));
+    assert_eq!(detail["stops"][0]["budget"], json!("tokens"));
+
+    set_budget(
+        store,
+        &settings(
+            json!({"tokens": {"limit": 5000, "mode": "warn"}}),
+            json!({"hunt-box-1": {"subagents": {"limit": 3}}}),
+        ),
+        t0 + chrono::Duration::seconds(3),
+    );
+    let detail = get_campaign(store, &id, t0 + chrono::Duration::seconds(3)).unwrap();
+    assert_eq!(detail["campaign"]["status"], json!("running"));
+    assert_eq!(detail["stops"], json!([]));
 }
 
 #[test]
@@ -906,7 +1433,10 @@ fn slots_expire_renew_and_boot_id_change_frees_them() {
     let t0 = at("2026-01-05T10:00:00Z");
     set_budget(
         store,
-        &settings(json!({"subagents": {"limit": 1}}), json!({})),
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 1}}}),
+        ),
         t0,
     );
     let id = start_one(store, t0);
@@ -933,7 +1463,7 @@ fn slots_expire_renew_and_boot_id_change_frees_them() {
     assert_eq!(stored_expiry, expires_after_renew);
     // A new slot is refused because the renewed slot is still active.
     let cap = plugin_slot_put(store, "s-2", &slot_body, at("2026-01-05T10:01:40Z")).unwrap();
-    assert_eq!(cap, json!({"granted": false, "reason": "fleet_cap"}));
+    assert_eq!(cap, json!({"granted": false, "reason": "machine_cap"}));
 
     let t171 = at("2026-01-05T10:02:51Z");
     let response = plugin_check_in(store, &renew, t171).unwrap();
@@ -952,13 +1482,16 @@ fn slots_expire_renew_and_boot_id_change_frees_them() {
 }
 
 #[test]
-fn concurrent_slot_grants_never_exceed_the_fleet_cap() {
+fn concurrent_slot_grants_never_exceed_the_machine_cap() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
     set_budget(
         store,
-        &settings(json!({"subagents": {"limit": 3}}), json!({})),
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 3}}}),
+        ),
         t0,
     );
     let id = start_one(store, t0);
@@ -984,7 +1517,7 @@ fn concurrent_slot_grants_never_exceed_the_fleet_cap() {
         if result["granted"] == json!(true) {
             granted += 1;
         } else {
-            assert_eq!(result["reason"], json!("fleet_cap"), "{result}");
+            assert_eq!(result["reason"], json!("machine_cap"), "{result}");
         }
     }
     assert_eq!(granted, 3);
@@ -1001,6 +1534,14 @@ fn campaign_lifecycle_status_updates_and_coordinator_selection() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
+        ),
+        t0,
+    );
     healthy_checkin(store, "hunt-box-1", t0);
     let first = create_campaign(store, &campaign_body(json!("hunt-box-1")), t0).unwrap();
     assert_eq!(first["status"], json!("prepared"));
@@ -1056,6 +1597,14 @@ fn campaign_lifecycle_status_updates_and_coordinator_selection() {
     // Coordinator null picks a healthy machine at start.
     let tmp2 = TempStore::new();
     let store2 = &tmp2.store;
+    set_budget(
+        store2,
+        &settings(
+            json!({}),
+            json!({"hunt-box-9": {"subagents": {"limit": 5}}}),
+        ),
+        t0,
+    );
     let picked = create_campaign(store2, &campaign_body(Value::Null), t0).unwrap();
     assert!(matches!(
         start_campaign(store2, picked["id"].as_str().unwrap(), t0),
@@ -1170,7 +1719,7 @@ fn resume_removes_admin_and_under_limit_budget_stops_and_reports_reason() {
         store,
         &settings(
             json!({"tokens": {"limit": 5000, "mode": "warn"}}),
-            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
         ),
         at("2026-01-05T10:00:05Z"),
     );
@@ -1265,10 +1814,12 @@ fn check_in_limits_include_fleet_and_that_machines_budgets() {
         &settings(
             json!({
                 "tokens": {"limit": 5000000, "mode": "warn"},
-                "subagents": {"limit": 4},
             }),
             json!({
-                "hunt-box-1": {"tokens": {"limit": 2000000, "mode": "warn"}},
+                "hunt-box-1": {
+                    "tokens": {"limit": 2000000, "mode": "warn"},
+                    "subagents": {"limit": 4},
+                },
                 "hunt-box-2": {"tokens": {"limit": 9000000, "mode": "force"}},
             }),
         ),
@@ -1294,11 +1845,11 @@ fn check_in_limits_include_fleet_and_that_machines_budgets() {
     );
     assert_eq!(
         limits[1],
-        json!({"scope": "fleet", "budget": "subagents", "limit": 4, "used": 0})
+        json!({"scope": "machine", "machine": "hunt-box-1", "budget": "tokens", "limit": 2000000, "used": 530000, "mode": "warn"})
     );
     assert_eq!(
         limits[2],
-        json!({"scope": "machine", "machine": "hunt-box-1", "budget": "tokens", "limit": 2000000, "used": 530000, "mode": "warn"})
+        json!({"scope": "machine", "machine": "hunt-box-1", "budget": "subagents", "limit": 4, "used": 0})
     );
     assert_eq!(
         response["warn_grace"],
@@ -1338,10 +1889,14 @@ fn budget_settings_validation_and_replace() {
         "fleet": {
             "time_seconds": {"limit": 14400, "mode": "warn"},
             "tokens": {"limit": 5000000, "mode": "warn"},
-            "findings": {"limit": 3, "mode": "soft", "min_severity": "high", "counts_from": "poc_verified"},
-            "subagents": {"limit": 4}
+            "findings": {"limit": 3, "mode": "soft", "min_severity": "high", "counts_from": "poc_verified"}
         },
-        "machines": {"hunt-box-1": {"tokens": {"limit": 2000000, "mode": "warn"}}},
+        "machines": {
+            "hunt-box-1": {
+                "tokens": {"limit": 2000000, "mode": "warn"},
+                "subagents": {"limit": 4}
+            }
+        },
         "warn_grace": {"percent": 120, "seconds": 300}
     });
     let stored = set_budgets(store, &saved, t0).unwrap();
@@ -1360,6 +1915,7 @@ fn budget_settings_validation_and_replace() {
     for bad in [
         json!({"fleet": {"tokens": {"limit": 0, "mode": "warn"}}}),
         json!({"fleet": {"tokens": {"limit": 10, "mode": "nope"}}}),
+        json!({"fleet": {"subagents": {"limit": 2}}}),
         json!({"fleet": {"subagents": {"limit": 2, "mode": "warn"}}}),
         json!({"fleet": {"findings": {"limit": 1, "mode": "soft", "min_severity": "high", "min_price_usd": 10}}}),
         json!({"fleet": {"tokens": {"limit": 10, "mode": "warn", "min_severity": "high"}}}),
@@ -1383,7 +1939,10 @@ fn machine_token_budget_stops_only_that_machine_without_stopping_the_campaign() 
         store,
         &settings(
             json!({"tokens": {"limit": 1000000, "mode": "warn"}}),
-            json!({"hunt-box-1": {"tokens": {"limit": 1000, "mode": "force"}}}),
+            json!({
+                "hunt-box-1": {"tokens": {"limit": 1000, "mode": "force"}},
+                "hunt-box-2": {"subagents": {"limit": 5}},
+            }),
         ),
         t0,
     );
@@ -1524,7 +2083,6 @@ fn reach_rows_are_read_once_regardless_of_refs_and_budgets() {
                 "time_seconds": {"limit": 10000, "mode": "warn"},
                 "tokens": {"limit": 1000000, "mode": "warn"},
                 "findings": {"limit": 100, "mode": "soft", "counts_from": "poc_verified", "min_severity": "high"},
-                "subagents": {"limit": 5},
             }),
             json!({
                 "hunt-box-1": {
@@ -1606,7 +2164,6 @@ fn reach_rows_are_read_once_regardless_of_refs_and_budgets() {
             "time_seconds": {"limit": 10000, "mode": "warn"},
             "tokens": {"limit": 1000000, "mode": "warn"},
             "findings": {"limit": 100, "mode": "soft", "counts_from": "poc_verified", "min_severity": "high"},
-            "subagents": {"limit": 5},
         }),
         json!({
             "hunt-box-1": {
@@ -1659,7 +2216,10 @@ fn pure_reads_do_not_need_the_write_lock() {
     // write lock.
     set_budget(
         store,
-        &settings(json!({"tokens": {"limit": 1000, "mode": "warn"}}), json!({})),
+        &settings(
+            json!({"tokens": {"limit": 1000, "mode": "warn"}}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
+        ),
         t0,
     );
     store
@@ -1798,7 +2358,10 @@ fn unhealthy_machine_gets_no_campaign_no_slots_and_unhealthy_slot_reason() {
     let t0 = at("2026-01-05T10:00:00Z");
     set_budget(
         store,
-        &settings(json!({"subagents": {"limit": 5}}), json!({})),
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
+        ),
         t0,
     );
     let id = start_one(store, t0);
@@ -1816,7 +2379,7 @@ fn unhealthy_machine_gets_no_campaign_no_slots_and_unhealthy_slot_reason() {
     assert_eq!(response["stop"], Value::Null);
     assert_eq!(
         response["limits"],
-        json!([{"scope": "fleet", "budget": "subagents", "limit": 5, "used": 0}])
+        json!([{"scope": "machine", "machine": "hunt-box-1", "budget": "subagents", "limit": 5, "used": 0}])
     );
     assert_eq!(response["gone_slots"], json!(["s-1"]));
     let left: i64 = store
@@ -1844,6 +2407,14 @@ fn coordinator_must_exist_when_prepared_and_be_healthy_when_started() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
+        ),
+        t0,
+    );
     assert!(matches!(
         create_campaign(store, &campaign_body(json!("ghost")), t0),
         Err(CampaignError::Invalid(_))
@@ -1872,7 +2443,10 @@ fn duplicate_slot_put_checks_stopped_and_caps_before_granting() {
     let t0 = at("2026-01-05T10:00:00Z");
     set_budget(
         store,
-        &settings(json!({"subagents": {"limit": 2}}), json!({})),
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 2}}}),
+        ),
         t0,
     );
     let id = start_one(store, t0);
@@ -1892,12 +2466,15 @@ fn duplicate_slot_put_checks_stopped_and_caps_before_granting() {
     );
     set_budget(
         store,
-        &settings(json!({"subagents": {"limit": 1}}), json!({})),
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 1}}}),
+        ),
         t0,
     );
     assert_eq!(
         plugin_slot_put(store, "s-1", &slot_body, t0).unwrap(),
-        json!({"granted": false, "reason": "fleet_cap"})
+        json!({"granted": false, "reason": "machine_cap"})
     );
     plugin_slot_delete(store, "s-2").unwrap();
     assert_eq!(
@@ -2042,7 +2619,10 @@ fn unsupported_api_frees_the_machines_slots() {
     let t0 = at("2026-01-05T10:00:00Z");
     set_budget(
         store,
-        &settings(json!({"subagents": {"limit": 5}}), json!({})),
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
+        ),
         t0,
     );
     let id = start_one(store, t0);
@@ -2143,6 +2723,14 @@ fn unhealthy_never_joined_machine_gets_null_and_does_not_join() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-9": {"subagents": {"limit": 5}}}),
+        ),
+        t0,
+    );
     let id = start_one(store, t0);
     let mut unhealthy = checkin("hunt-box-9", Some(&id), vec![], vec![]);
     unhealthy["ready"]["context_watch"] = json!(false);
@@ -3049,8 +3637,8 @@ fn excluded_joined_machine_keeps_slots_gets_no_assignment_refuses_new_and_gets_s
     set_budget(
         store,
         &settings(
-            json!({"subagents": {"limit": 5}, "tokens": {"limit": 1000, "mode": "force"}}),
-            json!({}),
+            json!({"tokens": {"limit": 1000, "mode": "force"}}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
         ),
         t0,
     );
@@ -3144,6 +3732,17 @@ fn excluded_machine_is_never_coordinator_and_the_setting_survives_campaigns() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({
+                "hunt-box-1": {"subagents": {"limit": 5}},
+                "hunt-box-2": {"subagents": {"limit": 5}},
+            }),
+        ),
+        t0,
+    );
     healthy_checkin(store, "hunt-box-1", t0);
     healthy_checkin(store, "hunt-box-2", t0);
     set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
@@ -3198,7 +3797,10 @@ fn excluded_unhealthy_machine_keeps_held_slots_and_new_slots_answer_excluded() {
     let t0 = at("2026-01-05T10:00:00Z");
     set_budget(
         store,
-        &settings(json!({"subagents": {"limit": 5}}), json!({})),
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
+        ),
         t0,
     );
     let id = start_one(store, t0);
@@ -4027,9 +4629,8 @@ fn budget_checks_read_only_finding_reach_with_large_event_history() {
                 "time_seconds": {"limit": 10000, "mode": "warn"},
                 "tokens": {"limit": 1000000, "mode": "warn"},
                 "findings": {"limit": 100, "mode": "soft", "counts_from": "poc_verified", "min_severity": "high"},
-                "subagents": {"limit": 5},
             }),
-            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
         ),
         t0,
     );
