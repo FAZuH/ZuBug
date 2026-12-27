@@ -116,9 +116,11 @@ services:
       retries: 3
       start_period: 10s
 
-  # Clean browser for agents at /huntbrowser/. It has no route to the internet
-  # or private networks: its only egress is egress-proxy over an internal
-  # network, and its only ingress is proxy over another internal network.
+  # Clean browser for agents at /huntbrowser/. The browser's only egress is
+  # egress-proxy over an internal network, and its only ingress is proxy over
+  # another internal network. A process in the container can also reach proxy
+  # (Caddy) on huntbrowser-proxy; it has no direct route to zb-serve, board, the
+  # host or the internet.
   huntbrowser:
     build:
       context: ./huntbrowser
@@ -155,8 +157,9 @@ services:
       start_period: 20s
 
   # Filtering forward proxy for huntbrowser. It resolves the target, denies
-  # private, CGNAT, loopback, link-local, host and IPv6-equivalent addresses,
-  # and connects to the checked IP. Only TCP 80/443.
+  # private, CGNAT, loopback, link-local, host and non-global IPv6 addresses
+  # (including IPv4-embedding forms), and connects to the checked IP. Only TCP
+  # 80/443.
   egress-proxy:
     build:
       context: ./egress-proxy

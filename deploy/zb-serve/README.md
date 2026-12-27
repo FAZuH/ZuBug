@@ -293,9 +293,11 @@ volumes:
 ```
 
 The internal networks need Docker Engine 28.0 or newer (`gateway_mode_*:
-isolated`). `huntbrowser` has no route to the internet, private networks, the
-host, `zb-serve` or `board`; its only egress is `egress-proxy` over
-`huntbrowser-egress`.
+isolated`). The browser's only egress is `egress-proxy` over
+`huntbrowser-egress`, and it has no route to the internet, private networks,
+the host, `zb-serve`, `board` or `proxy`. A process in the `huntbrowser`
+container can also reach `proxy` (Caddy) on `huntbrowser-proxy`; it has no
+direct route to `zb-serve`, `board`, the host or the internet.
 
 To enable optional agent memory, also copy the `optmem` service and
 `optmem-data` volume from `compose.yaml`, build `zb-optmem` locally from
@@ -590,13 +592,22 @@ to the host check.
 
 `huntbrowser` is attached only to the internal networks `huntbrowser-proxy`
 (with `proxy`) and `huntbrowser-egress` (with `egress-proxy`). It has no
-published port, no host mount and no route to the internet, private networks,
-the host, `zb-serve` or `board`. Its only egress is `egress-proxy`, a
-filtering forward proxy that resolves the target hostname, checks every
-resolved address, and connects to the checked IP (no re-resolve). It denies
-RFC1918 private, CGNAT, loopback, link-local, host/gateway, unspecified,
-multicast and IPv6-equivalent addresses, and allows only TCP 80 and 443; UDP
-and QUIC cannot leave. DNS rebinding and hostname tricks do not bypass it.
+published port and no host mount. The browser itself reaches only
+`egress-proxy`: Playwright sends all browser traffic through it, and
+`egress-proxy` denies private destinations, so the browser cannot reach the
+internet, private networks, the host, `zb-serve`, `board` or `proxy`. Any
+process in the `huntbrowser` container can also reach `proxy` (Caddy) on
+`huntbrowser-proxy`; Caddy answers `/api/health` publicly and `401`/`403` for
+every other path without credentials. It has no direct route to `zb-serve`,
+`board`, the host or the internet.
+
+`egress-proxy` is a filtering forward proxy that resolves the target hostname,
+checks every resolved address, and connects to the checked IP (no re-resolve).
+It denies RFC1918 private, CGNAT, loopback, link-local, host/gateway,
+unspecified, multicast and non-global IPv6 addresses (including IPv4-mapped,
+IPv4-compatible, NAT64, Teredo and 6to4 forms), and allows only TCP 80 and
+443; UDP and QUIC cannot leave. DNS rebinding and hostname tricks do not
+bypass it.
 
 Each MCP HTTP session gets its own browser context (`--isolated`), so two
 agent sessions do not share cookies or storage. The browser is headless with
@@ -733,11 +744,14 @@ binary ignores.
 - `huntbrowser` listens on `8931` inside the compose network only, on the
   internal networks `huntbrowser-proxy` and `huntbrowser-egress`; `proxy`
   exposes `/huntbrowser/*` to `huntbrowser:8931` after `/api/auth/check` and
-  strips `Authorization` and `Cookie`. `egress-proxy` listens on `3128` on
-  `huntbrowser-egress` and `egress`; it denies private, CGNAT, loopback,
-  link-local, host/gateway, unspecified, multicast and IPv6-equivalent
-  destinations and allows only TCP 80/443. Neither publishes a port or mounts
-  a volume.
+  strips `Authorization` and `Cookie`. The browser's only egress is
+  `egress-proxy`; a process in the container can also reach `proxy` on
+  `huntbrowser-proxy` (public `/api/health`, `401`/`403` elsewhere without
+  credentials). `egress-proxy` listens on `3128` on `huntbrowser-egress` and
+  `egress`; it denies private, CGNAT, loopback, link-local, host/gateway,
+  unspecified, multicast and non-global IPv6 destinations (including
+  IPv4-embedding forms) and allows only TCP 80/443. Neither publishes a port
+  or mounts a volume.
 - Healthchecks of `board` (`/healthz`, inside the container), `huntbrowser`
   (TCP connect to `127.0.0.1:8931`), `egress-proxy` (`/healthz` on
   `127.0.0.1:3128`) and `proxy` (`/api/health` through itself, so it also

@@ -1,7 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
-import { createProxyServer, isDeniedAddress, splitHostPort } from "./proxy.mjs"
+import net from "node:net"
+import { connectToChecked, createProxyServer, isDeniedAddress, splitHostPort } from "./proxy.mjs"
 
 test("denies private, CGNAT, loopback, link-local, unspecified, multicast and IPv6 equivalents", () => {
   const denied = [
@@ -25,8 +26,20 @@ test("denies private, CGNAT, loopback, link-local, unspecified, multicast and IP
     "::ffff:10.0.0.1",
     "::ffff:127.0.0.1",
     "::ffff:192.168.1.1",
+    "::ffff:0:10.0.0.1",
+    "::ffff:0:203.0.113.10",
     "64:ff9b::10.0.0.1",
-    "2002:0a00:0001::1",
+    "64:ff9b:1::10.0.0.1",
+    "64:ff9b:1::203.0.113.10",
+    "2001::10.0.0.1",
+    "2001::203.0.113.10",
+    "2001:2::1",
+    "2001:20::1",
+    "2001:db8::1",
+    "2002::10.0.0.1",
+    "3fff::1",
+    "5f00::1",
+    "100::1",
   ]
   for (const address of denied) {
     assert.equal(isDeniedAddress(address), true, address)
@@ -39,7 +52,12 @@ test("allows public addresses", () => {
     "8.8.8.8",
     "1.1.1.1",
     "2606:4700:4700::1111",
+    "2001:4860:4860::8888",
+    "2a00:1450:4001:81b::200e",
+    "2400:cb00::1",
     "::ffff:203.0.113.10",
+    "64:ff9b::203.0.113.10",
+    "::203.0.113.10",
   ]
   for (const address of allowed) {
     assert.equal(isDeniedAddress(address), false, address)
@@ -81,5 +99,132 @@ test("proxy denies loopback HTTP and CONNECT", async () => {
     assert.equal(connectStatus, 403)
   } finally {
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test("connectToChecked falls back to the next checked address", async () => {
+  const server = net.createServer((socket) => {
+    socket.on("error", () => {})
+    socket.end("ok")
+  })
+  await new Promise((resolve) => server.listen(0, "127.0.0.2", resolve))
+  const port = server.address().port
+  const attempts = []
+  const connect = (options) => {
+    attempts.push(options.host)
+    if (options.host === "127.0.0.1") {
+      const socket = new net.Socket()
+      process.nextTick(() => socket.destroy(new Error("refused")))
+      return socket
+    }
+    return net.connect({ host: "127.0.0.2", port: options.port })
+  }
+  try {
+    const socket = await connectToChecked(
+      [
+        { address: "127.0.0.1", family: 4 },
+        { address: "127.0.0.2", family: 4 },
+      ],
+      port,
+      connect,
+    )
+    assert.equal(socket.remoteAddress, "127.0.0.2")
+    socket.destroy()
+    assert.deepEqual(attempts, ["127.0.0.1", "127.0.0.2"])
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test("HTTP handler falls back to the next checked address", async () => {
+  const origin = http.createServer((req, res) => res.end("ok"))
+  await new Promise((resolve) => origin.listen(0, "127.0.0.1", resolve))
+  const originPort = origin.address().port
+  const attempts = []
+  const proxy = createProxyServer({
+    lookup: async () => [
+      { address: "203.0.113.10", family: 4 },
+      { address: "203.0.113.11", family: 4 },
+    ],
+    connect: (options) => {
+      attempts.push(options.host)
+      if (options.host === "203.0.113.10") {
+        const socket = new net.Socket()
+        process.nextTick(() => socket.destroy(new Error("refused")))
+        return socket
+      }
+      return net.connect({ host: "127.0.0.1", port: originPort })
+    },
+  })
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve))
+  const proxyPort = proxy.address().port
+  try {
+    for (let i = 0; i < 2; i++) {
+      const result = await new Promise((resolve, reject) => {
+        const req = http.request(
+          { host: "127.0.0.1", port: proxyPort, method: "GET", path: "http://dual.test/", headers: { host: "dual.test" } },
+          (res) => {
+            let body = ""
+            res.on("data", (chunk) => (body += chunk))
+            res.on("end", () => resolve({ status: res.statusCode, body }))
+          },
+        )
+        req.on("error", reject)
+        req.end()
+      })
+      assert.deepEqual(result, { status: 200, body: "ok" })
+    }
+    assert.deepEqual(attempts, ["203.0.113.10", "203.0.113.11", "203.0.113.10", "203.0.113.11"])
+  } finally {
+    await new Promise((resolve) => proxy.close(resolve))
+    await new Promise((resolve) => origin.close(resolve))
+  }
+})
+
+test("CONNECT falls back to the next checked address", async () => {
+  const origin = net.createServer((socket) => {
+    socket.on("error", () => {})
+    socket.end("ok")
+  })
+  await new Promise((resolve) => origin.listen(0, "127.0.0.1", resolve))
+  const originPort = origin.address().port
+  const attempts = []
+  const proxy = createProxyServer({
+    lookup: async () => [
+      { address: "203.0.113.10", family: 4 },
+      { address: "203.0.113.11", family: 4 },
+    ],
+    connect: (options) => {
+      attempts.push(options.host)
+      if (options.host === "203.0.113.10") {
+        const socket = new net.Socket()
+        process.nextTick(() => socket.destroy(new Error("refused")))
+        return socket
+      }
+      return net.connect({ host: "127.0.0.1", port: originPort })
+    },
+  })
+  await new Promise((resolve) => proxy.listen(0, "127.0.0.1", resolve))
+  const proxyPort = proxy.address().port
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port: proxyPort, method: "CONNECT", path: "dual.test:443" })
+      req.on("connect", (res, socket, head) => {
+        let body = head ? head.toString() : ""
+        socket.on("data", (chunk) => (body += chunk))
+        socket.on("end", () => {
+          socket.destroy()
+          resolve({ status: res.statusCode, body })
+        })
+        socket.on("error", reject)
+      })
+      req.on("error", reject)
+      req.end()
+    })
+    assert.deepEqual(result, { status: 200, body: "ok" })
+    assert.deepEqual(attempts, ["203.0.113.10", "203.0.113.11"])
+  } finally {
+    await new Promise((resolve) => proxy.close(resolve))
+    await new Promise((resolve) => origin.close(resolve))
   }
 })

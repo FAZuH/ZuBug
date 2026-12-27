@@ -55,7 +55,7 @@
 		# The clean browser for agents. It checks the same ZuBug login as the
 		# board; the browser never sees the ZuBug token or cookie.
 		@huntbrowser_bare path /huntbrowser
-		redir @huntbrowser_bare /huntbrowser/ 308
+		redir @huntbrowser_bare /huntbrowser/{?query} 308
 
 		handle_path /huntbrowser/* {
 			forward_auth {$ZB_UPSTREAM} {

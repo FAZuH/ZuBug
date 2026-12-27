@@ -30,8 +30,10 @@ compose() {
 }
 
 PUB_NET=""
+PUB6_NET=""
 PRIV_NET=""
 ORIGIN=""
+ORIGIN6=""
 PRIVC=""
 cleanup() {
   status=$?
@@ -41,8 +43,10 @@ cleanup() {
   fi
   compose down -v --remove-orphans >/dev/null 2>&1 || true
   [ -z "$ORIGIN" ] || docker rm -f "$ORIGIN" >/dev/null 2>&1 || true
+  [ -z "$ORIGIN6" ] || docker rm -f "$ORIGIN6" >/dev/null 2>&1 || true
   [ -z "$PRIVC" ] || docker rm -f "$PRIVC" >/dev/null 2>&1 || true
   [ -z "$PUB_NET" ] || docker network rm "$PUB_NET" >/dev/null 2>&1 || true
+  [ -z "$PUB6_NET" ] || docker network rm "$PUB6_NET" >/dev/null 2>&1 || true
   [ -z "$PRIV_NET" ] || docker network rm "$PRIV_NET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -272,22 +276,30 @@ expect "old cookie after logout" 401 "$(status -b "$WORK/cookies" "$BASE/board/a
 # reaches only egress-proxy.
 expect "huntbrowser without login" 401 "$(status "$BASE/huntbrowser/mcp")"
 expect "bare /huntbrowser" "308 $BASE/huntbrowser/" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/huntbrowser")"
+expect "bare /huntbrowser query" "308 $BASE/huntbrowser/?a=1" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/huntbrowser?a=1")"
 expect "huntbrowser with token" 200 "$(status -H "@$WORK/bearer" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}' "$BASE/huntbrowser/mcp")"
 
-# A public-like origin on a test-only network, and a private name on another.
+# Public-like origins on test-only networks (IPv4 and IPv6), and a private
+# name on another.
 PUB_NET="zb-up-test-$$-pub"
+PUB6_NET="zb-up-test-$$-pub6"
 PRIV_NET="zb-up-test-$$-priv"
 ORIGIN="zb-up-test-$$-origin"
+ORIGIN6="zb-up-test-$$-origin6"
 PRIVC="zb-up-test-$$-privc"
-ORIGIN_SCRIPT='const http=require("http");http.createServer((q,s)=>{if(q.url==="/set-cookie"){s.writeHead(200,{"content-type":"text/html","set-cookie":"hb=1; Path=/"});s.end("<title>cookie</title>ok");return}if(q.url==="/redirect-private"){s.writeHead(302,{location:"http://10.0.0.1/"});s.end();return}if(q.url==="/redirect-private-name"){s.writeHead(302,{location:"http://private.test/"});s.end();return}s.writeHead(200,{"content-type":"text/html"});s.end("<title>public origin</title>ok")}).listen(80,"0.0.0.0")'
+ORIGIN_SCRIPT='const http=require("http");http.createServer((q,s)=>{if(q.url==="/set-cookie"){s.writeHead(200,{"content-type":"text/html","set-cookie":"hb=1; Path=/"});s.end("<title>cookie</title>ok");return}if(q.url==="/redirect-private"){s.writeHead(302,{location:"http://10.0.0.1/"});s.end();return}if(q.url==="/redirect-private-name"){s.writeHead(302,{location:"http://private.test/"});s.end();return}s.writeHead(200,{"content-type":"text/html"});s.end("<title>public origin</title>ok")}).listen(80,process.argv[1]||"0.0.0.0")'
 docker network create --subnet 203.0.113.0/24 "$PUB_NET" >/dev/null
+docker network create --ipv6 --subnet 2606:4700:4700::/64 "$PUB6_NET" >/dev/null
 docker network create --subnet 10.0.0.0/24 "$PRIV_NET" >/dev/null
 docker run -d --name "$ORIGIN" --network "$PUB_NET" --ip 203.0.113.10 \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-  --entrypoint node "zb-egress-proxy:$TAG" -e "$ORIGIN_SCRIPT" >/dev/null
+  --entrypoint node "zb-egress-proxy:$TAG" -e "$ORIGIN_SCRIPT" 0.0.0.0 >/dev/null
+docker run -d --name "$ORIGIN6" --network "$PUB6_NET" --ip6 2606:4700:4700::10 \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+  --entrypoint node "zb-egress-proxy:$TAG" -e "$ORIGIN_SCRIPT" :: >/dev/null
 docker run -d --name "$PRIVC" --network "$PRIV_NET" --network-alias private.test \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-  --entrypoint node "zb-egress-proxy:$TAG" -e "$ORIGIN_SCRIPT" >/dev/null
+  --entrypoint node "zb-egress-proxy:$TAG" -e "$ORIGIN_SCRIPT" 0.0.0.0 >/dev/null
 
 # The browser is on internal networks only, with no published ports.
 hb=$(compose ps -q huntbrowser)
@@ -296,6 +308,7 @@ networks_of() { docker inspect -f '{{range $name, $_ := .NetworkSettings.Network
 expect "huntbrowser networks" "zb-up-test-$$_huntbrowser-egress,zb-up-test-$$_huntbrowser-proxy" "$(networks_of "$hb")"
 expect "egress-proxy networks" "zb-up-test-$$_egress,zb-up-test-$$_huntbrowser-egress" "$(networks_of "$ep")"
 docker network connect "$PUB_NET" "$ep"
+docker network connect "$PUB6_NET" "$ep"
 docker network connect "$PRIV_NET" "$ep"
 expect "huntbrowser published ports" none "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$hb" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not d else d)')"
 expect "huntbrowser host bindings" none "$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$hb" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not any(v for v in (d or {}).values()) else d)')"
@@ -312,12 +325,17 @@ for net in huntbrowser-proxy huntbrowser-egress; do
   expect "$net gateway address" none "$(docker network inspect -f '{{json .IPAM.Config}}' "$net_id" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not any(c.get("Gateway") for c in d) else d)')"
 done
 
-# Private probes from inside huntbrowser are refused by egress-proxy.
+# Private probes from inside huntbrowser are refused by egress-proxy, and a
+# public IPv6 origin is allowed.
 EGRESS_NET_ID=$(docker network ls --filter "label=com.docker.compose.project=zb-up-test-$$" --filter "label=com.docker.compose.network=egress" -q)
 GATEWAY=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "$EGRESS_NET_ID")
 compose exec -T huntbrowser node -e '
 const http = require("http");
-const targets = ["10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254", "[::1]", process.argv[1]];
+const targets = [
+  "10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254",
+  "[::1]", "[::ffff:0:10.0.0.1]", "[64:ff9b:1::10.0.0.1]", "[2001::10.0.0.1]",
+  "[2001:db8::1]", "[2002::10.0.0.1]", "[3fff::1]", "[5f00::1]", "[100::1]", process.argv[1],
+];
 let failed = false;
 function probe(method, path) {
   return new Promise((resolve) => {
@@ -338,18 +356,47 @@ function probe(method, path) {
     console.log(`${ok ? "PASS" : "FAIL"} private probe ${target}: GET ${get}, CONNECT ${connect}`);
     if (!ok) failed = true;
   }
+  const pub = await probe("GET", "http://[2606:4700:4700::10]/");
+  const pubConnect = await probe("CONNECT", "[2606:4700:4700::10]:443");
+  const pubOk = pub === 200 && pubConnect === 502;
+  console.log(`${pubOk ? "PASS" : "FAIL"} public IPv6 probe: GET ${pub}, CONNECT ${pubConnect}`);
+  if (!pubOk) failed = true;
   process.exit(failed ? 1 : 0);
 })();
 ' "$GATEWAY"
 
-# A direct connection from huntbrowser to the public-like origin has no route.
+# A direct connection from huntbrowser to the public-like origins has no route.
 compose exec -T huntbrowser node -e '
 const net = require("net");
-const socket = net.connect({ host: process.argv[1], port: 80 });
-const timer = setTimeout(() => { console.log("PASS direct connection to origin timed out"); process.exit(0); }, 3000);
-socket.on("connect", () => { clearTimeout(timer); console.log("FAIL direct connection to origin succeeded"); process.exit(1); });
-socket.on("error", (e) => { clearTimeout(timer); console.log("PASS direct connection to origin failed: " + e.code); process.exit(0); });
-' 203.0.113.10
+const targets = [process.argv[1], process.argv[2]];
+let pending = targets.length;
+let failed = false;
+for (const host of targets) {
+  const socket = net.connect({ host, port: 80 });
+  const done = () => { clearTimeout(timer); socket.destroy(); if (--pending === 0) process.exit(failed ? 1 : 0); };
+  const timer = setTimeout(() => { console.log(`PASS direct connection to ${host} timed out`); done(); }, 3000);
+  socket.on("connect", () => { console.log(`FAIL direct connection to ${host} succeeded`); failed = true; done(); });
+  socket.on("error", (e) => { console.log(`PASS direct connection to ${host} failed: ${e.code}`); done(); });
+}
+' 203.0.113.10 2606:4700:4700::10
+
+# A process in huntbrowser can reach proxy on huntbrowser-proxy; the browser
+# itself cannot (egress-proxy denies private destinations).
+compose exec -T huntbrowser node -e '
+const http = require("http");
+function get(path) {
+  return new Promise((resolve) => {
+    http.get({ host: "proxy", port: process.argv[1], path }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", (e) => resolve(e.code || "ERR"));
+  });
+}
+(async () => {
+  const health = await get("/api/health");
+  const board = await get("/board/api/tasks");
+  const ok = health === 200 && board === 401;
+  console.log(`${ok ? "PASS" : "FAIL"} process reaches proxy: /api/health ${health}, /board/api/tasks ${board}`);
+  process.exit(ok ? 0 : 1);
+})();
+' "$PORT"
 
 # Through the proxy: the public-like origin works, private addresses and
 # redirects to them are refused, and two MCP sessions do not share a context.
@@ -359,7 +406,7 @@ import sys
 import urllib.error
 import urllib.request
 
-base, token, origin, private_ip, private_host = sys.argv[1:6]
+base, token, origin, origin6, private_ip, private_host, proxy_url = sys.argv[1:8]
 
 
 class Mcp:
@@ -456,6 +503,9 @@ b.initialize()
 r = text(a.call("browser_navigate", {"url": f"http://{origin}/"}))
 expect("browser reaches public origin", "public origin" in r, r.splitlines()[0] if r else "empty")
 
+r = text(a.call("browser_navigate", {"url": f"http://{origin6}/"}))
+expect("browser reaches public IPv6 origin", "public origin" in r, r.splitlines()[0] if r else "empty")
+
 r = text(a.call("browser_navigate", {"url": f"http://{origin}/set-cookie"}))
 expect("browser loads cookie page", "cookie" in r, r.splitlines()[0] if r else "empty")
 r = text(a.call("browser_evaluate", {"function": "() => document.cookie"}))
@@ -471,11 +521,18 @@ for what, url in [
     ("redirect to private denied", f"http://{origin}/redirect-private"),
     ("redirect to private name denied", f"http://{origin}/redirect-private-name"),
     ("private name denied", f"http://{private_host}/"),
+    ("IPv4-translated denied", "http://[::ffff:0:10.0.0.1]/"),
+    ("local-use NAT64 denied", "http://[64:ff9b:1::10.0.0.1]/"),
+    ("Teredo denied", "http://[2001::10.0.0.1]/"),
+    ("documentation IPv6 denied", "http://[2001:db8::1]/"),
+    ("6to4 denied", "http://[2002::10.0.0.1]/"),
+    ("3fff documentation denied", "http://[3fff::1]/"),
+    ("browser cannot reach proxy", proxy_url),
 ]:
     r = text(a.call("browser_navigate", {"url": url}))
     expect(what, "403 Forbidden" in r, r.splitlines()[0] if r else "empty")
 PY
-python3 "$WORK/browser-test.py" "$BASE" "$(cat "$WORK/new-token")" 203.0.113.10 10.0.0.1 private.test
+python3 "$WORK/browser-test.py" "$BASE" "$(cat "$WORK/new-token")" 203.0.113.10 "[2606:4700:4700::10]" 10.0.0.1 private.test "http://proxy:$PORT/api/health"
 
 # With zb-serve stopped nobody can be checked, so /board/ stays closed.
 compose stop zb-serve >/dev/null 2>&1

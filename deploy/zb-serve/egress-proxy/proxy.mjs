@@ -1,7 +1,8 @@
 // Filtering forward proxy for huntbrowser. It resolves the target hostname,
 // checks every resolved address, and connects to the checked IP (no re-resolve).
 // It denies private, CGNAT, loopback, link-local, host/gateway, unspecified,
-// multicast and IPv6-equivalent addresses. Only TCP 80/443.
+// multicast and non-global IPv6 addresses (including IPv4-embedding forms).
+// Only TCP 80/443.
 import dns from "node:dns/promises"
 import http from "node:http"
 import net from "node:net"
@@ -84,29 +85,25 @@ function parseIPv6(input) {
 }
 
 function isDeniedIPv6Groups(groups) {
-  if (groups.every((group) => group === 0)) return true // ::
-  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return true // ::1
-  if ((groups[0] & 0xfe00) === 0xfc00) return true // fc00::/7 unique local
-  if ((groups[0] & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
-  if ((groups[0] & 0xffc0) === 0xfec0) return true // fec0::/10 site-local
-  if ((groups[0] & 0xff00) === 0xff00) return true // ff00::/8 multicast
   const embedded = (groups[6] << 16) | groups[7]
-  // ::ffff:0:0/96 IPv4-mapped
+  // ::ffff:0:0/96 IPv4-mapped, ::/96 IPv4-compatible and 64:ff9b::/96
+  // well-known NAT64: check the embedded IPv4 address.
   if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
     return isDeniedIPv4Int(embedded)
   }
-  // ::/96 IPv4-compatible
   if (groups.slice(0, 6).every((group) => group === 0)) {
     return isDeniedIPv4Int(embedded)
   }
-  // 64:ff9b::/96 NAT64
   if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((group) => group === 0)) {
     return isDeniedIPv4Int(embedded)
   }
-  // 2002::/16 6to4
-  if (groups[0] === 0x2002) {
-    return isDeniedIPv4Int((groups[1] << 16) | groups[2])
-  }
+  // Everything else must be global unicast 2000::/3, minus the special-purpose
+  // ranges inside it (IANA IPv6 special-purpose registry).
+  if ((groups[0] & 0xe000) !== 0x2000) return true
+  if (groups[0] === 0x2001 && groups[1] <= 0x01ff) return true // 2001::/23, incl. Teredo 2001::/32
+  if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true // 2001:db8::/32 documentation
+  if (groups[0] === 0x2002) return true // 2002::/16 6to4
+  if (groups[0] === 0x3fff && (groups[1] & 0xf000) === 0) return true // 3fff::/20 documentation
   return false
 }
 
@@ -141,8 +138,6 @@ function defaultGateways() {
   return gateways
 }
 
-const GATEWAYS = defaultGateways()
-
 function localAddresses() {
   const addresses = new Set()
   for (const entries of Object.values(os.networkInterfaces())) {
@@ -153,16 +148,14 @@ function localAddresses() {
   return addresses
 }
 
-const LOCAL = localAddresses()
-
 function isDenied(address) {
-  return isDeniedAddress(address) || GATEWAYS.has(address) || LOCAL.has(address)
+  return isDeniedAddress(address) || defaultGateways().has(address) || localAddresses().has(address)
 }
 
-async function resolveAndCheck(host) {
+async function resolveAndCheck(host, lookup) {
   let results
   try {
-    results = await dns.lookup(host, { all: true, verbatim: true })
+    results = await lookup(host, { all: true, verbatim: true })
   } catch {
     throw new DeniedError("name does not resolve")
   }
@@ -173,7 +166,7 @@ async function resolveAndCheck(host) {
   return results
 }
 
-function connectToChecked(results, port) {
+export function connectToChecked(results, port, connect = net.connect) {
   return new Promise((resolve, reject) => {
     let index = 0
     const tryNext = (lastError) => {
@@ -182,7 +175,7 @@ function connectToChecked(results, port) {
         return
       }
       const { address, family } = results[index++]
-      const socket = net.connect({ host: address, port, family })
+      const socket = connect({ host: address, port, family })
       const timer = setTimeout(() => socket.destroy(new Error("connect timeout")), 10000)
       const onError = (error) => {
         clearTimeout(timer)
@@ -224,7 +217,7 @@ function deny(res, status, message) {
   res.end(`${message}\n`)
 }
 
-export function createProxyServer() {
+export function createProxyServer({ lookup = dns.lookup, connect = net.connect } = {}) {
   const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && req.url === "/healthz") {
       res.writeHead(200, { "content-type": "text/plain" })
@@ -250,7 +243,7 @@ export function createProxyServer() {
     const host = target.hostname.replace(/^\[|\]$/g, "")
     let results
     try {
-      results = await resolveAndCheck(host)
+      results = await resolveAndCheck(host, lookup)
     } catch (error) {
       deny(res, error instanceof DeniedError ? 403 : 502, error instanceof DeniedError ? "destination not allowed" : "bad gateway")
       return
@@ -268,7 +261,12 @@ export function createProxyServer() {
       path: `${target.pathname}${target.search}`,
       headers,
       setHost: false,
-      agent: false,
+      createConnection: (_options, callback) => {
+        connectToChecked(results, port, connect).then(
+          (socket) => callback(null, socket),
+          (error) => callback(error),
+        )
+      },
     })
     upstream.on("response", (upstreamRes) => {
       res.writeHead(upstreamRes.statusCode, upstreamRes.headers)
@@ -293,7 +291,7 @@ export function createProxyServer() {
     const host = hostPart.replace(/^\[|\]$/g, "")
     let results
     try {
-      results = await resolveAndCheck(host)
+      results = await resolveAndCheck(host, lookup)
     } catch (error) {
       clientSocket.write(error instanceof DeniedError ? "HTTP/1.1 403 Forbidden\r\n\r\n" : "HTTP/1.1 502 Bad Gateway\r\n\r\n")
       clientSocket.destroy()
@@ -301,7 +299,7 @@ export function createProxyServer() {
     }
     let upstream
     try {
-      upstream = await connectToChecked(results, port)
+      upstream = await connectToChecked(results, port, connect)
     } catch {
       clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n")
       clientSocket.destroy()
