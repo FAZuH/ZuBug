@@ -1075,7 +1075,7 @@ pub(super) fn limits_from_snapshot(
     let settings = &snapshot.settings;
     let mut out = Vec::new();
     let fleet_usage = snapshot.usage_for(StopScope::Fleet, "");
-    for budget in ALL_BUDGETS {
+    for budget in FLEET_BUDGETS {
         if let Some(spec) = settings.fleet.get(*budget) {
             out.push(limit_item(
                 StopScope::Fleet,
@@ -1094,7 +1094,7 @@ pub(super) fn limits_from_snapshot(
             continue;
         };
         let usage = snapshot.usage_for(StopScope::Machine, &machine);
-        for budget in ALL_BUDGETS {
+        for budget in MACHINE_BUDGETS {
             if let Some(spec) = budgets.get(*budget) {
                 out.push(limit_item(
                     StopScope::Machine,

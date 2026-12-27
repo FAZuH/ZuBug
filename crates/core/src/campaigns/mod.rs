@@ -170,8 +170,11 @@ pub(super) fn load_settings(conn: &Connection) -> CampaignResult<BudgetSettings>
     match text {
         None => Ok(BudgetSettings::default()),
         Some(text) => {
-            let value: Value = serde_json::from_str(&text)
+            let mut value: Value = serde_json::from_str(&text)
                 .map_err(|e| internal(format!("stored budget settings are not JSON: {e}")))?;
+            if let Some(fleet) = value.get_mut("fleet").and_then(Value::as_object_mut) {
+                fleet.remove(BUDGET_SUBAGENTS);
+            }
             BudgetSettings::from_json(&value)
                 .map_err(|e| internal(format!("stored budget settings are invalid: {:?}", e)))
         }
@@ -414,10 +417,28 @@ pub(super) fn machine_excluded(data: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// The one place that decides whether a machine gets new work: it must be
-/// healthy and not excluded from campaigns.
-pub(super) fn machine_gets_work(data: &Value, now: DateTime<Utc>) -> bool {
-    machine_healthy(data, now) && !machine_excluded(data)
+/// The one place that decides why a machine gets no new work, in priority
+/// order: unhealthy, excluded, then no subagent cap.
+pub(super) fn machine_work_blocked(
+    data: &Value,
+    now: DateTime<Utc>,
+    has_subagent_cap: bool,
+) -> Option<&'static str> {
+    if !machine_healthy(data, now) {
+        return Some("unhealthy");
+    }
+    if machine_excluded(data) {
+        return Some("excluded");
+    }
+    if !has_subagent_cap {
+        return Some("no_subagent_cap");
+    }
+    None
+}
+
+/// The one place that decides whether a machine gets new work.
+pub(super) fn machine_gets_work(data: &Value, now: DateTime<Utc>, has_subagent_cap: bool) -> bool {
+    machine_work_blocked(data, now, has_subagent_cap).is_none()
 }
 
 pub(super) fn machine_assignment(conn: &Connection, name: &str) -> CampaignResult<(bool, bool)> {
@@ -438,6 +459,7 @@ fn machine_value(
     name: &str,
     data: &Value,
     now: DateTime<Utc>,
+    settings: &BudgetSettings,
 ) -> CampaignResult<Value> {
     let problems = machine_problems(data, now);
     let (coordinator, orchestrator) = machine_assignment(conn, name)?;
@@ -445,6 +467,8 @@ fn machine_value(
         .get("warnings")
         .cloned()
         .unwrap_or_else(|| Value::Array(vec![]));
+    let subagent_cap = settings.subagent_cap(name);
+    let work_blocked = machine_work_blocked(data, now, subagent_cap.is_some());
     Ok(json!({
         "name": name,
         "healthy": problems.is_empty(),
@@ -453,6 +477,8 @@ fn machine_value(
         "zb_version": data.get("zb_version").cloned().unwrap_or(Value::Null),
         "auto_accept": data.get("auto_accept").and_then(Value::as_bool).unwrap_or(false),
         "excluded": machine_excluded(data),
+        "subagent_cap": subagent_cap,
+        "work_blocked": work_blocked,
         "assignment": {"coordinator": coordinator, "orchestrator": orchestrator},
         "warnings": warnings,
     }))
@@ -503,7 +529,7 @@ fn timeout_value(value: &Value) -> CampaignResult<i64> {
 
 fn changed_budget_keys(old: &BudgetSettings, new: &BudgetSettings) -> BTreeSet<BudgetKey> {
     let mut changed = BTreeSet::new();
-    for budget in ALL_BUDGETS {
+    for budget in FLEET_BUDGETS {
         if old.fleet.get(*budget) != new.fleet.get(*budget) {
             changed.insert(BudgetKey {
                 scope: StopScope::Fleet,
@@ -516,7 +542,7 @@ fn changed_budget_keys(old: &BudgetSettings, new: &BudgetSettings) -> BTreeSet<B
     machines.extend(old.machines.keys());
     machines.extend(new.machines.keys());
     for machine in machines {
-        for budget in ALL_BUDGETS {
+        for budget in MACHINE_BUDGETS {
             let old_spec = old.machines.get(machine).and_then(|m| m.get(*budget));
             let new_spec = new.machines.get(machine).and_then(|m| m.get(*budget));
             if old_spec != new_spec {
@@ -776,6 +802,7 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                 requests::stale_campaign_requests_tx(tx, &ended.id)?;
             }
         }
+        let settings = load_settings(tx)?;
         let coordinator = match row
             .data
             .get("coordinator_machine")
@@ -792,6 +819,9 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                 if !machine_healthy(&data, now) {
                     return Err(conflict("coordinator machine is not healthy"));
                 }
+                if settings.subagent_cap(&name).is_none() {
+                    return Err(conflict("coordinator machine has no subagent cap"));
+                }
                 name
             }
             None => {
@@ -807,7 +837,7 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                 for candidate in rows {
                     let (name, text) = candidate.map_err(|e| db_err("pick coordinator", e))?;
                     let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                    if machine_gets_work(&data, now) {
+                    if machine_gets_work(&data, now, settings.subagent_cap(&name).is_some()) {
                         picked = Some(name);
                         break;
                     }
@@ -1022,11 +1052,12 @@ pub fn list_machines(
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|e| db_err("list machines", e))?;
+        let settings = load_settings(conn)?;
         let mut machines = vec![];
         for row in rows {
             let (name, text) = row.map_err(|e| db_err("list machines", e))?;
             let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            machines.push(machine_value(conn, &name, &data, now)?);
+            machines.push(machine_value(conn, &name, &data, now, &settings)?);
         }
         Ok(json!({
             "count": machines.len(),
@@ -1084,6 +1115,7 @@ pub fn set_machine_auto_accept(
             }
         }
         save_machine(tx, name, &data)?;
-        machine_value(tx, name, &data, now)
+        let settings = load_settings(tx)?;
+        machine_value(tx, name, &data, now, &settings)
     })
 }
