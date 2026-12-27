@@ -470,7 +470,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-27 (631 entries, 14 agents). This snapshot encodes
+// captured from the tree on 2026-12-27 (664 entries, 14 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
@@ -496,6 +496,8 @@ websearch | * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -547,6 +549,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -595,6 +599,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_findings | * | allow
@@ -663,6 +669,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -680,6 +688,8 @@ zmemory_recall | * | allow
 * | * | allow
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 # hunter.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -756,6 +766,8 @@ edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -794,6 +806,8 @@ zmemory_recall | * | allow
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zmemory_due | * | allow
 zmemory_summary | * | allow
 # poc-video.md
@@ -855,6 +869,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
@@ -925,6 +941,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -963,6 +981,8 @@ shell | sort * | allow
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_list_records | * | allow
@@ -992,6 +1012,8 @@ zmemory_recall | * | allow
 * | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
@@ -1009,6 +1031,8 @@ zboard_read | * | deny
 zboard_inbox | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 shell | zb file * | allow
 zmemory_note | * | deny
 zmemory_recall | * | deny
@@ -1024,6 +1048,9 @@ glob | * | allow
 grep | * | allow
 webfetch | * | allow
 websearch | * | allow
+browse_execute | * | allow
+browse_status | * | allow
+browse_tabs | * | allow
 skill | zubug-hunting | allow
 skill | zubug-data | allow
 skill | zubug-workflow | allow
@@ -1041,6 +1068,10 @@ zb*_search_records | * | allow
 zb*_read_artifact | * | allow
 zb*_get_status | * | allow
 zb*_fetch_policy | * | allow
+zb*_list_snapshots | * | allow
+zb*_read_snapshot | * | allow
+zb*_save_snapshot | * | allow
+zb*_fetch_snapshot | * | allow
 zb*_add_program | * | allow
 zb*_update_program | * | allow
 shell | zb file pull * | allow
@@ -1110,6 +1141,8 @@ shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
@@ -1271,6 +1304,25 @@ fn memory_tools_are_allowed_for_working_agents_and_denied_for_reviewing_agents()
     assert!(!memory
         .iter()
         .any(|(a, _, e)| (a == "zmemory_note" || a == "zmemory_recall") && e == "allow"));
+    for tool in [
+        "zb*_add_program",
+        "zb*_update_program",
+        "zb*_save_snapshot",
+        "zb*_fetch_snapshot",
+    ] {
+        assert!(
+            memory
+                .iter()
+                .any(|(a, r, e)| a == tool && r == "*" && e == "deny"),
+            "memory must deny {tool}"
+        );
+    }
+    let allowed: Vec<&str> = memory
+        .iter()
+        .filter(|(_, _, e)| e == "allow")
+        .map(|(a, _, _)| a.as_str())
+        .collect();
+    assert_eq!(allowed, ["zmemory_due", "zmemory_summary"]);
 }
 
 #[test]

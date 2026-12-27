@@ -30,7 +30,7 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
@@ -104,6 +104,25 @@ const MIGRATIONS: &[(i64, &str)] = &[
          CREATE INDEX IF NOT EXISTS campaign_grants_campaign ON campaign_grants (campaign);
          CREATE UNIQUE INDEX IF NOT EXISTS campaign_grants_match ON campaign_grants (campaign, tool, target_hash);",
     ),
+    (
+        7,
+        "CREATE TABLE IF NOT EXISTS snapshots (
+           subject_kind TEXT NOT NULL,
+           subject TEXT NOT NULL,
+           kind TEXT NOT NULL,
+           name TEXT NOT NULL,
+           version INTEGER NOT NULL,
+           source TEXT NOT NULL,
+           fetched_at TEXT NOT NULL,
+           sha256 TEXT NOT NULL,
+           text TEXT NOT NULL,
+           html TEXT NOT NULL,
+           text_bytes INTEGER NOT NULL,
+           html_bytes INTEGER NOT NULL,
+           PRIMARY KEY (subject_kind, subject, kind, name, version)
+         );
+         CREATE INDEX IF NOT EXISTS snapshots_subject ON snapshots (subject_kind, subject, kind, name);",
+    ),
 ];
 
 const SCHEMA: &[&str] = &[
@@ -141,6 +160,8 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS campaign_grants (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, campaign TEXT NOT NULL, tool TEXT NOT NULL, target_hash TEXT NOT NULL, target TEXT NOT NULL, created_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS campaign_grants_campaign ON campaign_grants (campaign)",
     "CREATE UNIQUE INDEX IF NOT EXISTS campaign_grants_match ON campaign_grants (campaign, tool, target_hash)",
+    "CREATE TABLE IF NOT EXISTS snapshots (subject_kind TEXT NOT NULL, subject TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL, source TEXT NOT NULL, fetched_at TEXT NOT NULL, sha256 TEXT NOT NULL, text TEXT NOT NULL, html TEXT NOT NULL, text_bytes INTEGER NOT NULL, html_bytes INTEGER NOT NULL, PRIMARY KEY (subject_kind, subject, kind, name, version))",
+    "CREATE INDEX IF NOT EXISTS snapshots_subject ON snapshots (subject_kind, subject, kind, name)",
 ];
 
 /// A record kind addressed by its historical store path. Paths stay the

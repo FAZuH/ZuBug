@@ -197,10 +197,10 @@ fn file_larger_than_the_request_body_limit_is_streamed_both_ways() {
     let put = s.create(&target, &body);
     assert_eq!(put.status, 201, "{}", put.text());
     assert!(s.get(&target).body == body);
-    // Every other route keeps the 1 MiB limit.
+    // Routes other than `/mcp` keep the 1 MiB limit.
     let big = vec![b' '; 2 * 1024 * 1024];
     let head = format!(
-        "POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {SERVE_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST /api HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {SERVE_TOKEN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         big.len()
     );
     assert_eq!(s.head_only(&head), 413);

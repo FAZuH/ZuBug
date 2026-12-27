@@ -14,7 +14,7 @@ BOARD_TMP_LINK=""
 # The default toolset tools every build must expose. Asserting the required
 # names (plus uniqueness and no zb_ prefix) proves tool parity without pinning
 # a count, so a build that adds tools to the default set still passes.
-REQUIRED_TOOLS="get_record list_records list_findings search_records read_artifact check_finding get_path get_status score_cvss check_repo add_ledger_entry run_gate fetch_policy add_hunt update_hunt create_finding update_finding attach_file commit_finding"
+REQUIRED_TOOLS="get_record list_records list_snapshots read_snapshot list_findings search_records read_artifact check_finding get_path get_status score_cvss check_repo add_ledger_entry run_gate fetch_policy add_hunt update_hunt create_finding update_finding attach_file commit_finding"
 
 # Every spawned zb process gets the same isolation the cargo/tear harnesses
 # use: scrub inherited ZUBUG_* and XDG_* overrides plus the test-only env
