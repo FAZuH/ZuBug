@@ -75,6 +75,7 @@ function ModelPicker({
     >
       <SelectTrigger
         aria-label={"Model for " + visibleText(machine.name)}
+        title={value === DEFAULT_MODEL ? "Machine default" : value}
         className="w-full min-w-0 pointer-coarse:min-h-11"
       >
         <span className="min-w-0 flex-1 truncate text-left">
@@ -208,8 +209,8 @@ export function MachineRow({
         </ErrorText>
       )}
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-x-3">
+        <div className="w-full min-w-0 sm:flex-1">
           <ModelPicker machine={machine} disabled={busy} onPick={onModelChange} />
         </div>
         {current && (
@@ -235,7 +236,7 @@ export function MachineRow({
             </Button>
           </div>
           {machine.stop.detail && (
-            <p className="line-clamp-2 text-xs [overflow-wrap:anywhere]">
+            <p title={machine.stop.detail} className="line-clamp-2 text-xs [overflow-wrap:anywhere]">
               <Visible text={machine.stop.detail} />
             </p>
           )}
