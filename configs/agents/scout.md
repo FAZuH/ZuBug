@@ -261,8 +261,9 @@ account settings or unrelated sites.
   or `fetch_snapshot(platform: <id>, kind: "<kind>", name: "<name>", url: "<page url>")`
   first. It fetches over HTTP and saves text and HTML, and never logs in. A
   page with no visible text (for example a script-only, title-only or
-  noscript-only shell) is refused; for the same URL use the login browser
-  below.
+  noscript-only shell) is refused; a script-only page may gain text in the
+  login browser below, while a title-only or noscript-only page still has none
+  (see `notStated` below).
 - Any other page (JavaScript rendering, login, or a server fetch that misses
   the content): call `fetch_snapshot` with `login: true` (CLI `zb snapshot
   fetch --login`) for the same URL. It renders the page in the server's login
@@ -286,11 +287,14 @@ account settings or unrelated sites.
   `source` only, no `file`/`notStated`. The gate ignores marked versions and
   an earlier good version still counts.
 - The login browser is opt-in and may not be running. If `fetch_snapshot`
-  returns "login browser not configured", or rejects `login`, or
-  `save_snapshot` rejects `loginWall` (old server or old binary, including an
-  unknown flag), report
-  `Needs: snapshot capture failed: login browser not configured (server
-  upgrade needed)`; never fall back to inline page text, `notStated`, or
+  returns "login browser not configured", report `Needs: snapshot capture
+  failed: login browser not configured (enable the login browser)`. If
+  `fetch_snapshot` rejects `login` or `save_snapshot` rejects `loginWall` (old
+  server), report `Needs: snapshot capture failed: login browser not
+  configured (server upgrade needed)`; if the CLI rejects `--login` or
+  `--login-wall` as an unknown flag (old binary), report `Needs: snapshot
+  capture failed: login browser not configured (zb binary upgrade needed)`.
+  Never fall back to inline page text, `notStated`, or
   `huntbrowser`. If the `huntbrowser_browser_*` tools are not listed, report
   `Needs: browser setup (huntbrowser MCP not configured)` and continue with
   non-browser work; never use `browse` or the user's computer. Report the
@@ -388,8 +392,8 @@ logs, no policy dump.
   wait for the answer instead of retrying another way.
 - Browser: `huntbrowser` is for browsing only, never for snapshots. Visit only
   the program's and platform's own pages, close only your own tab with
-  `browser_tabs` close (never `browser_close`, which closes the whole
-  browser), never create accounts or change account, profile, email or
+  `browser_tabs` close (never `browser_close`, which closes your session's
+  browser context), never create accounts or change account, profile, email or
   settings fields, and never return page content to the model.
 - Never invent policy or scope. Quote the snapshot, or say it is missing.
 - Never pick a candidate from a program whose `gate.state` is `ruled_out`

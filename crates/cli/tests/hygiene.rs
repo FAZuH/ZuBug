@@ -1344,6 +1344,26 @@ fn configs_use_huntbrowser_and_never_browse() {
             "configs/agents/scout.md must mention {needle}"
         );
     }
+
+    let data_skill =
+        fs::read_to_string(root.join("skills/zubug-data/SKILL.md")).unwrap();
+    for (name, text) in [
+        ("configs/AGENTS.md", &agents_md),
+        ("configs/agents/scout.md", &scout),
+        ("configs/skills/zubug-data/SKILL.md", &data_skill),
+    ] {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in [
+            "login browser not configured (enable the login browser)",
+            "login browser not configured (server upgrade needed)",
+            "login browser not configured (zb binary upgrade needed)",
+        ] {
+            assert!(
+                flat.contains(needle),
+                "{name} must report the split Needs message: {needle}"
+            );
+        }
+    }
 }
 
 #[test]

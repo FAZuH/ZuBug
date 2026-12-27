@@ -195,7 +195,9 @@ program with only `policy.md` or the `rules/policy` snapshot that
   first. It fetches a public http/https page on the server (a response over
   8 MiB is refused) and saves its text and raw HTML; it never logs in. A page
   with no visible text (for example a script-only, title-only or noscript-only
-  shell) is refused, so use the login browser below.
+  shell) is refused; a script-only page may gain text in the login browser
+  below, while a title-only or noscript-only page still has none (see
+  `notStated` below).
 - Any other page (JavaScript-rendered, login-gated, or content the server fetch
   misses): call `fetch_snapshot` with `login: true` (CLI `zb snapshot fetch
   --login`) for the same URL. It renders the page in the server's login
@@ -226,11 +228,14 @@ program with only `policy.md` or the `rules/policy` snapshot that
   `file`/`notStated`. The gate ignores marked versions and an earlier good
   version still counts.
 - The login browser is opt-in and may not be running. If `fetch_snapshot`
-  returns "login browser not configured", or rejects `login`, or
-  `save_snapshot` rejects `loginWall` (old server or old binary, including an
-  unknown flag), report
-  `Needs: snapshot capture failed: login browser not configured (server
-  upgrade needed)`; never fall back to inline page text, `notStated`, or
+  returns "login browser not configured", report `Needs: snapshot capture
+  failed: login browser not configured (enable the login browser)`. If
+  `fetch_snapshot` rejects `login` or `save_snapshot` rejects `loginWall` (old
+  server), report `Needs: snapshot capture failed: login browser not
+  configured (server upgrade needed)`; if the CLI rejects `--login` or
+  `--login-wall` as an unknown flag (old binary), report `Needs: snapshot
+  capture failed: login browser not configured (zb binary upgrade needed)`.
+  Never fall back to inline page text, `notStated`, or
   `huntbrowser`. If the `huntbrowser_browser_*` tools are not listed, report
   `Needs: browser setup (huntbrowser MCP not configured)` and continue with
   non-browser work; never use `browse` or the user's computer. Report the

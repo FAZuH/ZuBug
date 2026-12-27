@@ -403,10 +403,10 @@ policy text has no visible text (empty, whitespace-only or invisible-only, even
 when the page returned raw HTML or only non-rendered `head`, `title`,
 `noscript`, `template`, `script`/`style` content), the fetch fails without
 writing or overwriting `policy.md`, its metadata or the snapshot, saying the
-page yielded no visible text and to capture it in a browser; if the page was
-checked and truly states nothing, save it as not stated with `save_snapshot`
-(`zb snapshot save --not-stated`). An automatic fetch never marks a snapshot
-not stated.
+page yielded no visible text and to render it with `fetch_snapshot` and
+`login: true` (`zb snapshot fetch --login`); if the page was checked and truly
+states nothing, save it as not stated with `save_snapshot` (`zb snapshot save
+--not-stated`). An automatic fetch never marks a snapshot not stated.
 
 Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
 `scope` rows, and a derived `offers_bounties` (any non-null reward band end
@@ -437,9 +437,10 @@ subject must exist.
   `head`, `title`, `noscript`, `template`, `script` and `style` content is not
   page text, so a title-only or noscript-only shell yields no visible text. A
   save or fetch whose page yields no visible text fails closed without writing
-  or overwriting a snapshot and says to capture the page in a browser. A
-  public page that needs no login or JavaScript
-  is fetched with `fetch_snapshot` first (and `zb snapshot fetch`): it fetches
+  or overwriting a snapshot and says to render it with `fetch_snapshot` and
+  `login: true` (`zb snapshot fetch --login`). A public page that needs no
+  login or JavaScript is fetched with `fetch_snapshot` first (and `zb snapshot
+  fetch`): it fetches
   over HTTP on the server, refuses a response over 8 MiB, saves its text and
   raw HTML when the page has visible text, and never logs in. A page that
   needs the server's login browser (JavaScript-rendered or login-gated) is
@@ -454,12 +455,15 @@ subject must exist.
   Credentials stay out of snapshots and records. If a version was already
   saved before the wall appeared, mark it with `save_snapshot` `loginWall:
   true` (CLI `zb snapshot save --login-wall`). The login browser is opt-in and
-  may not be running; if it is not configured, or the server or binary is too
-  old for `login`/`loginWall`, the agent reports `Needs: snapshot capture
-  failed: login browser not configured (server upgrade needed)` and never
-  falls back to inline page text, `notStated`, or `huntbrowser`. If the
-  `huntbrowser_browser_*` tools are not listed, the agent reports `Needs:
-  browser setup (huntbrowser MCP not configured)` and continues with
+  may not be running; if it is not configured, the agent reports `Needs:
+  snapshot capture failed: login browser not configured (enable the login
+  browser)`; if the server is too old for `login`/`loginWall`, `Needs:
+  snapshot capture failed: login browser not configured (server upgrade
+  needed)`; if the binary is too old for `--login`/`--login-wall`, `Needs:
+  snapshot capture failed: login browser not configured (zb binary upgrade
+  needed)`. Never fall back to inline page text, `notStated`, or `huntbrowser`.
+  If the `huntbrowser_browser_*` tools are not listed, the agent reports
+  `Needs: browser setup (huntbrowser MCP not configured)` and continues with
   non-browser work; never use `browse` or the user's computer. Binary
   attachments and downloads are not captured; `kind=attachments` stores the
   visible text/HTML of the attachments page, not the files.
@@ -612,12 +616,14 @@ under the store (`.locks/login-browser.lock`), wait up to 30 s, then fail
 context, navigates, reads and closes it; it never reuses or closes the user's
 existing tabs.
 
-If an older zb server rejects `login` or `loginWall`, or returns "login
-browser not configured", or an older `zb` binary rejects `--login` or
-`--login-wall` as an unknown flag, report `Needs: snapshot capture failed:
-login browser not configured (server upgrade needed)`; never fall back to
-inline page text, `notStated`, or `huntbrowser`. Never mark a login wall as
-`notStated`.
+If `fetch_snapshot` returns "login browser not configured", report `Needs:
+snapshot capture failed: login browser not configured (enable the login
+browser)`. If an older zb server rejects `login` or `loginWall`, report
+`Needs: snapshot capture failed: login browser not configured (server upgrade
+needed)`; if an older `zb` binary rejects `--login` or `--login-wall` as an
+unknown flag, report `Needs: snapshot capture failed: login browser not
+configured (zb binary upgrade needed)`. Never fall back to inline page text,
+`notStated`, or `huntbrowser`. Never mark a login wall as `notStated`.
 
 #### Huntbrowser MCP setup
 
@@ -661,9 +667,10 @@ the user's computer. Remove any old `browse` MCP entry and its
 
 The login browser is configured on the zb server, not in the workspace:
 `ZB_LOGIN_BROWSER_CDP_URL` and `ZB_LOGIN_BROWSER_HOSTS` (see "Login browser
-capture" above). It is opt-in and may not be running; agents report a "needs
-you" request when it is not configured or a page is a login wall, and the user
-logs in through the remote view.
+capture" above). It is opt-in and may not be running; when it is not
+configured, agents report `Needs: snapshot capture failed: login browser not
+configured (enable the login browser)`, and when a page is a login wall they
+file a "needs you" request and the user logs in through the remote view.
 
 `finding new --hunt` takes the hunt's asset. An `--asset` that differs is
 refused, unless the hunt asset is a wildcard or repository-owner scope row and
