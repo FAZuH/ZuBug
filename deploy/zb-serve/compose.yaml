@@ -24,6 +24,11 @@ services:
       ZUBUG_SERVE_TOKEN_FILE: ${ZB_SERVE_TOKEN_FILE:-}
       ZUBUG_SERVE_BIND: ${ZB_SERVE_CONTAINER_BIND:-0.0.0.0}
       ZUBUG_SERVE_PORT: ${ZB_SERVE_PORT:-7700}
+      ZB_LOGIN_BROWSER_CDP_URL: ${ZB_SERVE_LOGIN_BROWSER_CDP_URL:-http://login-browser:9223}
+      ZB_LOGIN_BROWSER_HOSTS: ${ZB_SERVE_LOGIN_BROWSER_HOSTS:-}
+    networks:
+      - default
+      - login-cdp
     volumes:
       # The named volume follows ZB_SERVE_DATA so the data root relocates with it.
       - data:${ZB_SERVE_DATA:-/data}
@@ -116,11 +121,11 @@ services:
       retries: 3
       start_period: 10s
 
-  # Clean browser for agents at /huntbrowser/. The browser's only egress is
-  # egress-proxy over an internal network, and its only ingress is proxy over
-  # another internal network. A process in the container can also reach proxy
-  # (Caddy) on huntbrowser-proxy; it has no direct route to zb-serve, board, the
-  # host or the internet.
+  # Clean browser for agents at /huntbrowser/. The browser reaches the internet
+  # only through egress-proxy over an internal network, and its only ingress is
+  # proxy over another internal network. A process in the container can also
+  # reach proxy (Caddy) on huntbrowser-proxy; it has no direct route to
+  # zb-serve, board, the host or the internet.
   huntbrowser:
     build:
       context: ./huntbrowser
@@ -156,10 +161,10 @@ services:
       retries: 3
       start_period: 20s
 
-  # Filtering forward proxy for huntbrowser. It resolves the target, denies
-  # private, CGNAT, loopback, link-local, host and non-global IPv6 addresses
-  # (including IPv4-embedding forms), and connects to the checked IP. Only TCP
-  # 80/443.
+  # Filtering forward proxy for huntbrowser and login-browser. It resolves the
+  # target, denies private, CGNAT, loopback, link-local, host/gateway and
+  # non-global IPv6 addresses (including IPv4-embedding forms), and connects to
+  # the checked IP. Only TCP 80/443.
   egress-proxy:
     build:
       context: ./egress-proxy
@@ -174,6 +179,7 @@ services:
       - no-new-privileges:true
     networks:
       - huntbrowser-egress
+      - login-egress
       - egress
     mem_limit: 128m
     pids_limit: 128
@@ -191,9 +197,46 @@ services:
       retries: 3
       start_period: 10s
 
+  # Optional login browser for snapshot capture (#463). Off unless the
+  # login-browser profile is enabled: seed /config/vnc-password (mode 0600) in
+  # the login-profile volume, then start it with
+  # `docker compose --profile login-browser up -d`. CDP is reachable only by
+  # zb-serve on login-cdp; the operator view is served by proxy at
+  # /login-browser/.
+  login-browser:
+    profiles: ["login-browser"]
+    build:
+      context: ./login-browser
+    image: zb-login-browser:${ZB_SERVE_IMAGE_TAG:-dev}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - login-cdp
+      - login-view
+      - login-egress
+    volumes:
+      - login-profile:/config
+    mem_limit: 768m
+    pids_limit: 512
+    shm_size: 512m
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS http://127.0.0.1:9222/json/version >/dev/null && curl -fsS -o /dev/null http://127.0.0.1:6080/vnc.html
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
   # The only published port. /board/ goes to the board, /huntbrowser/ to the
-  # clean browser, /memory/ to optmem when running, and everything else to
-  # zb-serve.
+  # clean browser, /login-browser/ to the login browser view, /memory/ to
+  # optmem when running, and everything else to zb-serve.
   proxy:
     build:
       context: ./proxy
@@ -214,6 +257,7 @@ services:
     networks:
       - default
       - huntbrowser-proxy
+      - login-view
     ports:
       # Publish only on the host (bridge) address the ingress proxies to;
       # replace the loopback default with that address at deployment.
@@ -243,6 +287,21 @@ networks:
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
       com.docker.network.bridge.gateway_mode_ipv6: isolated
+  login-cdp:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  login-view:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  login-egress:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
   egress:
 
 volumes:
@@ -250,3 +309,4 @@ volumes:
   board-data:
   board-socket:
   optmem-data:
+  login-profile:

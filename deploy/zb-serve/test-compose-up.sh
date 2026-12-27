@@ -4,8 +4,8 @@
 # started.
 #
 # With ZB_SERVE_IMAGE_TAG set, zb-serve:<tag>, zb-board:<tag>, zb-proxy:<tag>,
-# zb-huntbrowser:<tag> and zb-egress-proxy:<tag> are used as they are (CI builds
-# them first); without it all are built as :test.
+# zb-huntbrowser:<tag>, zb-egress-proxy:<tag> and zb-login-browser:<tag> are
+# used as they are (CI builds them first); without it all are built as :test.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -21,11 +21,13 @@ BASE="http://127.0.0.1:$PORT"
 # Markers that must never show up in a log.
 TASK_TEXT="task-text-marker-$$"
 PASSWORD="compose-test-password-$$"
+VNC_PASSWORD="compose-vnc-password-$$"
 
 compose() {
   env -i "PATH=$PATH" "HOME=${HOME:-/dev/null}" ${DOCKER_HOST:+"DOCKER_HOST=$DOCKER_HOST"} \
     "ZB_SERVE_IMAGE_TAG=$TAG" "ZB_SERVE_PORT=$PORT" \
     "ZB_SERVE_HUNTBROWSER_ALLOWED_HOST=127.0.0.1:$PORT" \
+    "ZB_SERVE_LOGIN_BROWSER_HOSTS=203.0.113.10" \
     docker compose --env-file /dev/null -p "zb-up-test-$$" -f "$SCRIPT_DIR/compose.yaml" "$@"
 }
 
@@ -38,10 +40,10 @@ PRIVC=""
 cleanup() {
   status=$?
   if [ "$status" != 0 ]; then
-    compose ps -a || true
-    compose logs --tail 50 || true
+    compose --profile login-browser ps -a || true
+    compose --profile login-browser logs --tail 50 || true
   fi
-  compose down -v --remove-orphans >/dev/null 2>&1 || true
+  compose --profile login-browser down -v --remove-orphans >/dev/null 2>&1 || true
   [ -z "$ORIGIN" ] || docker rm -f "$ORIGIN" >/dev/null 2>&1 || true
   [ -z "$ORIGIN6" ] || docker rm -f "$ORIGIN6" >/dev/null 2>&1 || true
   [ -z "$PRIVC" ] || docker rm -f "$PRIVC" >/dev/null 2>&1 || true
@@ -85,6 +87,14 @@ wait_board() {
   done
   expect "board back" 200 "$(agent_status agent-a "$BASE/board/api/me")"
 }
+wait_login_browser() {
+  for _ in $(seq 1 60); do
+    compose --profile login-browser exec -T login-browser \
+      curl -fsS http://127.0.0.1:9222/json/version >/dev/null 2>&1 && return 0
+    sleep 0.5
+  done
+  expect "login-browser back" 0 1
+}
 
 mkdir -p "$WORK"
 chmod 700 "$WORK"
@@ -94,7 +104,7 @@ chmod 700 "$WORK"
   printf 'Authorization: Bearer %s\n' "$(cat "$WORK/serve-token")" >"$WORK/bearer"
 )
 
-[ "${#BUILD[@]}" = 0 ] || compose build
+[ "${#BUILD[@]}" = 0 ] || compose --profile login-browser build
 compose run --rm --no-deps -T --entrypoint zb zb-serve init >/dev/null
 compose run --rm --no-deps -T --entrypoint sh zb-serve -c 'umask 077; cat >/data/serve-token' <"$WORK/serve-token"
 compose up -d --wait --wait-timeout 120
@@ -287,7 +297,7 @@ PRIV_NET="zb-up-test-$$-priv"
 ORIGIN="zb-up-test-$$-origin"
 ORIGIN6="zb-up-test-$$-origin6"
 PRIVC="zb-up-test-$$-privc"
-ORIGIN_SCRIPT='const http=require("http");http.createServer((q,s)=>{if(q.url==="/set-cookie"){s.writeHead(200,{"content-type":"text/html","set-cookie":"hb=1; Path=/"});s.end("<title>cookie</title>ok");return}if(q.url==="/redirect-private"){s.writeHead(302,{location:"http://10.0.0.1/"});s.end();return}if(q.url==="/redirect-private-name"){s.writeHead(302,{location:"http://private.test/"});s.end();return}s.writeHead(200,{"content-type":"text/html"});s.end("<title>public origin</title>ok")}).listen(80,process.argv[1]||"0.0.0.0")'
+ORIGIN_SCRIPT='const http=require("http");http.createServer((q,s)=>{if(q.url==="/set-cookie"){s.writeHead(200,{"content-type":"text/html","set-cookie":"hb=1; Path=/; Max-Age=3600"});s.end("<title>cookie</title>ok");return}if(q.url==="/cookie"){s.writeHead(200,{"content-type":"text/html"});s.end("<title>cookie</title>"+(q.headers.cookie||"none"));return}if(q.url==="/redirect-private"){s.writeHead(302,{location:"http://10.0.0.1/"});s.end();return}if(q.url==="/redirect-private-name"){s.writeHead(302,{location:"http://private.test/"});s.end();return}s.writeHead(200,{"content-type":"text/html"});s.end("<title>public origin</title>ok")}).listen(80,process.argv[1]||"0.0.0.0")'
 docker network create --subnet 203.0.113.0/24 "$PUB_NET" >/dev/null
 docker network create --ipv6 --subnet 2606:4700:4700::/64 "$PUB6_NET" >/dev/null
 docker network create --subnet 10.0.0.0/24 "$PRIV_NET" >/dev/null
@@ -306,7 +316,7 @@ hb=$(compose ps -q huntbrowser)
 ep=$(compose ps -q egress-proxy)
 networks_of() { docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$1" | tr ' ' '\n' | grep -v '^$' | sort | paste -sd, -; }
 expect "huntbrowser networks" "zb-up-test-$$_huntbrowser-egress,zb-up-test-$$_huntbrowser-proxy" "$(networks_of "$hb")"
-expect "egress-proxy networks" "zb-up-test-$$_egress,zb-up-test-$$_huntbrowser-egress" "$(networks_of "$ep")"
+expect "egress-proxy networks" "zb-up-test-$$_egress,zb-up-test-$$_huntbrowser-egress,zb-up-test-$$_login-egress" "$(networks_of "$ep")"
 docker network connect "$PUB_NET" "$ep"
 docker network connect "$PUB6_NET" "$ep"
 docker network connect "$PRIV_NET" "$ep"
@@ -536,15 +546,115 @@ for what, url in [
 PY
 python3 "$WORK/browser-test.py" "$BASE" "$(cat "$WORK/new-token")" 203.0.113.10 "[2606:4700:4700::10]" 10.0.0.1 private.test "http://proxy:$PORT/api/health"
 
+# The login browser is opt-in: the default profile has no such container.
+expect "login-browser off by default" "" \
+  "$(docker ps -a --filter "label=com.docker.compose.project=zb-up-test-$$" --filter "label=com.docker.compose.service=login-browser" -q)"
+
+# Seed its VNC password file (mode 0600) and start it with the profile.
+compose --profile login-browser run --rm --no-deps -T --entrypoint sh login-browser \
+  -c 'umask 077; cat > /config/vnc-password' <<<"$VNC_PASSWORD" >/dev/null
+compose --profile login-browser up -d --wait --wait-timeout 120 login-browser
+lb=$(compose --profile login-browser ps -q login-browser)
+expect "login-browser networks" "zb-up-test-$$_login-cdp,zb-up-test-$$_login-egress,zb-up-test-$$_login-view" "$(networks_of "$lb")"
+expect "login-browser published ports" none "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$lb" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not d else d)')"
+expect "login-browser host bindings" none "$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$lb" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not any(v for v in (d or {}).values()) else d)')"
+expect "login-browser memory" 805306368 "$(docker inspect -f '{{.HostConfig.Memory}}' "$lb")"
+expect "login-browser pids" 512 "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$lb")"
+expect "login-browser shm" 536870912 "$(docker inspect -f '{{.HostConfig.ShmSize}}' "$lb")"
+expect "login-browser read only" true "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$lb")"
+expect "login-browser cap drop" '["ALL"]' "$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$lb")"
+expect "login-browser security opt" '["no-new-privileges:true"]' "$(docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$lb")"
+expect "login-browser profile volume" "zb-up-test-$$_login-profile" \
+  "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Name}}{{end}}{{end}}' "$lb")"
+expect "login-browser password file" 600 \
+  "$(compose --profile login-browser exec -T login-browser stat -c '%a' /config/vnc-password)"
+for net in login-cdp login-view login-egress; do
+  net_id=$(docker network ls --filter "label=com.docker.compose.project=zb-up-test-$$" --filter "label=com.docker.compose.network=$net" -q)
+  expect "$net internal" true "$(docker network inspect -f '{{.Internal}}' "$net_id")"
+  expect "$net gateway mode" "com.docker.network.bridge.gateway_mode_ipv4=isolated com.docker.network.bridge.gateway_mode_ipv6=isolated" \
+    "$(docker network inspect -f '{{range $k, $v := .Options}}{{$k}}={{$v}} {{end}}' "$net_id" | tr ' ' '\n' | grep gateway_mode | sort | paste -sd' ' -)"
+  expect "$net gateway address" none "$(docker network inspect -f '{{json .IPAM.Config}}' "$net_id" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not any(c.get("Gateway") for c in d) else d)')"
+done
+
+# The login view is operator only: the agent token must not open it.
+printf '{"password":"%s"}' "$PASSWORD" |
+  curl -s --max-time 20 -c "$WORK/op-cookies" -H 'Content-Type: application/json' --data-binary @- "$BASE/api/auth/login" >/dev/null
+expect "login-browser without login" 401 "$(status "$BASE/login-browser/vnc.html")"
+expect "login-browser with agent token" 403 "$(status -H "@$WORK/bearer" "$BASE/login-browser/vnc.html")"
+expect "login-browser root with agent token" 403 "$(status -H "@$WORK/bearer" "$BASE/login-browser/")"
+expect "login-browser with operator cookie" 200 "$(status -b "$WORK/op-cookies" "$BASE/login-browser/vnc.html")"
+expect "login-browser view path" "login-browser/websockify" \
+  "$(curl -s --max-time 20 -b "$WORK/op-cookies" "$BASE/login-browser/app/ui.js" | sed -n "s/.*initSetting('path', '\([^']*\)').*/\1/p" | head -n 1)"
+expect "login-browser websocket" 101 \
+  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -b "$WORK/op-cookies" \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+    -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$BASE/login-browser/websockify" || true)"
+expect "login-browser websocket without login" 401 \
+  "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+    -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+    -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$BASE/login-browser/websockify" || true)"
+expect "bare /login-browser" "308 $BASE/login-browser/" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/login-browser")"
+expect "bare /login-browser query" "308 $BASE/login-browser/?a=1" "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE/login-browser?a=1")"
+
+# CDP is reachable only by zb-serve on login-cdp.
+expect "CDP from zb-serve" 200 \
+  "$(compose exec -T zb-serve curl -sS -m 5 -o /dev/null -w '%{http_code}' -H 'Host: 127.0.0.1' http://login-browser:9223/json/version || true)"
+expect "CDP not from huntbrowser" fail "$(compose exec -T huntbrowser node -e '
+const net = require("net");
+const socket = net.connect({ host: "login-browser", port: 9223 });
+const timer = setTimeout(() => { console.log("fail"); process.exit(0); }, 3000);
+socket.on("connect", () => { clearTimeout(timer); console.log("ok"); process.exit(0); });
+socket.on("error", () => { clearTimeout(timer); console.log("fail"); process.exit(0); });
+' 2>/dev/null || echo fail)"
+expect "CDP not from proxy" fail \
+  "$(compose exec -T proxy wget -T 3 -q -O - http://login-browser:9223/json/version >/dev/null 2>&1 && echo ok || echo fail)"
+expect "CDP not from egress-proxy" fail "$(compose exec -T egress-proxy node -e '
+const net = require("net");
+const socket = net.connect({ host: "login-browser", port: 9223 });
+const timer = setTimeout(() => { console.log("fail"); process.exit(0); }, 3000);
+socket.on("connect", () => { clearTimeout(timer); console.log("ok"); process.exit(0); });
+socket.on("error", () => { clearTimeout(timer); console.log("fail"); process.exit(0); });
+' 2>/dev/null || echo fail)"
+
+# The login browser reaches the internet only through egress-proxy.
+expect "login-browser direct egress" fail \
+  "$(compose exec -T login-browser curl -sS -m 3 -o /dev/null http://203.0.113.10/ >/dev/null 2>&1 && echo ok || echo fail)"
+expect "login-browser through egress-proxy" 200 \
+  "$(compose exec -T login-browser curl -sS -m 5 -x http://egress-proxy:3128 -o /dev/null -w '%{http_code}' http://203.0.113.10/ || true)"
+
+# A real login capture through the composed browser, and the profile survives a restart.
+compose exec -T zb-serve zb platform add hackerone --name HackerOne >/dev/null
+compose exec -T zb-serve zb program add hackerone/acme --name Acme --state open >/dev/null
+login_fetch() { # <name> <url>
+  compose exec -T -e ZB_LOGIN_BROWSER_CAP_MS=20000 zb-serve zb snapshot fetch \
+    --program hackerone/acme --kind announcements --name "$1" --url "$2" --login
+}
+out=$(login_fetch login-page http://203.0.113.10/ 2>&1) && code=0 || code=$?
+[ "$code" = 0 ] || echo "$out" >&2
+expect "login snapshot fetch" 0 "$code"
+show=$(compose exec -T zb-serve zb snapshot show --program hackerone/acme --kind announcements --name login-page)
+expect "login snapshot text" yes "$(grep -q 'ok' <<<"$show" && echo yes || echo no)"
+out=$(login_fetch cookie-set http://203.0.113.10/set-cookie 2>&1) && code=0 || code=$?
+[ "$code" = 0 ] || echo "$out" >&2
+expect "login cookie set" 0 "$code"
+sleep 1
+compose --profile login-browser restart login-browser >/dev/null 2>&1
+wait_login_browser
+out=$(login_fetch cookie-check http://203.0.113.10/cookie 2>&1) && code=0 || code=$?
+[ "$code" = 0 ] || echo "$out" >&2
+expect "login cookie check" 0 "$code"
+show=$(compose exec -T zb-serve zb snapshot show --program hackerone/acme --kind announcements --name cookie-check)
+expect "login profile persisted" yes "$(grep -q 'hb=1' <<<"$show" && echo yes || echo no)"
+
 # With zb-serve stopped nobody can be checked, so /board/ stays closed.
 compose stop zb-serve >/dev/null 2>&1
 expect "api without zb-serve" 502 "$(agent_status agent-a "$BASE/board/api/tasks")"
 expect "page without zb-serve" 502 "$(status -b "$WORK/cookies" -H 'Accept: text/html' "$BASE/board/")"
 
-compose logs --no-color >"$WORK/logs" 2>&1
+compose --profile login-browser logs --no-color >"$WORK/logs" 2>&1
 grep -q 'board: listening' "$WORK/logs" || expect "board logs its start" present missing
 cookie=$(awk '$6 == "zb_session" {print $7}' "$WORK/cookies")
 [ -n "$cookie" ] || expect "session cookie" present missing
-printf '%s\n' "$(cat "$WORK/serve-token")" "$(cat "$WORK/new-token")" "$cookie" "$PASSWORD" "$TASK_TEXT" "$token" >"$WORK/secrets"
+printf '%s\n' "$(cat "$WORK/serve-token")" "$(cat "$WORK/new-token")" "$cookie" "$PASSWORD" "$VNC_PASSWORD" "$TASK_TEXT" "$token" >"$WORK/secrets"
 expect "lines with a secret or task text in the logs" 0 "$(grep -c -F -f "$WORK/secrets" "$WORK/logs" || true)"
 echo "compose up test passed"
