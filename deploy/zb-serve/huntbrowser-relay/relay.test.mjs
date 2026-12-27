@@ -1,6 +1,8 @@
 // relay.mjs as it ships. Run with `node --test` after `npm ci`.
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client"
 import {
   BLOCKED_TOOLS,
@@ -9,6 +11,7 @@ import {
   closedNote,
   createRelayServer,
   isValidSessionId,
+  parseConfig,
 } from "./relay.mjs"
 
 const TOOLS = [
@@ -25,6 +28,14 @@ function deferred() {
     reject = rej
   })
   return { promise, resolve, reject }
+}
+
+async function waitFor(check, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting")
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
 }
 
 function fakeClock() {
@@ -362,6 +373,114 @@ test("session IDs never reach the logs, even in upstream error text", async () =
   await relay.close()
 })
 
+test("close during a pending open closes the upstream when it resolves", async () => {
+  const gate = deferred()
+  const opened = []
+  const relay = new Relay({
+    openUpstream: async () => {
+      await gate.promise
+      const upstream = fakeUpstream()
+      opened.push(upstream)
+      return upstream
+    },
+  })
+  const call = relay.callTool("ses_a", "browser_navigate", {})
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(opened.length, 0)
+  const closing = relay.close()
+  gate.resolve()
+  await closing
+  const result = await call
+  assert.equal(result.isError, true)
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0].state.closed, 1, "upstream opened during close is closed")
+  assert.equal(relay.sessions.size, 0)
+})
+
+test("close during a pending catalog open closes the catalog upstream", async () => {
+  const gate = deferred()
+  const opened = []
+  const relay = new Relay({
+    openUpstream: async () => {
+      await gate.promise
+      const upstream = fakeUpstream()
+      opened.push(upstream)
+      return upstream
+    },
+  })
+  const listing = relay.listTools()
+  await new Promise((resolve) => setImmediate(resolve))
+  const closing = relay.close()
+  gate.resolve()
+  await closing
+  await assert.rejects(listing, /relay is closing/)
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0].state.closed, 1, "catalog upstream opened during close is closed")
+})
+
+test("a failing second listTools closes the fresh upstream", async () => {
+  const opened = []
+  const relay = new Relay({
+    openUpstream: async () => {
+      const upstream = fakeUpstream()
+      upstream.listTools = async () => {
+        throw new Error("list failed")
+      }
+      opened.push(upstream)
+      return upstream
+    },
+  })
+  await assert.rejects(relay.listTools(), /list failed/)
+  assert.equal(opened.length, 2)
+  assert.equal(opened[0].state.closed, 1)
+  assert.equal(opened[1].state.closed, 1, "fresh upstream closed on second failure")
+  assert.equal(relay.catalog, null)
+  await relay.close()
+})
+
+test("redact replaces the longest session ID first", async () => {
+  const { relay } = makeRelay()
+  await relay.callTool("ses_ab", "browser_navigate", {})
+  await relay.callTool("ses_abc", "browser_navigate", {})
+  assert.equal(relay.redact("ses_abc and ses_ab"), "[session] and [session]")
+  await relay.close()
+})
+
+test("parseConfig rejects non-numeric and non-positive values", () => {
+  assert.deepEqual(parseConfig({}), {
+    port: 8932,
+    upstreamUrl: "http://huntbrowser:8931/mcp",
+    idleMs: 900000,
+    maxContexts: 8,
+    callTimeoutMs: 180000,
+  })
+  assert.equal(parseConfig({ HUNTBROWSER_RELAY_MAX_CONTEXTS: "4" }).maxContexts, 4)
+  for (const [name, value] of [
+    ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "abc"],
+    ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "0"],
+    ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "-1"],
+    ["HUNTBROWSER_RELAY_MAX_CONTEXTS", "1.5"],
+    ["HUNTBROWSER_RELAY_IDLE_MS", "abc"],
+    ["HUNTBROWSER_RELAY_IDLE_MS", "0"],
+    ["HUNTBROWSER_RELAY_CALL_TIMEOUT_MS", "abc"],
+    ["HUNTBROWSER_RELAY_PORT", "abc"],
+    ["HUNTBROWSER_RELAY_PORT", "70000"],
+  ]) {
+    assert.throws(() => parseConfig({ [name]: value }), new RegExp(name))
+  }
+})
+
+test("the relay refuses to start with a bad numeric setting", () => {
+  const result = spawnSync(process.execPath, ["relay.mjs"], {
+    cwd: fileURLToPath(new URL(".", import.meta.url)),
+    env: { ...process.env, HUNTBROWSER_RELAY_MAX_CONTEXTS: "abc" },
+    encoding: "utf8",
+    timeout: 10000,
+  })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /HUNTBROWSER_RELAY_MAX_CONTEXTS must be a positive integer/)
+})
+
 test("closedNote wording never says expired or lapsed", () => {
   for (const reason of ["idle", "limit", "closed", undefined]) {
     const note = closedNote(reason ? { reason } : null, 15 * 60 * 1000)
@@ -453,3 +572,60 @@ for (const modern of [true, false]) {
     }
   })
 }
+
+test("a client disconnect keeps the session and its pages", async () => {
+  const clock = fakeClock()
+  const gate = deferred()
+  const opened = []
+  const relay = new Relay({
+    openUpstream: async () => {
+      const upstream = fakeUpstream({
+        onCall: async () => {
+          await gate.promise
+          return { content: [{ type: "text", text: "done" }] }
+        },
+      })
+      opened.push(upstream)
+      return upstream
+    },
+    idleMs: 60000,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  })
+  const server = createRelayServer({ relay })
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address()
+  const url = `http://127.0.0.1:${port}/mcp`
+  const { client, transport } = await connectClient(url, { modern: false })
+  try {
+    const controller = new AbortController()
+    const pending = client.callTool(
+      {
+        name: "browser_navigate",
+        arguments: {},
+        _meta: { [SESSION_ID_META_KEY]: "ses_a" },
+      },
+      { signal: controller.signal },
+    )
+    await waitFor(() => opened.length === 1 && opened[0].state.calls.length === 1)
+    controller.abort()
+    await assert.rejects(pending)
+    gate.resolve()
+    await waitFor(() => relay.sessions.get("ses_a")?.inFlight === 0)
+    assert.equal(relay.sessions.size, 1, "session stays open after client abort")
+    assert.equal(opened[0].state.closed, 0)
+    const next = await client.callTool({
+      name: "browser_click",
+      arguments: {},
+      _meta: { [SESSION_ID_META_KEY]: "ses_a" },
+    })
+    assert.equal(textOf(next), "done")
+    assert.equal(opened.length, 1, "same upstream reused")
+  } finally {
+    await client.close()
+    await transport.close().catch(() => {})
+    await new Promise((resolve) => server.close(resolve))
+    await relay.close()
+  }
+})

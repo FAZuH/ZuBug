@@ -23,9 +23,10 @@ Chromium for `zb snapshot fetch --login` and the remote view at
 The `zb-serve` image alone still works without the others. It then has no
 board, no clean browser, and nothing serves `/memory/` unless the proxy is
 running; with the proxy but no optmem, the proxy answers `/memory/` with `502`.
-With the proxy but no `huntbrowser-relay` or `huntbrowser`, `/huntbrowser/`
-answers `502`; with the proxy but no `login-browser`, `/login-browser/` answers
-`502`.
+With the proxy but no `huntbrowser-relay`, `/huntbrowser/` answers `502`. With
+the relay up but no `huntbrowser`, `/huntbrowser/` answers `404` (the relay
+serves only `/mcp` and `/healthz`) and MCP calls fail with `fetch failed`; with
+the proxy but no `login-browser`, `/login-browser/` answers `502`.
 
 The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
 web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`), plugin routes
@@ -98,6 +99,7 @@ regardless of the host shell:
 | `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` | `HUNTBROWSER_ALLOWED_HOST` (huntbrowser) | empty (optional extra allowed Host; the relay connects as `huntbrowser:8931`) |
 | `ZB_SERVE_HUNTBROWSER_RELAY_IDLE_MS` | `HUNTBROWSER_RELAY_IDLE_MS` (huntbrowser-relay) | `900000` (15 minutes) |
 | `ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS` | `HUNTBROWSER_RELAY_MAX_CONTEXTS` (huntbrowser-relay) | `8` |
+| `ZB_SERVE_HUNTBROWSER_RELAY_CALL_TIMEOUT_MS` | `HUNTBROWSER_RELAY_CALL_TIMEOUT_MS` (huntbrowser-relay) | `180000` (3 minutes) |
 | `ZB_SERVE_LOGIN_BROWSER_CDP_URL` | `ZB_LOGIN_BROWSER_CDP_URL` (zb-serve) | `http://login-browser:9223` |
 | `ZB_SERVE_LOGIN_BROWSER_HOSTS` | `ZB_LOGIN_BROWSER_HOSTS` (zb-serve) | empty (comma-separated allowlist; empty refuses every login capture) |
 
@@ -653,7 +655,10 @@ run at once (`ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS`, default `8`): a new
 session evicts the least recently used idle context, a busy context is never
 closed, and when all 8 are busy the call is refused with a message saying the
 relay ran out of browser contexts. The next call after a context closes says
-its earlier pages and cookies are gone.
+its earlier pages and cookies are gone. A client disconnect or timeout does not
+cancel the upstream tool call or close the session: the call runs until it
+finishes or `HUNTBROWSER_RELAY_CALL_TIMEOUT_MS` (default `180000`) elapses, and
+the session keeps its pages and cookies unless the upstream call itself fails.
 
 `huntbrowser` is attached only to the internal networks `huntbrowser-relay`
 (with `huntbrowser-relay`) and `huntbrowser-egress` (with `egress-proxy`). It
@@ -693,8 +698,9 @@ ZuBug server token used by `zb mcp connect --http` / `zb mcp proxy`:
     http://<public-host>/huntbrowser/mcp
 
 with `Authorization: Bearer {file:<token>}` and `oauth: false`. No new token
-is needed. If `huntbrowser-relay` or `huntbrowser` is down, `/huntbrowser/`
-answers `502`; if `egress-proxy` is down, the browser cannot reach any site.
+is needed. If `huntbrowser-relay` is down, `/huntbrowser/` answers `502`; if
+`huntbrowser` is down, `/huntbrowser/` answers `404` and MCP calls fail with
+`fetch failed`; if `egress-proxy` is down, the browser cannot reach any site.
 
 ## The login browser
 
@@ -853,8 +859,9 @@ after updating the checkout:
 
 The `data` volume, your `.env`, the published address and the token stay as
 they are. If an override file of yours publishes a port for `zb-serve`, move it
-to `proxy`. Set `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` to the public Host before
-starting `huntbrowser`.
+to `proxy`. `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` is optional now: the relay
+connects as `huntbrowser:8931`, which `huntbrowser` always allows; set it only
+for an extra allowed Host.
 
 After replacing the binary, run `zb init` against the store once (for
 example `docker compose exec zb-serve zb init`) before serving it: the

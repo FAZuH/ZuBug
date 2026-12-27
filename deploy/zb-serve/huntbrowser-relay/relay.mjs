@@ -59,13 +59,10 @@ export function createUpstream({ url, timeoutMs = 180000, fetchImpl } = {}) {
           const result = await client.listTools(undefined, { timeout: timeoutMs })
           return result.tools ?? []
         },
-        async callTool(name, args, options = {}) {
+        async callTool(name, args) {
           return await client.callTool(
             { name, arguments: args ?? {} },
-            {
-              timeout: timeoutMs,
-              ...(options.signal ? { signal: options.signal } : {}),
-            },
+            { timeout: timeoutMs },
           )
         },
         async close() {
@@ -106,12 +103,14 @@ export class Relay {
     this.closed = new Map()
     this.catalog = null
     this.catalogPromise = null
+    this.shuttingDown = false
   }
 
   redact(text) {
+    const ids = [...new Set([...this.sessions.keys(), ...this.closed.keys()])]
+    ids.sort((a, b) => b.length - a.length)
     let out = String(text)
-    for (const id of this.sessions.keys()) out = out.replaceAll(id, "[session]")
-    for (const id of this.closed.keys()) out = out.replaceAll(id, "[session]")
+    for (const id of ids) out = out.replaceAll(id, "[session]")
     return out
   }
 
@@ -128,10 +127,19 @@ export class Relay {
   }
 
   async ensureCatalog() {
+    if (this.shuttingDown) throw new Error("relay is closing")
     if (this.catalog) return this.catalog
     if (!this.catalogPromise) {
       this.catalogPromise = (async () => {
         const upstream = await this.openUpstream()
+        if (this.shuttingDown) {
+          try {
+            await upstream.close()
+          } catch {
+            // Ignore close errors.
+          }
+          throw new Error("relay is closing")
+        }
         this.catalog = { upstream, tools: null }
       })().finally(() => {
         this.catalogPromise = null
@@ -141,6 +149,15 @@ export class Relay {
     return this.catalog
   }
 
+  async dropCatalog(catalog) {
+    if (this.catalog === catalog) this.catalog = null
+    try {
+      await catalog.upstream.close()
+    } catch {
+      // Ignore close errors.
+    }
+  }
+
   async listTools() {
     const catalog = await this.ensureCatalog()
     if (catalog.tools) return catalog.tools
@@ -148,17 +165,17 @@ export class Relay {
       const tools = await catalog.upstream.listTools()
       catalog.tools = tools.filter((tool) => !BLOCKED_TOOLS.has(tool.name))
       return catalog.tools
-    } catch (error) {
-      if (this.catalog === catalog) this.catalog = null
-      try {
-        await catalog.upstream.close()
-      } catch {
-        // Ignore close errors.
-      }
+    } catch {
+      await this.dropCatalog(catalog)
       const fresh = await this.ensureCatalog()
-      const tools = await fresh.upstream.listTools()
-      fresh.tools = tools.filter((tool) => !BLOCKED_TOOLS.has(tool.name))
-      return fresh.tools
+      try {
+        const tools = await fresh.upstream.listTools()
+        fresh.tools = tools.filter((tool) => !BLOCKED_TOOLS.has(tool.name))
+        return fresh.tools
+      } catch (error) {
+        await this.dropCatalog(fresh)
+        throw error
+      }
     }
   }
 
@@ -213,7 +230,10 @@ export class Relay {
     }
   }
 
-  async callTool(sessionId, name, args, options = {}) {
+  async callTool(sessionId, name, args) {
+    if (this.shuttingDown) {
+      return errorResult("The relay is shutting down.")
+    }
     if (BLOCKED_TOOLS.has(name)) {
       return errorResult(`Tool ${name} is not available through this relay.`)
     }
@@ -258,7 +278,7 @@ export class Relay {
       })()
       entry.ready.catch((error) => {
         if (this.sessions.get(sessionId) === entry) this.sessions.delete(sessionId)
-        this.logEvent("session open failed", { error: error.name })
+        if (!entry.closed) this.logEvent("session open failed", { error: error.name })
       })
     } else {
       this.closed.delete(sessionId)
@@ -280,7 +300,10 @@ export class Relay {
 
     let failed = false
     try {
-      const result = await entry.upstream.callTool(name, args, { signal: options.signal })
+      // A client disconnect or timeout must not abort the upstream tool call
+      // or close the session: the browser keeps its pages and cookies, and the
+      // call is bounded by the upstream call timeout instead.
+      const result = await entry.upstream.callTool(name, args)
       if (wasClosed) return withNote(result, closedNote(wasClosed, this.idleMs))
       return result
     } catch (error) {
@@ -303,15 +326,35 @@ export class Relay {
   }
 
   async close() {
+    this.shuttingDown = true
     const entries = [...this.sessions.entries()]
     this.sessions.clear()
     for (const [, entry] of entries) {
-      if (entry.timer) this.clearTimer(entry.timer)
-      if (!entry.upstream) continue
+      if (entry.timer) {
+        this.clearTimer(entry.timer)
+        entry.timer = null
+      }
+      entry.closed = true
+      if (entry.ready) {
+        try {
+          await entry.ready
+        } catch {
+          // The open failed or was cancelled by close.
+        }
+      }
+      if (entry.upstream) {
+        try {
+          await entry.upstream.close()
+        } catch {
+          // Ignore close errors.
+        }
+      }
+    }
+    if (this.catalogPromise) {
       try {
-        await entry.upstream.close()
+        await this.catalogPromise
       } catch {
-        // Ignore close errors.
+        // The catalog open failed or was cancelled by close.
       }
     }
     if (this.catalog) {
@@ -340,7 +383,7 @@ export function createRelayHandler(relay) {
       const name = request.params?.name
       const args = request.params?.arguments ?? {}
       const sessionId = ctx.mcpReq?._meta?.[SESSION_ID_META_KEY]
-      const result = await relay.callTool(sessionId, name, args, { signal: ctx.mcpReq?.signal })
+      const result = await relay.callTool(sessionId, name, args)
       return server.projectCallToolResult(result, undefined)
     })
     return server
@@ -381,21 +424,51 @@ export function createRelayServer({ relay, handler = createRelayHandler(relay) }
   })
 }
 
+function positiveIntEnv(env, name, fallback) {
+  const raw = env[name]
+  if (raw === undefined || raw === null) return fallback
+  const text = String(raw).trim()
+  if (text === "") return fallback
+  if (!/^[0-9]+$/.test(text)) {
+    throw new Error(`${name} must be a positive integer`)
+  }
+  const value = Number(text)
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${name} must be a positive integer`)
+  }
+  return value
+}
+
+export function parseConfig(env = process.env) {
+  const port = positiveIntEnv(env, "HUNTBROWSER_RELAY_PORT", 8932)
+  if (port > 65535) throw new Error("HUNTBROWSER_RELAY_PORT must be a port number")
+  return {
+    port,
+    upstreamUrl: env.HUNTBROWSER_URL || "http://huntbrowser:8931/mcp",
+    idleMs: positiveIntEnv(env, "HUNTBROWSER_RELAY_IDLE_MS", 15 * 60 * 1000),
+    maxContexts: positiveIntEnv(env, "HUNTBROWSER_RELAY_MAX_CONTEXTS", 8),
+    callTimeoutMs: positiveIntEnv(env, "HUNTBROWSER_RELAY_CALL_TIMEOUT_MS", 180000),
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = Number(process.env.HUNTBROWSER_RELAY_PORT || 8932)
-  const upstreamUrl = process.env.HUNTBROWSER_URL || "http://huntbrowser:8931/mcp"
-  const idleMs = Number(process.env.HUNTBROWSER_RELAY_IDLE_MS || 15 * 60 * 1000)
-  const maxContexts = Number(process.env.HUNTBROWSER_RELAY_MAX_CONTEXTS || 8)
-  const callTimeoutMs = Number(process.env.HUNTBROWSER_RELAY_CALL_TIMEOUT_MS || 180000)
+  let config
+  try {
+    config = parseConfig(process.env)
+  } catch (error) {
+    console.error(`huntbrowser-relay: ${error.message}`)
+    process.exit(1)
+  }
   const relay = new Relay({
-    openUpstream: () => createUpstream({ url: upstreamUrl, timeoutMs: callTimeoutMs }).connect(),
-    idleMs,
-    maxContexts,
+    openUpstream: () =>
+      createUpstream({ url: config.upstreamUrl, timeoutMs: config.callTimeoutMs }).connect(),
+    idleMs: config.idleMs,
+    maxContexts: config.maxContexts,
     log: (event, fields = {}) => console.log(JSON.stringify({ event, ...fields })),
   })
   const server = createRelayServer({ relay })
-  server.listen(port, "0.0.0.0", () => {
-    console.log(`huntbrowser-relay listening on ${port}`)
+  server.listen(config.port, "0.0.0.0", () => {
+    console.log(`huntbrowser-relay listening on ${config.port}`)
   })
   const shutdown = async () => {
     server.close()

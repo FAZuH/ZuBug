@@ -32,6 +32,7 @@ HOSTILE_ENV=(
   "HUNTBROWSER_ALLOWED_HOST=/host/browser"
   "HUNTBROWSER_RELAY_IDLE_MS=1"
   "HUNTBROWSER_RELAY_MAX_CONTEXTS=1"
+  "HUNTBROWSER_RELAY_CALL_TIMEOUT_MS=1"
   "ZB_LOGIN_BROWSER_CDP_URL=http://host:9222"
   "ZB_LOGIN_BROWSER_HOSTS=host.example.test"
   "LOGIN_BROWSER_VNC_PASSWORD_FILE=/host/vnc-password"
@@ -58,6 +59,7 @@ RELOCATED_ENV=(
   "ZB_SERVE_HUNTBROWSER_ALLOWED_HOST=browser.example.test"
   "ZB_SERVE_HUNTBROWSER_RELAY_IDLE_MS=60000"
   "ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS=4"
+  "ZB_SERVE_HUNTBROWSER_RELAY_CALL_TIMEOUT_MS=120000"
   "ZB_SERVE_LOGIN_BROWSER_CDP_URL=http://login-browser:9999"
   "ZB_SERVE_LOGIN_BROWSER_HOSTS=login.example.test"
 )
@@ -107,6 +109,7 @@ if mode == "default":
         "HUNTBROWSER_RELAY_PORT": "8932",
         "HUNTBROWSER_RELAY_IDLE_MS": "900000",
         "HUNTBROWSER_RELAY_MAX_CONTEXTS": "8",
+        "HUNTBROWSER_RELAY_CALL_TIMEOUT_MS": "180000",
     }
     expected_login_cdp_url = "http://login-browser:9223"
     expected_login_hosts = ""
@@ -142,6 +145,7 @@ elif mode == "relocated":
         "HUNTBROWSER_RELAY_PORT": "8932",
         "HUNTBROWSER_RELAY_IDLE_MS": "60000",
         "HUNTBROWSER_RELAY_MAX_CONTEXTS": "4",
+        "HUNTBROWSER_RELAY_CALL_TIMEOUT_MS": "120000",
     }
     expected_login_cdp_url = "http://login-browser:9999"
     expected_login_hosts = "login.example.test"
