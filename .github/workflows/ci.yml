@@ -206,6 +206,9 @@ jobs:
       - name: Board server tests
         working-directory: deploy/zb-serve/board
         run: node --test
+      - name: Egress proxy tests
+        working-directory: deploy/zb-serve/egress-proxy
+        run: node --test
       # The ZuBug plugin has no dependencies: bun alone runs its suites.
       - name: ZuBug plugin tests
         working-directory: configs/plugins/zubug
@@ -342,5 +345,9 @@ jobs:
         run: docker build -t zb-board:ci deploy/zb-serve/board
       - name: Build proxy image
         run: docker build -t zb-proxy:ci deploy/zb-serve/proxy
+      - name: Build huntbrowser image
+        run: docker build -t zb-huntbrowser:ci deploy/zb-serve/huntbrowser
+      - name: Build egress-proxy image
+        run: docker build -t zb-egress-proxy:ci deploy/zb-serve/egress-proxy
       - name: Compose up test
         run: ZB_SERVE_IMAGE_TAG=ci deploy/zb-serve/test-compose-up.sh
