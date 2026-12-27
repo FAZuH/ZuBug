@@ -99,6 +99,16 @@ wait_login_browser() {
 
 mkdir -p "$WORK"
 chmod 700 "$WORK"
+export -f compose
+export TAG PORT SCRIPT_DIR
+cat >"$WORK/zb-mcp" <<'EOF'
+#!/usr/bin/env bash
+compose exec -T -e ZB_LOGIN_BROWSER_CAP_MS=20000 zb-serve zb "$@"
+EOF
+chmod +x "$WORK/zb-mcp"
+mcp() { # <tool> <json args>
+  python3 "$SCRIPT_DIR/../../scripts/zb_mcp.py" --zb "$WORK/zb-mcp" "$1" "$2"
+}
 (
   umask 077
   openssl rand -hex 32 >"$WORK/serve-token"
@@ -684,16 +694,15 @@ expect "login-browser through egress-proxy" 200 \
   "$(compose exec -T login-browser curl -sS -m 5 -x http://egress-proxy:3128 -o /dev/null -w '%{http_code}' http://203.0.113.10/ || true)"
 
 # A real login capture through the composed browser, and the profile survives a restart.
-compose exec -T zb-serve zb platform add hackerone --name HackerOne >/dev/null
-compose exec -T zb-serve zb program add hackerone/acme --name Acme --state open >/dev/null
+mcp add_platform '{"id":"hackerone","name":"HackerOne"}' >/dev/null
+mcp add_program '{"ref":"hackerone/acme","name":"Acme","state":"open"}' >/dev/null
 login_fetch() { # <name> <url>
-  compose exec -T -e ZB_LOGIN_BROWSER_CAP_MS=20000 zb-serve zb snapshot fetch \
-    --program hackerone/acme --kind announcements --name "$1" --url "$2" --login
+  mcp fetch_snapshot "{\"program\":\"hackerone/acme\",\"kind\":\"announcements\",\"name\":\"$1\",\"url\":\"$2\",\"login\":true}"
 }
 out=$(login_fetch login-page http://203.0.113.10/ 2>&1) && code=0 || code=$?
 [ "$code" = 0 ] || echo "$out" >&2
 expect "login snapshot fetch" 0 "$code"
-show=$(compose exec -T zb-serve zb snapshot show --program hackerone/acme --kind announcements --name login-page)
+show=$(mcp read_snapshot '{"program":"hackerone/acme","kind":"announcements","name":"login-page"}')
 expect "login snapshot text" yes "$(grep -q 'ok' <<<"$show" && echo yes || echo no)"
 out=$(login_fetch cookie-set http://203.0.113.10/set-cookie 2>&1) && code=0 || code=$?
 [ "$code" = 0 ] || echo "$out" >&2
@@ -719,7 +728,7 @@ expect "login profile cookie on disk" yes "$(profile_cookie && echo yes || echo 
 out=$(login_fetch cookie-check http://203.0.113.10/cookie 2>&1) && code=0 || code=$?
 [ "$code" = 0 ] || echo "$out" >&2
 expect "login cookie check" 0 "$code"
-show=$(compose exec -T zb-serve zb snapshot show --program hackerone/acme --kind announcements --name cookie-check)
+show=$(mcp read_snapshot '{"program":"hackerone/acme","kind":"announcements","name":"cookie-check"}')
 expect "login profile persisted" yes "$(grep -q 'hb=1' <<<"$show" && echo yes || echo no)"
 
 # With zb-serve stopped nobody can be checked, so /board/ stays closed.
