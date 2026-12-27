@@ -33,6 +33,10 @@ export interface BoardActions {
   extendBlock(task: string, by?: string): Promise<boolean>
   unblockTask(task: string, by?: string): Promise<void>
   postTask(task: string, by: string | undefined, text: string): Promise<void>
+  /** Reserves the pending claim a subagent call names, for a campaign slot. */
+  reserveClaim(sessionID: string, input: unknown, callID: string): Promise<{ task: string; program?: string } | undefined>
+  /** Drops a pending claim that never got a subagent, quietly. */
+  releasePending(sessionID: string, task: string): Promise<void>
 }
 
 export interface RequestFlowDeps {
@@ -986,6 +990,17 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     schedule()
   }
 
+  /** Whether a live campaign session has a permission, question or needs-you request open. */
+  const isWaiting = async (sessionID: string): Promise<boolean> => {
+    if (!state.sessions[sessionID]) return false
+    return Object.values(state.pending).some(
+      (one) =>
+        one.session === sessionID &&
+        !one.closing &&
+        (one.kind === "permission" || one.kind === "question" || one.kind === "needs_you"),
+    )
+  }
+
   const needsYou = async (sessionID: string, input: unknown): Promise<{ content: string; title: string }> => {
     const entry = await registry.resolve(sessionID)
     if (!entry) throw new Error("ZuBug campaign: zubug_needs_you is only for campaign sessions.")
@@ -1059,6 +1074,7 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     afterAnswer,
     tick,
     needsYou,
+    isWaiting,
     mark: (): number => ++comm,
     settled: async (): Promise<void> => {
       while (busy.size > 0) await Promise.all([...busy])

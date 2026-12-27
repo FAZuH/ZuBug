@@ -157,7 +157,7 @@ describe("subagents", () => {
     const { plugin } = await world({ skew, sessions: family() })
     const id = await plugin.create("ses_parent")
     plugin.emit("session.execution.started", "ses_child")
-    await plugin.task("ses_child", { action: "claim", id })
+    await plugin.startChild("ses_parent", "ses_child", id)
 
     skew.ms = 41 * MINUTE
 
@@ -165,21 +165,24 @@ describe("subagents", () => {
     expect(plugin.told("ses_parent")).toEqual([])
   })
 
-  test("after it stopped the notice goes to the parent, which frees the task at once", async () => {
+  test("after it stopped the warning stays with it, and the parent hears only when the claim expires", async () => {
     const skew = { ms: 0 }
-    const { board, plugin } = await world({ skew, sessions: family() })
+    const { board, proxy, plugin } = await world({ skew, sessions: family() })
     const id = await plugin.create("ses_parent")
     plugin.emit("session.execution.started", "ses_child")
-    await plugin.task("ses_child", { action: "claim", id })
-    const child = await plugin.nameOf("ses_child")
+    await plugin.startChild("ses_parent", "ses_child", id)
     plugin.emit("session.execution.failed", "ses_child")
 
     skew.ms = 41 * MINUTE
-    const warning = await plugin.notice("ses_parent", /is about to end/)
-    const answer = await plugin.task("ses_parent", { action: "release", id, note: "the hunter died" })
+    const warning = await plugin.notice("ses_child", /is about to end/)
+    await rounds(plugin, proxy, "ses_parent")
+    expect(warning.resume).toBe(false)
+    expect(plugin.told("ses_parent").some((one) => /is about to end/.test(one.description))).toBe(false)
 
-    expect(warning.text).toStartWith(`For your subagent ${child}, which has stopped:`)
-    expect(warning.resume).toBe(true)
+    skew.ms = 61 * MINUTE
+    const expired = await plugin.notice("ses_parent", /ran out/)
+    expect(expired.text).toContain(`#${id}`)
+    const answer = await plugin.task("ses_parent", { action: "release", id, note: "the hunter died" })
     expect(answer).toContain(`Released #${id}`)
     const { message } = await taskOf(board, id)
     expect(message.task.state).toBe("ready")
@@ -189,8 +192,8 @@ describe("subagents", () => {
   test("a parent is not told about its own note through its stopped subagent", async () => {
     const { proxy, plugin } = await world({ sessions: family() })
     plugin.emit("session.execution.started", "ses_child")
-    const id = await plugin.create("ses_child")
-    await plugin.task("ses_child", { action: "claim", id })
+    const id = await plugin.create("ses_parent")
+    await plugin.startChild("ses_parent", "ses_child", id)
     plugin.emit("session.execution.succeeded", "ses_child")
 
     await plugin.task("ses_parent", { action: "release", id, note: "the hunter died" })
@@ -204,7 +207,7 @@ describe("subagents", () => {
   test("another session cannot release a running claim", async () => {
     const { plugin } = await world({ sessions: family() })
     const id = await plugin.create("ses_parent")
-    await plugin.task("ses_child", { action: "claim", id })
+    await plugin.startChild("ses_parent", "ses_child", id)
 
     await expect(plugin.task("ses_stranger", { action: "release", id, note: "mine now" })).rejects.toThrow(/holds #\d+, so only that claim/)
   })

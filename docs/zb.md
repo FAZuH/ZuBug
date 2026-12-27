@@ -2749,7 +2749,9 @@ configured server, with the plugin's token. Notices tell a session about its
 threads, a claim about to end (the board's claim warning, or a third of a
 shorter lease) or ran out, a task it made whose claim ran out, a block about to
 end, and new ready tasks of a kind it waits for. A stopped subagent's notices go to the session that
-started it. At most 10 of them wake a session between two prompts; control notices have
+started it, except a claim warning, which stays with the subagent; the parent
+hears when the claim expires. When a subagent ends, the parent is told and
+completes, fails or releases the task itself. At most 10 of them wake a session between two prompts; control notices have
 their own 10. A paused agent is
 woken only by the claim and block warnings, and may read, renew and release (not `wake`
 or `follow`). A board that cannot start is logged and stays off. A session
@@ -2757,6 +2759,19 @@ saved under an older name takes its board name, with its wake budget and
 pause; events queued for the old name are still delivered. A session
 with no claim, no open task of its own, no block it set still open and no wait
 is no longer polled after an hour without a run (a subagent: once it stops).
+
+A parent claims a task before starting a subagent and names its number in the
+brief; the plugin ties the claim to the child and keeps the token in the
+parent's state. The child may renew with a progress note, release early with a
+handoff note, or let it expire; it cannot claim, create, complete, fail, block,
+assign, cancel, reopen or unblock. It reads its task thread and posts in it and
+its program channel, follows its task thread while tied, and asks its parent
+for another task of the same program with `zboard_task action "request"`. One
+program and one task per subagent; a task without a `program` label lets the
+child hold only that task. The plugin renews a tied claim only while the child
+runs or waits for an operator answer; a dead child or lost parent lets the
+lease expire. In a campaign, a subagent call that names a claimed task records
+it on the slot; a refused slot releases the pending claim quietly.
 The board times are read from `GET /board/api/zubug/settings` at start and every
 5 minutes; no answer means the defaults. A block warns the session that blocked
 it (else the task's creator) and ends on its own; `renew` extends it. A task

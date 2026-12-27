@@ -3,15 +3,17 @@ import { BoardError, errorMessage, messageID, nameOf, plainName, type BoardClien
 import { when } from "../../lib/notices.js"
 import type { SessionState } from "../../lib/state.js"
 import { postMessage, type Told } from "../../lib/tasks.js"
+import type { Watcher } from "../../lib/watcher.js"
 import { explain } from "./errors.js"
 import type { FrontSession } from "./front.js"
 import { optional, required, wholeNumber, type Input } from "./input.js"
 import { endedChange, progressLabel, releasedChange, unclaimedChange, writeLabels, type Change } from "./labels.js"
-import { ClaimOver } from "./late.js"
+import { ClaimOver, type ClaimHooks } from "./late.js"
 import { unmention } from "./guard.js"
 import { actorOf } from "./names.js"
-import { fence, REVIEW_ASK } from "./settings.js"
+import { fence, REVIEW_ASK, SOURCE } from "./settings.js"
 import { blockEnded, blockedKind, byUrgency, claimedBy, holderOf, isOperatorAsk, isReviewAssistant, label, listTasks, nameLabel, ranOut, readTask, takeable } from "./tasks.js"
+import { addPending, endTie, withClaimLock, type Tie } from "./ties.js"
 import type { BoardTimes } from "./times.js"
 import type { ToolContext } from "./tools.js"
 
@@ -130,6 +132,8 @@ export async function claim(
   if (!got) throw new Error(`#${wanted} could not be claimed. Read it with zboard_read.`)
   const id = got.task.id
   await rememberLease(context, entry, id, started)
+  addPending(session, got.task, context.now())
+  await context.save()
   const warning = await relabel(context, me, id)
   const thread = await context.thread(me, id, { limit: 10 }).catch((error) => `The thread could not be read: ${errorMessage(error)}`)
   const stuck = assistant ? "Stuck: action fail, with a note." : "Stuck: action block or fail, with a note."
@@ -195,7 +199,14 @@ async function forSubagent(
   }
 }
 
-async function release(context: ToolContext, entry: SessionState, id: string, note: string, child?: string): Promise<string> {
+async function release(
+  context: ToolContext,
+  sessionID: string,
+  entry: SessionState,
+  id: string,
+  note: string,
+  child?: string,
+): Promise<string> {
   const { watcher, hooks } = context
   const me = entry.name
   const off = [releasedChange(me), ...(child ? [releasedChange(child)] : [])]
@@ -203,6 +214,7 @@ async function release(context: ToolContext, entry: SessionState, id: string, no
     hooks.released.delete(id)
     const told = await watcher.tasks(entry).release(id, note)
     const late = hooks.released.delete(id)
+    await endTie(context, sessionID, id)
     const warning = await relabel(context, me, id, ...off)
     if (!late) return `Released #${id}; it is ready for others.${waiting(id, told)}${warning}`
     const now = await readTask(watcher.client, me, id)
@@ -219,9 +231,38 @@ async function release(context: ToolContext, entry: SessionState, id: string, no
         : `Nothing to release: #${id} is ${task.task?.state} and no claim on it was left open.`,
     )
   }
+  await endTie(context, sessionID, id)
   const warning = await relabel(context, me, id, releasedChange(label(task, "claimed-by")!))
   const { message } = await postMessage(watcher.client, me, { re: id }, `Released. ${note}`, [task.task!.by].filter((actor) => nameOf(actor) !== me))
   return `Released #${message.re}: ${claimedBy(task)}'s claim had run out. It is ready for others.${warning}`
+}
+
+/** Releases a claim without posting a note; the caller posts it. */
+export async function releaseOnly(
+  context: { watcher: Watcher; hooks: ClaimHooks },
+  entry: SessionState,
+  id: string,
+): Promise<{ task: Message }> {
+  const { watcher, hooks } = context
+  const claim = entry.claims.find((one) => one.task === id)
+  if (!claim) throw new Error(`You do not hold #${id}.`)
+  const drop = async (): Promise<void> => {
+    entry.claims = entry.claims.filter((one) => one.task !== id)
+    await watcher.save()
+  }
+  try {
+    const { task } = await watcher.client.post<{ task: Message }>(entry.name, `/tasks/${id}/release`, {
+      epoch: claim.epoch,
+      token: claim.token,
+    })
+    await drop()
+    return { task }
+  } catch (error) {
+    if (!(error instanceof BoardError && error.code === "claim_lost")) throw error
+    await drop()
+    hooks.released.add(id)
+    return { task: await readTask(watcher.client, entry.name, id) }
+  }
 }
 
 /** The board takes 10,000 characters per message; mentions and the heading need room too. */
@@ -251,6 +292,7 @@ async function postLate(client: BoardClient, me: string, id: string, note: strin
 /** complete, fail and block, with the late finish: the result is kept even when the task moved on. */
 async function finish(
   context: ToolContext,
+  sessionID: string,
   entry: SessionState,
   id: string,
   action: "complete" | "fail" | "block",
@@ -292,6 +334,7 @@ async function finish(
       endFailed = ` Warning: the block's end was not set (${errorMessage(error)}); the block itself counts.`
     }
   }
+  await endTie(context, sessionID, id)
   const off = [unclaimedChange(me), ...(child ? [unclaimedChange(child)] : [])]
   const blockChange: Change = {
     set: {
@@ -384,7 +427,7 @@ export async function act(
       }
     }
     const started = context.now()
-    const { until } = await tasks.renew(id, leaseOf(input, times))
+    const { until } = await withClaimLock(context.front, id, () => tasks.renew(id, leaseOf(input, times)))
     await rememberLease(context, entry, id, started)
     const warning = await relabel(context, me, id, ...(note ? [{ set: { progress: progressLabel(note) } }] : []))
     return done(`You hold task #${id} until ${when(until)}.${warning}`)
@@ -392,7 +435,11 @@ export async function act(
   if (action === "release") {
     const note = required(input, "note", "where you stopped, for whoever takes it next")
     const body = assistant ? unmention(note) : note
-    return done(await forSubagent(context, sessionID, entry, id, (child) => release(context, entry, id, body, child)))
+    return done(
+      await withClaimLock(context.front, id, () =>
+        forSubagent(context, sessionID, entry, id, (child) => release(context, sessionID, entry, id, body, child)),
+      ),
+    )
   }
   if (action === "complete" || action === "fail" || action === "block") {
     const why = { complete: "what came of the task", fail: "why it cannot be done", block: "what it waits for" }[action]
@@ -400,7 +447,9 @@ export async function act(
     const note = required(input, "note", why)
     const body = assistant ? unmention(note) : note
     return done(
-      await forSubagent(context, sessionID, entry, id, (child) => finish(context, entry, id, action, body, child, hours)),
+      await withClaimLock(context.front, id, () =>
+        forSubagent(context, sessionID, entry, id, (child) => finish(context, sessionID, entry, id, action, body, child, hours)),
+      ),
     )
   }
   if (action === "unblock" || action === "reopen") {
@@ -419,7 +468,8 @@ export async function act(
   if (action === "cancel") {
     const note = required(input, "note", "why it is not needed")
     const task = await readTask(watcher.client, me, id)
-    const told = await tasks.cancel(id, note)
+    const told = await withClaimLock(context.front, id, () => tasks.cancel(id, note))
+    await endTie(context, sessionID, id)
     const holder = label(task, "claimed-by")
     const warning = await relabel(context, me, id, ...(holder ? [unclaimedChange(holder)] : []), endedChange(me, now()))
     return done(
@@ -429,4 +479,82 @@ export async function act(
   throw new Error(
     `action must be one of create, claim, renew, release, complete, fail, block, unblock, reopen, assign, cancel. ${fence(action)}`,
   )
+}
+
+/** The actions a subagent may take on the task its parent claimed for it. */
+export async function childAct(
+  context: ToolContext,
+  sessionID: string,
+  session: FrontSession,
+  entry: SessionState,
+  tie: { tie: Tie; parentEntry: SessionState; claim: SessionState["claims"][number] } | undefined,
+  action: string,
+  input: Input,
+): Promise<{ id: string; content: string }> {
+  const { watcher } = context
+  if (!tie) throw new Error("You have no task from your parent. Ask your parent for a task.")
+  if (action === "request") {
+    const note = required(input, "note", "what you need next")
+    if (!tie.tie.program)
+      throw new Error(`#${tie.tie.task} has no program, so you can hold only this task. Ask your parent when it is done.`)
+    const text = [
+      `Your subagent ${session.name} (session ${sessionID}) holds #${tie.tie.task} and asks for another task of ${tie.tie.program}.`,
+      `Finish #${tie.tie.task} (complete or fail), claim the next task of ${tie.tie.program}, then resume the subagent with sessionID ${sessionID}.`,
+      `It says: ${note}`,
+    ].join("\n")
+    const resume = !watcher.isBusy(tie.tie.parent)
+    await context.synthetic({
+      sessionID: tie.tie.parent,
+      description: `Subagent ${session.name} asks for another task`,
+      text,
+      metadata: { source: SOURCE, kind: "request", threadID: tie.tie.task },
+      resume,
+      delivery: "steer",
+    })
+    if (resume) {
+      const parent = context.front.sessions[tie.tie.parent]
+      if (parent) {
+        parent.wakes += 1
+        await context.save()
+      }
+    }
+    return {
+      id: "",
+      content: `Asked your parent for another task of ${tie.tie.program}. Keep working on #${tie.tie.task} until it hands you one.`,
+    }
+  }
+  const id = messageID(input.id)
+  const done = (content: string) => ({ id, content })
+  if (action === "renew") {
+    if (id !== tie.tie.task) throw new Error(`You hold only #${tie.tie.task}, not #${id}.`)
+    const note = required(input, "note", "what you have done so far")
+    const times = await context.times()
+    const started = context.now()
+    const { until } = await withClaimLock(context.front, id, () =>
+      watcher.tasks(tie.parentEntry).renew(id, leaseOf(input, times)),
+    )
+    await rememberLease(context, tie.parentEntry, id, started)
+    const warning = await relabel(context, tie.parentEntry.name, id, { set: { progress: progressLabel(note) } })
+    return done(`You hold task #${id} until ${when(until)}.${warning}`)
+  }
+  if (action === "release") {
+    if (id !== tie.tie.task) throw new Error(`You hold only #${tie.tie.task}, not #${id}.`)
+    const note = required(input, "note", "where you stopped, for whoever takes it next")
+    const parentName = tie.parentEntry.name
+    const { task } = await withClaimLock(context.front, id, () => releaseOnly(context, tie.parentEntry, id))
+    const warning = await relabel(context, parentName, id, releasedChange(parentName))
+    const mentions = [task.task?.assignedBy?.actor, task.task?.by].filter(
+      (actor): actor is string => !!actor && nameOf(actor) !== session.name,
+    )
+    let told: Told
+    try {
+      await postMessage(watcher.client, session.name, { re: id }, `Released. ${note}`, mentions)
+      told = { told: mentions.map(nameOf) }
+    } catch (error) {
+      told = { told: [], failed: errorMessage(error) }
+    }
+    await endTie(context, tie.tie.parent, id)
+    return done(`Released #${id}; it is ready for others.${waiting(id, told)}${warning}`)
+  }
+  throw new Error(`A subagent may only renew or release its task, or request another from its parent. ${fence(action)}`)
 }

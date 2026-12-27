@@ -164,7 +164,10 @@ record mirror exists.
   for a fresh agent, with the content list the template names. No word limit.
   For another machine, post that content in the task thread. In a server
   workspace push it: the next agent pulls the finding.
-- A hunter or video job starts from a task (@zubug-data "Work board").
+- A hunter or video job starts from a task (@zubug-data "Work board"): claim
+  it before starting the subagent and name its number in the brief. The
+  subagent renews or releases it and asks for another; only the parent
+  completes, fails or blocks it.
 - Every return is a receipt: `STATE`, one line, evidence paths, and what only
   the user can provide. No raw logs, no transcript dumps. A draft receipt
   quotes the literal `run_gate` output it relied on, never fields
@@ -249,9 +252,10 @@ success:
   `no-text death (attempt N)` and retries once in a fresh session with the same
   handoff. After a second death, block the task with that note and tell the
   user.
-- A claim that ran out sends the task's creator a notice. Release the task if
-  its agent is dead; leave it if the agent still works, as it can finish late.
-  Never count it as running.
+- A claim that ran out sends the task's creator a notice (for a claim tied to
+  a subagent, the parent hears when it expires; the warning stays with the
+  child). Release the task if its agent is dead; leave it if the agent still
+  works, as it can finish late. Never count it as running.
 
 ## Checkpointing
 

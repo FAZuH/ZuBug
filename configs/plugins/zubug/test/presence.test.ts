@@ -150,8 +150,9 @@ test("cleanup ends the event subscription", async () => {
   })
   expect(harness.eventReturns()).toBe(0)
   await harness.stop()
-  // The plugin's own subscription and the board watcher's.
-  expect(harness.eventReturns()).toBe(2)
+  // The plugin's own subscription, the board watcher's, and the board's
+  // subagent tie subscription.
+  expect(harness.eventReturns()).toBe(3)
 })
 
 test("an interrupted turn returns to idle", async () => {
