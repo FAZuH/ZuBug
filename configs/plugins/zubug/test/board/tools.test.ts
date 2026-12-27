@@ -2,7 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { cleanupAll, memoryStorage, setupPlugin } from "../harness.ts"
 import { boardName } from "../../src/board/names.ts"
-import { CHANNEL, HUNT, onBoard, startBoard, startPlugin, startProxy, taskOf, TOKEN, until } from "./world.ts"
+import { boardTimeout, CHANNEL, HUNT, onBoard, startBoard, startPlugin, startProxy, taskOf, TOKEN, until } from "./world.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { cleanupAll, memoryStorage } from "../harness.ts"
-import { onBoard, startBoard, startPlugin, startProxy, until, type AgentOptions, type Plugin, type Proxy } from "./world.ts"
+import { boardTimeout, onBoard, startBoard, startPlugin, startProxy, until, type AgentOptions, type Plugin, type Proxy } from "./world.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

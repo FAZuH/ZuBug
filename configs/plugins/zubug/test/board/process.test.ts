@@ -5,7 +5,9 @@ import { RUNTIME_VERSION, startWatcher } from "../../lib/watcher.ts"
 import { boardWording } from "../../lib/notices.ts"
 import { systemClock } from "../../lib/host.ts"
 import { cleanupAll, fakeEvents, memoryStorage, registerCleanup } from "../harness.ts"
-import { onBoard, startBoard, startPlugin, startProxy, TOKEN, until, type Proxy } from "./world.ts"
+import { boardTimeout, onBoard, startBoard, startPlugin, startProxy, TOKEN, until, type Proxy } from "./world.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

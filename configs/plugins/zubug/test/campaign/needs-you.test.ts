@@ -3,8 +3,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { CampaignApi } from "../../src/campaign/index.ts"
 import { cleanupAll, flush, memoryStorage } from "../harness.ts"
-import { setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN } from "../board/world.ts"
+import { boardTimeout, setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN } from "../board/world.ts"
 import { fakeCampaignServer } from "./fake.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

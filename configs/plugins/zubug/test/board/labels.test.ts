@@ -1,7 +1,9 @@
 // What stays on a task when its claim ends: the web app reads it.
 import { afterEach, expect, test } from "bun:test"
 import { cleanupAll } from "../harness.ts"
-import { startBoard, startPlugin, startProxy, taskOf } from "./world.ts"
+import { boardTimeout, startBoard, startPlugin, startProxy, taskOf } from "./world.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

@@ -9,7 +9,11 @@ import { fakeMcp, registerCleanup, scratchDir, scratchRepo, setupPlugin, ToolErr
 
 // Each board case starts a real Node board (SQLite and snapshot) and polls it: a loaded
 // runner can stretch that past Bun's 5 s default for the whole case, not just one wait.
-setDefaultTimeout(20_000)
+// Bun's setDefaultTimeout applies only to the test file being loaded, and a cached
+// import runs once in the first file, so every board-backed file calls this itself.
+export function boardTimeout() {
+  setDefaultTimeout(20_000)
+}
 
 export const TOKEN = "board-token-000111222"
 const SERVER = join(import.meta.dir, "../../../../../deploy/zb-serve/board/server.mjs")
