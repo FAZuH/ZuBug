@@ -2414,6 +2414,7 @@ fn login_wall_mark_ignores_latest_and_earlier_good_version_counts() {
     assert_eq!(scope["version"], json!(2));
     assert_eq!(scope["versions"], json!([1, 2]));
     assert_eq!(scope["login_wall"], json!(true));
+    assert_eq!(scope["not_stated"], json!(false));
     let body = t.zb_ok(&[
         "snapshot",
         "show",
