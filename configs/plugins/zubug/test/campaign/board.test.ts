@@ -141,6 +141,19 @@ describe("a stop", () => {
     expect((await taskOf(board, own)).message.task.state).toBe("claimed")
   })
 
+  test.each(["model", "quota"])("a %s stop keeps the claims of the stopped session", async (cause) => {
+    const { board, plugin, server, tick, taskFor } = await campaign()
+    const mine = await taskFor("c-3", "Labelled")
+    await plugin.task("ses_hunter", { action: "claim", id: mine })
+    server.stop({ scope: "machine", machine: "hunt-box-1", cause, mode: "force", interrupt: true })
+
+    await tick()
+
+    const held = await taskOf(board, mine)
+    expect(held.message.task.state).toBe("claimed")
+    expect(held.message.labels["claimed-by"]).toBeDefined()
+  })
+
   test("board news for a stopped session goes to its parent and resumes only that one", async () => {
     const { plugin, server, tick } = await campaign()
     const hunter = await plugin.nameOf("ses_hunter")

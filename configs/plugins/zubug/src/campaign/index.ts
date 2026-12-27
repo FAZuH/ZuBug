@@ -8,6 +8,7 @@ import { createClient } from "./client.js"
 import { createController, type Controller } from "./controller.js"
 import { CHECK_IN_MS } from "./limits.js"
 import { enrolled, hasAgent, isWorkspace, readiness, zbVersion } from "./machine.js"
+import { createModelActions } from "./model.js"
 import { createRegistry } from "./registry.js"
 import type { BoardActions } from "./request-flow.js"
 import { createSessionStarter } from "./sessions.js"
@@ -21,6 +22,7 @@ const EVENT_TYPES = [
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
+  "session.step.failed",
   "session.usage.updated",
   "shell.created",
   "shell.exited",
@@ -103,10 +105,21 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
   const runtime = campaignRuntime()
   // A new descendant is saved at once: a restart must still know whose it is.
   const registry = createRegistry(() => state, ctx.session, () => void persist())
+  const model = createModelActions({
+    state,
+    session: ctx.session,
+    ...(ctx.model ? { model: ctx.model } : {}),
+    directory,
+    now,
+    persist,
+    log: options.log,
+    bootID: runtime.bootID,
+  })
   const starter = createSessionStarter({
     state,
     registry,
     session: ctx.session,
+    model,
     hasAgent: (agent) => hasAgent(ctx, directory, agent),
     persist,
     log: options.log,
@@ -135,6 +148,7 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
       })),
     releaseClaims: (sessionID, note) => release(sessionID, note),
     sessions: starter,
+    model,
     log: options.log,
   })
 
