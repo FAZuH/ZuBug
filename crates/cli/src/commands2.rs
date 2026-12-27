@@ -3193,7 +3193,14 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         let mut password_field = false;
         let mut raw_html: Option<String> = None;
         let mut fetch_page = |source: &str| -> Res<String> {
-            let html = http_get(source)?;
+            let (html, final_url) = http_get_final(source)?;
+            if redirected_to_login_wall(source, &final_url) {
+                return zb_err(format!(
+                    "policy fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+                    url_text(source),
+                    url_text(&final_url)
+                ));
+            }
             password_field = has_password_field(&html);
             let text = html_to_text(&html);
             raw_html = Some(html);

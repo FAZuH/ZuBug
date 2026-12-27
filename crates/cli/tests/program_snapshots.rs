@@ -2694,6 +2694,36 @@ fn snapshot_fetch_refuses_redirect_to_login_wall() {
 }
 
 #[test]
+fn policy_fetch_refuses_redirect_to_login_wall() {
+    let t = T::new();
+    open_program(&t);
+    let landing = html_stub_path("/login", "<h1>Sign in</h1><p>Please sign in</p>");
+    let redirect = redirect_stub(&landing);
+    let (code, out, err) = t.run(&[
+        "policy",
+        "fetch",
+        "hackerone/acme",
+        "--url",
+        &redirect,
+    ]);
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("login wall"), "{}", err);
+    assert_eq!(
+        std::fs::read_to_string(t.root.join("programs/hackerone/acme/policy.md")).unwrap(),
+        "# Policy\n"
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
 fn init_migrates_a_v7_store_keeping_snapshots() {
     let t = T::new();
     open_program(&t);
