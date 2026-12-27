@@ -319,8 +319,12 @@ never reported.
   server without campaigns: quiet, back off. A failed check-in means offline.
 - Tokens are the session's running totals, mapped to `cache_read`/`cache_write`,
   never lowered. Findings are refs from `create_finding`, and `update_finding`
-  whose `set` includes a `state=` entry, in campaign sessions. Endings and
-  findings are listed until a check-in succeeds.
+  whose `set` includes a `state=` entry, in campaign sessions. Sessions are
+  listed only when new or changed since the last successful check-in that
+  carried them, at most 4096 per check-in (roots and running sessions first);
+  every session is sent again after a failed check-in, a campaign change, every
+  5 minutes and after a restart. Endings and findings are listed until a
+  check-in succeeds.
 - A counted subagent's `subagent` call takes slot `s-<caller session>-<call id>`
   first (`PUT /plugin/slots/{slot}`); a refusal throws its reason at the model, an
   unreachable server throws too. A follow-up to a running subagent takes no new

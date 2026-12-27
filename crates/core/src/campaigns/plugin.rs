@@ -144,6 +144,23 @@ fn parse_ready(obj: &Map<String, Value>) -> CampaignResult<Ready> {
     })
 }
 
+fn optional_session_text(entry: &Map<String, Value>, key: &str) -> CampaignResult<Option<String>> {
+    match entry.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            super::requests::check_len(
+                &format!("sessions[].{key}"),
+                text,
+                super::requests::ID_LIMIT,
+            )?;
+            Ok(Some(text.clone()))
+        }
+        Some(_) => Err(invalid(format!(
+            "sessions[].{key} must be a string or null"
+        ))),
+    }
+}
+
 fn parse_sessions(obj: &Map<String, Value>) -> CampaignResult<Vec<SessionReport>> {
     let Some(value) = obj.get("sessions") else {
         return Ok(Vec::new());
@@ -154,6 +171,11 @@ fn parse_sessions(obj: &Map<String, Value>) -> CampaignResult<Vec<SessionReport>
     let Some(items) = value.as_array() else {
         return Err(invalid("sessions must be a list"));
     };
+    super::requests::check_count(
+        "sessions",
+        items.len(),
+        super::requests::MAX_LIST_ITEMS,
+    )?;
     let mut sessions = Vec::with_capacity(items.len());
     for item in items {
         let Some(entry) = item.as_object() else {
@@ -165,21 +187,9 @@ fn parse_sessions(obj: &Map<String, Value>) -> CampaignResult<Vec<SessionReport>
             None | Some(Value::Null) => return Err(invalid("sessions[].counts is required")),
             Some(_) => return Err(invalid("sessions[].counts must be true or false")),
         };
-        let parent = match entry.get("parent") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(parent)) => Some(json!(parent)),
-            Some(_) => return Err(invalid("sessions[].parent must be a string or null")),
-        };
-        let role = match entry.get("role") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(role)) => Some(role.clone()),
-            Some(_) => return Err(invalid("sessions[].role must be a string or null")),
-        };
-        let state = match entry.get("state") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(state)) => Some(state.clone()),
-            Some(_) => return Err(invalid("sessions[].state must be a string or null")),
-        };
+        let parent = optional_session_text(entry, "parent")?.map(|parent| json!(parent));
+        let role = optional_session_text(entry, "role")?;
+        let state = optional_session_text(entry, "state")?;
         let tokens = match entry.get("tokens") {
             None | Some(Value::Null) => SessionTokens::default(),
             Some(value) => SessionTokens::parse(value)?,
@@ -206,11 +216,22 @@ fn parse_warnings(obj: &Map<String, Value>) -> CampaignResult<Vec<Value>> {
     let Some(items) = value.as_array() else {
         return Err(invalid("warnings must be a list"));
     };
+    super::requests::check_count(
+        "warnings",
+        items.len(),
+        super::requests::MAX_LIST_ITEMS,
+    )?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let Some(entry) = item.as_object() else {
             return Err(invalid("warnings entries must be objects"));
         };
+        let value = Value::Object(entry.clone());
+        super::requests::check_len(
+            "warnings entry",
+            &crate::util::compact_json(&value),
+            super::requests::TEXT_LIMIT,
+        )?;
         let kind = entry
             .get("kind")
             .and_then(Value::as_str)
@@ -218,7 +239,7 @@ fn parse_warnings(obj: &Map<String, Value>) -> CampaignResult<Vec<Value>> {
         if !WARNING_KINDS.contains(&kind) {
             return Err(invalid(format!("warnings[].kind is unknown: {kind}")));
         }
-        out.push(Value::Object(entry.clone()));
+        out.push(value);
     }
     Ok(out)
 }
@@ -251,6 +272,11 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
     let quota_wait_until = match obj.get("quota_wait_until") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => {
+            super::requests::check_len(
+                "quota_wait_until",
+                text,
+                super::requests::ID_LIMIT,
+            )?;
             let parsed = parse_timestamp(text)?;
             Some(now_text(parsed))
         }
@@ -259,7 +285,10 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
     let boot_id = optional_string(obj, "boot_id")?;
     let zb_version = match obj.get("zb_version") {
         None | Some(Value::Null) => None,
-        Some(Value::String(version)) => Some(version.clone()),
+        Some(Value::String(version)) => {
+            super::requests::check_len("zb_version", version, super::requests::ID_LIMIT)?;
+            Some(version.clone())
+        }
         Some(_) => return Err(invalid("zb_version must be a string")),
     };
     Ok(CheckIn {
@@ -283,10 +312,17 @@ fn record_unsupported_api(
     obj: &Map<String, Value>,
     now: DateTime<Utc>,
 ) -> CampaignError {
-    let zb_version = obj
-        .get("zb_version")
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let zb_version = match obj.get("zb_version") {
+        Some(Value::String(version)) => {
+            if let Err(error) =
+                super::requests::check_len("zb_version", version, super::requests::ID_LIMIT)
+            {
+                return error;
+            }
+            Some(version.clone())
+        }
+        _ => None,
+    };
     let result = with_tx(store, |tx| {
         let mut data = load_machine(tx, machine)?.unwrap_or_else(|| {
             let mut map = Map::new();
