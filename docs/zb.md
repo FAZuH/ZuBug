@@ -2002,10 +2002,11 @@ the web:
   not counted. The plugin expresses this with the session
   `counts` flag, and a session entry without `counts` is a `400`. The machine
   subagent cap is the only cap; the plugin asks for a slot only for a subagent
-  that counts. A machine with no subagent cap gets no new work. Slots are
-  machine capped, expire 90 s after the last renewal (listing the slot in
-  `check-in.slots` renews it), a `DELETE` frees one, and a new `boot_id` frees
-  the machine's slots (reporting them in `gone_slots` next time).
+  that counts and keeps the machine's cap filled. A machine with no subagent
+  cap gets no new work. Slots are machine capped, expire 90 s after the last
+  renewal (listing the slot in `check-in.slots` renews it), a `DELETE` frees
+  one, and a new `boot_id` frees the machine's slots (reporting them in
+  `gone_slots` next time).
 
 **Machines (admin only).** `GET /api/machines` lists `name`, `healthy`,
 `problems` (`no_check_in`, `version`, `workspace`, `model`, `context_watch`),
@@ -2015,7 +2016,9 @@ the web:
 `current_model` (reported `ModelRef` or `null`), `models` (reported `ModelRef`
 list), `stop` (`null` or `{"reason":"model"|"quota","since","detail"}`),
 `assignment` (`{"coordinator","orchestrator"}`) and `warnings` (`kind`
-`woken_without_work` or `gave_up`). A `ModelRef` is
+`woken_without_work` or `gave_up`; the plugin reports `gave_up` when it gave up
+keeping the machine's subagent cap filled after repeated failed nudges to the
+foreman). A `ModelRef` is
 `{"providerID","id","variant"?}`. `healthy` and `problems` are health only;
 `work_blocked` is the first of `unhealthy`, `excluded`, a `model`/`quota`
 stop, `no_subagent_cap` that applies. A machine is healthy when it checked in
@@ -2106,7 +2109,8 @@ lists them in `gone_slots`: if it has joined the live campaign it still gets
 does not join while unhealthy. An excluded machine answers the same way but its
 held slots stay and keep renewing. A machine with no subagent cap answers the
 same way as an excluded machine for work (no assignment, no join) and its held
-slots stay and keep renewing. A machine `model` or `quota` stop answers `stop`
+slots stay and keep renewing; a new slot answers `no_cap`. A machine `model` or
+`quota` stop answers `stop`
 as `{"scope":"machine","machine":"<name>","cause":"model"|"quota","mode":"force","since":"...","interrupt":true}`
 (no `budget`), wins over any campaign stop, and is returned even when the
 machine has no campaign; `campaign.assignment` is `null` if it has joined, and
@@ -2152,9 +2156,9 @@ grant without taking another slot; the refusal checks (stopped campaign,
 applicable stop, machine model/quota stop, machine health, missing cap, reached
 cap) run before a repeat is granted. A stopped campaign, an applicable stop, a
 machine model/quota stop, an unhealthy machine, an excluded machine (for a new
-slot), a machine without a subagent cap or a reached cap refuses (`stopped`
-wins when a stopped campaign, applicable stop or machine stop applies).
-`DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
+slot), a machine without a subagent cap (`no_cap`) or a reached cap refuses
+(`stopped` wins when a stopped campaign, applicable stop or machine stop
+applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 `PUT /plugin/requests/<id>` takes a permission, question or needs-you request
 (`id` is `r-<machine>-<OpenCode id>`):
