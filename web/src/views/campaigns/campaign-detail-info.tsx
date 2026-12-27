@@ -1,4 +1,4 @@
-// What a campaign is doing: stops, waiting, limits, counted findings and
+// What a campaign is doing: stops, machine stops, limits, counted findings and
 // grants. Server text stays plain text; only finding refs are links.
 import { useState } from "react";
 
@@ -6,11 +6,12 @@ import { ExactBlock, Visible } from "@/components/exact-text";
 import { EYEBROW_CLASS, ErrorText } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { revokeGrant } from "@/lib/campaigns-api";
-import { findingPath, waitingWords, type CampaignDetail, type Grant } from "@/lib/campaigns";
+import { findingPath, type CampaignDetail, type Grant } from "@/lib/campaigns";
+import type { Machine } from "@/lib/machines";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { refreshCampaign } from "./data";
-import { Limits, Stops } from "./parts";
+import { Limits, MachineStops, Stops } from "./parts";
 
 function Grants({ campaign, grants, revocable }: { campaign: string; grants: Grant[]; revocable: boolean }) {
   const [revoking, setRevoking] = useState<string | null>(null);
@@ -57,14 +58,19 @@ function Grants({ campaign, grants, revocable }: { campaign: string; grants: Gra
   );
 }
 
-export function CampaignDetailInfo({ detail }: { detail: CampaignDetail }) {
+export function CampaignDetailInfo({
+  detail,
+  machines,
+}: {
+  detail: CampaignDetail;
+  machines: Machine[] | null;
+}) {
   const ended = detail.campaign.status === "ended";
+  const active = detail.campaign.status === "running" || detail.campaign.status === "stopped";
   return (
     <div className="space-y-5 empty:hidden">
       <Stops stops={detail.stops} />
-      {detail.waiting && !ended && (
-        <p className="text-sm text-amber-300 [overflow-wrap:anywhere]">{waitingWords(detail.waiting)}</p>
-      )}
+      {active && <MachineStops machines={machines} />}
       {detail.limits.length > 0 && (
         <div className="rounded-lg border bg-card p-4">
           <Limits limits={detail.limits} />

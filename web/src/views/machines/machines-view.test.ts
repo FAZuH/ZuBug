@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { Machine } from "@/lib/machines";
+import type { Machine, ModelRef } from "@/lib/machines";
 
 import { MachineRow, MachinesList } from "./machines-view";
+
+const modelA: ModelRef = { providerID: "example-provider", id: "example-model-a" };
+const modelB: ModelRef = { providerID: "example-provider", id: "example-model-b", variant: "high" };
 
 const machine: Machine = {
   name: "hunt-box-1",
@@ -21,6 +24,10 @@ const machine: Machine = {
   ],
   subagent_cap: 2,
   work_blocked: null,
+  model: modelA,
+  current_model: modelA,
+  models: [modelA, modelB],
+  stop: null,
 };
 
 const props = {
@@ -32,7 +39,12 @@ const props = {
   onToggleExcluded: () => {},
   onConfirm: () => {},
   onCancel: () => {},
+  onModelChange: () => {},
+  onResume: () => {},
 };
+
+const modelTrigger = (html: string) =>
+  html.match(/<button[^>]*aria-label="Model for hunt-box-1"[^>]*>/)?.[0] ?? "";
 
 const switches = (html: string) =>
   Object.fromEntries(
@@ -142,6 +154,89 @@ describe("MachineRow", () => {
     }
   });
 
+  test("the model picker is labelled for the machine and disabled when no models are reported or while saving", () => {
+    const empty = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, models: [] } }),
+    );
+    expect(modelTrigger(empty)).toContain('aria-label="Model for hunt-box-1"');
+    expect(modelTrigger(empty)).toContain(' disabled=""');
+    const ready = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
+    expect(modelTrigger(ready)).not.toContain(' disabled=""');
+    const busy = renderToStaticMarkup(createElement(MachineRow, { ...props, machine, busy: true }));
+    expect(modelTrigger(busy)).toContain(' disabled=""');
+  });
+
+  test("the model in use shows only when it differs from the chosen one", () => {
+    const noChosen = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, model: null, current_model: modelA } }),
+    );
+    expect(noChosen).toContain("in use:");
+    expect(noChosen).toContain("example-provider/example-model-a");
+    const same = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, model: modelA, current_model: modelA } }),
+    );
+    expect(same).not.toContain("in use:");
+    const differs = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, model: modelB, current_model: modelA } }),
+    );
+    expect(differs).toContain("in use:");
+    expect(differs).toContain("example-provider/example-model-a");
+    const none = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, model: modelA, current_model: null } }),
+    );
+    expect(none).not.toContain("in use:");
+  });
+
+  test("a stopped machine shows the reason, detail and Resume button", () => {
+    const modelStop = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...props,
+        machine: {
+          ...machine,
+          stop: { reason: "model", since: "2026-01-05T11:20:00Z", detail: "switch failed: model unavailable" },
+        },
+      }),
+    );
+    expect(modelStop).toContain("model stopped working");
+    expect(modelStop).toContain("switch failed: model unavailable");
+    expect(modelStop).toContain(">Resume<");
+    expect(modelStop).not.toMatch(/lane|expired|lapsed/i);
+    const quotaStop = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...props,
+        machine: {
+          ...machine,
+          stop: { reason: "quota", since: "2026-01-05T11:20:00Z", detail: "quota reached" },
+        },
+      }),
+    );
+    expect(quotaStop).toContain("provider quota ran out");
+    expect(quotaStop).toContain(">Resume<");
+    expect(quotaStop).not.toMatch(/lane|expired|lapsed/i);
+  });
+
+  test("a long stop detail is clamped so the row stays usable", () => {
+    const detail = "provider error: " + "x".repeat(500);
+    const html = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...props,
+        machine: { ...machine, stop: { reason: "model", since: "2026-01-05T11:20:00Z", detail } },
+      }),
+    );
+    expect(html).toContain("line-clamp-2");
+    expect(html).toContain(detail);
+  });
+
+  test("a busy machine disables the model picker and Resume", () => {
+    const stopped = { ...machine, stop: { reason: "model" as const, since: "", detail: "" } };
+    const busy = renderToStaticMarkup(createElement(MachineRow, { ...props, machine: stopped, busy: true }));
+    expect(modelTrigger(busy)).toContain(' disabled=""');
+    expect(busy.match(/<button[^>]*>Resume<\/button>/)?.[0] ?? "").toContain(' disabled=""');
+    const idle = renderToStaticMarkup(createElement(MachineRow, { ...props, machine: stopped }));
+    expect(modelTrigger(idle)).not.toContain(' disabled=""');
+    expect(idle.match(/<button[^>]*>Resume<\/button>/)?.[0] ?? "").not.toContain(' disabled=""');
+  });
+
   test("the machine name and its labels spell out hidden characters", () => {
     const html = renderToStaticMarkup(
       createElement(MachineRow, { ...props, machine: { ...machine, name: "box\u202e-1" }, confirming: true }),
@@ -173,6 +268,8 @@ describe("MachineRow", () => {
         onToggleExcluded: () => {},
         onConfirm: () => {},
         onCancel: () => {},
+        onModelChange: () => {},
+        onResume: () => {},
       }),
     );
     for (const name of names) expect(html).toContain(name);

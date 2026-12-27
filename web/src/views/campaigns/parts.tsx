@@ -1,6 +1,7 @@
 // What the campaign list and the campaign page both show.
 import { useEffect, useState, type ReactNode } from "react";
 
+import { Visible } from "@/components/exact-text";
 import { InlineConfirm } from "@/components/inline-confirm";
 import { ErrorText } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +21,7 @@ import {
   type Limit,
   type Stop,
 } from "@/lib/campaigns";
+import { machineStopWords, type Machine } from "@/lib/machines";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { campaignsStore, refreshCampaign, useCampaigns } from "./data";
@@ -172,6 +174,20 @@ export function Stops({ stops }: { stops: Stop[] }) {
           className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300 [overflow-wrap:anywhere]"
         >
           {stopWords(stop)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function MachineStops({ machines }: { machines: Machine[] | null }) {
+  const stopped = (machines ?? []).flatMap((machine) => (machine.stop ? [{ machine, stop: machine.stop }] : []));
+  if (stopped.length === 0) return null;
+  return (
+    <ul aria-label="Machine stops" className="space-y-1 text-sm text-red-300">
+      {stopped.map(({ machine, stop }) => (
+        <li key={machine.name} className="[overflow-wrap:anywhere]">
+          <Visible text={machine.name} />: {machineStopWords(stop)}
         </li>
       ))}
     </ul>

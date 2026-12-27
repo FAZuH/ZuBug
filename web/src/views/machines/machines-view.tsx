@@ -5,9 +5,21 @@ import { Visible } from "@/components/exact-text";
 import { InlineConfirm } from "@/components/inline-confirm";
 import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shared";
 import { Badge } from "@/components/ui/badge";
-import { setAutoAccept, setExcluded } from "@/lib/campaigns-api";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { resumeMachine, setAutoAccept, setExcluded, setMachineModel, type ActionResult } from "@/lib/campaigns-api";
 import { ago } from "@/lib/format";
-import { assignmentWords, problemWords, warningWords, type Machine } from "@/lib/machines";
+import {
+  assignmentWords,
+  currentModelShown,
+  machineStopWords,
+  modelLabel,
+  modelOptions,
+  problemWords,
+  warningWords,
+  type Machine,
+  type ModelRef,
+} from "@/lib/machines";
 import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 import { visibleText } from "@/lib/visible";
@@ -15,6 +27,7 @@ import { machinesStore, useMachines } from "./data";
 
 const BADGE_OK = "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
 const BADGE_BAD = "border-red-500/40 bg-red-500/15 text-red-300";
+const DEFAULT_MODEL = "__default__";
 
 /** "5 min ago", the full time on hover. */
 function Ago({ ts, now }: { ts: string; now: number }) {
@@ -32,6 +45,52 @@ export interface MachineRowProps {
   onToggleExcluded: () => void;
   onConfirm: () => void;
   onCancel: () => void;
+  onModelChange: (model: ModelRef | null) => void;
+  onResume: () => void;
+}
+
+function ModelPicker({
+  machine,
+  disabled,
+  onPick,
+}: {
+  machine: Machine;
+  disabled: boolean;
+  onPick: (model: ModelRef | null) => void;
+}) {
+  const options = modelOptions(machine);
+  const value = machine.model ? modelLabel(machine.model) : DEFAULT_MODEL;
+  return (
+    <Select
+      value={value}
+      disabled={disabled || machine.models.length === 0}
+      onValueChange={(next) => {
+        if (next === DEFAULT_MODEL) {
+          onPick(null);
+          return;
+        }
+        const picked = options.find((option) => modelLabel(option) === next);
+        if (picked) onPick(picked);
+      }}
+    >
+      <SelectTrigger
+        aria-label={"Model for " + visibleText(machine.name)}
+        className="w-full min-w-0 pointer-coarse:min-h-11"
+      >
+        <span className="min-w-0 flex-1 truncate text-left">
+          <SelectValue />
+        </span>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={DEFAULT_MODEL}>Machine default</SelectItem>
+        {options.map((option) => (
+          <SelectItem key={modelLabel(option)} value={modelLabel(option)}>
+            {modelLabel(option)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
 function Switch({
@@ -86,8 +145,11 @@ export function MachineRow({
   onToggleExcluded,
   onConfirm,
   onCancel,
+  onModelChange,
+  onResume,
 }: MachineRowProps) {
   const work = assignmentWords(machine.assignment);
+  const current = currentModelShown(machine);
   const badges = machine.healthy ? ["Healthy"] : machine.problems.length ? machine.problems.map(problemWords) : ["Unhealthy"];
   return (
     <article aria-label={visibleText(machine.name)} className="space-y-3 rounded-lg border bg-card p-4">
@@ -146,6 +208,40 @@ export function MachineRow({
         </ErrorText>
       )}
 
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="min-w-0 flex-1">
+          <ModelPicker machine={machine} disabled={busy} onPick={onModelChange} />
+        </div>
+        {current && (
+          <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+            in use: <span className="font-mono">{modelLabel(current)}</span>
+          </span>
+        )}
+      </div>
+
+      {machine.stop && (
+        <div className="space-y-2 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>{machineStopWords(machine.stop)}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={onResume}
+              className="pointer-coarse:min-h-11"
+            >
+              Resume
+            </Button>
+          </div>
+          {machine.stop.detail && (
+            <p className="line-clamp-2 text-xs [overflow-wrap:anywhere]">
+              <Visible text={machine.stop.detail} />
+            </p>
+          )}
+        </div>
+      )}
+
       <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
         {machine.last_check_in && (
           <span>
@@ -187,6 +283,8 @@ export interface MachinesListProps {
   onToggleExcluded: (name: string, excluded: boolean) => void;
   onConfirm: (name: string) => void;
   onCancel: () => void;
+  onModelChange: (name: string, model: ModelRef | null) => void;
+  onResume: (name: string) => void;
 }
 
 export function MachinesList({
@@ -199,6 +297,8 @@ export function MachinesList({
   onToggleExcluded,
   onConfirm,
   onCancel,
+  onModelChange,
+  onResume,
 }: MachinesListProps) {
   return (
     <div className="space-y-3">
@@ -214,6 +314,8 @@ export function MachinesList({
           onToggleExcluded={() => onToggleExcluded(machine.name, machine.excluded)}
           onConfirm={() => onConfirm(machine.name)}
           onCancel={onCancel}
+          onModelChange={(model) => onModelChange(machine.name, model)}
+          onResume={() => onResume(machine.name)}
         />
       ))}
     </div>
@@ -227,15 +329,23 @@ export function MachinesView() {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
 
-  async function change(name: string, field: "auto_accept" | "excluded", next: boolean) {
+  async function run(name: string, action: () => Promise<ActionResult>) {
     setBusy((old) => new Set(old).add(name));
     setErrors((old) => new Map(old).set(name, ""));
-    const result = field === "auto_accept" ? await setAutoAccept(name, next) : await setExcluded(name, next);
-    // Busy until the switch shows the server's answer.
+    const result = await action();
+    // Busy until the row shows the server's answer.
     await machinesStore.refresh();
     if (result.kind === "failed") setErrors((old) => new Map(old).set(name, result.message));
-    if (field === "auto_accept") setConfirming((old) => (old === name ? null : old));
     setBusy((old) => new Set([...old].filter((other) => other !== name)));
+    return result;
+  }
+
+  async function change(name: string, field: "auto_accept" | "excluded", next: boolean) {
+    const result = await run(name, () =>
+      field === "auto_accept" ? setAutoAccept(name, next) : setExcluded(name, next),
+    );
+    if (field === "auto_accept") setConfirming((old) => (old === name ? null : old));
+    return result;
   }
 
   return (
@@ -265,6 +375,8 @@ export function MachinesView() {
               onToggleExcluded={(name, excluded) => void change(name, "excluded", !excluded)}
               onConfirm={(name) => void change(name, "auto_accept", true)}
               onCancel={() => setConfirming(null)}
+              onModelChange={(name, model) => void run(name, () => setMachineModel(name, model))}
+              onResume={(name) => void run(name, () => resumeMachine(name))}
             />
           )}
         </>

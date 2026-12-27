@@ -245,11 +245,6 @@ export interface Stop {
   interrupt: boolean;
 }
 
-export interface Waiting {
-  reason: string;
-  until: string | null;
-}
-
 export interface Grant {
   id: string;
   tool: string;
@@ -261,7 +256,6 @@ export interface CampaignDetail {
   campaign: Campaign;
   limits: Limit[];
   stops: Stop[];
-  waiting: Waiting | null;
   findings: string[];
   grants: Grant[];
 }
@@ -305,14 +299,6 @@ function parseStop(value: unknown): Stop | null {
   return stop;
 }
 
-function parseWaiting(value: unknown): Waiting | null {
-  const raw = rec(value);
-  if (!raw) return null;
-  const reason = text(raw.reason);
-  if (!reason) return null;
-  return { reason, until: optionalString(raw.until) };
-}
-
 function parseGrant(value: unknown): Grant | null {
   const raw = rec(value);
   if (!raw) return null;
@@ -334,7 +320,6 @@ export function parseCampaignDetail(body: unknown): CampaignDetail | null {
     stops: Array.isArray(raw.stops)
       ? raw.stops.map(parseStop).filter((item): item is Stop => item !== null)
       : [],
-    waiting: parseWaiting(raw.waiting),
     findings: strings(raw.findings),
     grants: Array.isArray(raw.grants)
       ? raw.grants.map(parseGrant).filter((item): item is Grant => item !== null)
@@ -358,15 +343,6 @@ export function stopWords(stop: Stop): string {
   const machine = stop.scope === "machine" ? scopeName(stop) : "";
   if (stop.cause === "admin") return (machine ? machine + " " : "") + "stopped by you";
   return (machine ? machine + ": " : "") + (stop.budget ? BUDGET_NAMES[stop.budget] + " " : "") + "budget reached";
-}
-
-export function waitingWords(waiting: Waiting): string {
-  const what = waiting.reason === "quota" ? "Waiting for quota" : "Waiting: " + waiting.reason;
-  return what + (waiting.until ? " until " + stamp(waiting.until) : "");
-}
-
-export function stamp(ts: string): string {
-  return ts ? ts.slice(0, 16).replace("T", " ") + " UTC" : "";
 }
 
 export function formatCount(value: number): string {

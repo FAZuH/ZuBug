@@ -16,6 +16,7 @@ import {
   type CampaignFullInput,
 } from "@/lib/campaigns";
 import { navigate } from "@/lib/router";
+import { useMachines } from "@/views/machines/data";
 import { CampaignDetailInfo } from "./campaign-detail-info";
 import { CampaignFields, useAssignmentOptions } from "./campaign-form";
 import { campaignDetailStore, refreshCampaign, useCampaignDetail } from "./data";
@@ -109,6 +110,7 @@ function CampaignEditor({ campaign }: { campaign: Campaign }) {
 
 export function CampaignDetailView({ id }: { id: string }) {
   const detail = useCampaignDetail(id);
+  const machines = useMachines();
 
   if (!detail.data) {
     return (
@@ -127,7 +129,7 @@ export function CampaignDetailView({ id }: { id: string }) {
 
   const campaign = detail.data.campaign;
   const editor = <CampaignEditor key="editor" campaign={campaign} />;
-  const info = <CampaignDetailInfo key="info" detail={detail.data} />;
+  const info = <CampaignDetailInfo key="info" detail={detail.data} machines={machines.data} />;
 
   return (
     <div className="max-w-3xl space-y-5">

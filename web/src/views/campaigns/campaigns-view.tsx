@@ -9,8 +9,9 @@ import { enc } from "@/lib/api";
 import { currentCampaign, orderedCampaigns, type Campaign } from "@/lib/campaigns";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
+import { useMachines } from "@/views/machines/data";
 import { campaignsStore, useCampaignDetail, useCampaigns } from "./data";
-import { CampaignHeader, Limits, StatusBadge, Stops } from "./parts";
+import { CampaignHeader, Limits, MachineStops, StatusBadge, Stops } from "./parts";
 
 const CARD = "space-y-3 rounded-lg border bg-card p-4";
 
@@ -32,6 +33,7 @@ function ProgramLine({ campaign }: { campaign: Campaign }) {
 
 function CurrentCard({ campaign }: { campaign: Campaign }) {
   const detail = useCampaignDetail(campaign.id);
+  const machines = useMachines();
   return (
     <article aria-label={"Campaign " + campaign.id} className={CARD}>
       <CampaignHeader campaign={campaign} title={<CampaignLink campaign={campaign} />} />
@@ -40,6 +42,7 @@ function CurrentCard({ campaign }: { campaign: Campaign }) {
       {detail.data ? (
         <>
           <Stops stops={detail.data.stops} />
+          <MachineStops machines={machines.data} />
           <Limits limits={detail.data.limits} />
         </>
       ) : (
