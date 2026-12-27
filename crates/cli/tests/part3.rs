@@ -978,7 +978,7 @@ fn test_policy_fetch_refuses_a_script_only_page_without_visible_text() {
     assert_eq!(code, 1, "out={} err={}", out, err);
     assert!(!out.contains("policy fetched"), "{}", out);
     assert!(err.contains("page yielded no visible text"), "{}", err);
-    assert!(err.contains("capture the page in a browser"), "{}", err);
+    assert!(err.contains("fetch_snapshot and login: true"), "{}", err);
     assert!(!directory.join("policy.md").exists());
     assert!(policy_snapshots(&t, "bugcrowd/acme").is_empty());
 }
@@ -1004,7 +1004,7 @@ fn test_policy_fetch_refuses_title_and_noscript_only_pages_without_visible_text(
         assert_eq!(code, 1, "{} out={} err={}", path, out, err);
         assert!(!out.contains("policy fetched"), "{}", out);
         assert!(err.contains("page yielded no visible text"), "{}", err);
-        assert!(err.contains("capture the page in a browser"), "{}", err);
+        assert!(err.contains("fetch_snapshot and login: true"), "{}", err);
         assert!(!directory.join("policy.md").exists(), "{}", path);
         assert!(policy_snapshots(&t, "bugcrowd/acme").is_empty(), "{}", path);
     }
@@ -1091,7 +1091,7 @@ fn test_policy_fetch_empty_and_whitespace_fail_closed_without_overwriting_good_p
         assert_eq!(code, 1, "out={} err={}", out, err);
         assert!(!out.contains("policy fetched"), "{}", out);
         assert!(err.contains("page yielded no visible text"), "{}", err);
-        assert!(err.contains("capture the page in a browser"), "{}", err);
+        assert!(err.contains("fetch_snapshot and login: true"), "{}", err);
         assert!(err.contains("check the page"), "{}", err);
         assert!(err.contains("save it as not stated"), "{}", err);
         assert!(err.contains("if it truly states nothing"), "{}", err);
@@ -1217,7 +1217,7 @@ fn test_policy_fetch_empty_and_whitespace_keep_gate_blocked() {
         };
         assert_eq!(code, 1, "out={} err={}", out, err);
         assert!(err.contains("page yielded no visible text"), "{}", err);
-        assert!(err.contains("capture the page in a browser"), "{}", err);
+        assert!(err.contains("fetch_snapshot and login: true"), "{}", err);
         assert!(err.contains("check the page"), "{}", err);
         assert!(
             !policy_snapshots(&t, "bugcrowd/empty")

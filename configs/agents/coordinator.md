@@ -5,6 +5,9 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
+  - action: huntbrowser_browser_run_code_unsafe
+    resource: "*"
+    effect: deny
   - action: read
     resource: "*"
     effect: allow

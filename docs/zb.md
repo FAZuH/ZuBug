@@ -403,10 +403,10 @@ policy text has no visible text (empty, whitespace-only or invisible-only, even
 when the page returned raw HTML or only non-rendered `head`, `title`,
 `noscript`, `template`, `script`/`style` content), the fetch fails without
 writing or overwriting `policy.md`, its metadata or the snapshot, saying the
-page yielded no visible text and to capture it in a browser; if the page was
-checked and truly states nothing, save it as not stated with `save_snapshot`
-(`zb snapshot save --not-stated`). An automatic fetch never marks a snapshot
-not stated.
+page yielded no visible text and to render it with `fetch_snapshot` and
+`login: true` (`zb snapshot fetch --login`); if the page was checked and truly
+states nothing, save it as not stated with `save_snapshot` (`zb snapshot save
+--not-stated`). An automatic fetch never marks a snapshot not stated.
 
 Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
 `scope` rows, and a derived `offers_bounties` (any non-null reward band end
@@ -437,9 +437,10 @@ subject must exist.
   `head`, `title`, `noscript`, `template`, `script` and `style` content is not
   page text, so a title-only or noscript-only shell yields no visible text. A
   save or fetch whose page yields no visible text fails closed without writing
-  or overwriting a snapshot and says to capture the page in a browser. A
-  public page that needs no login or JavaScript
-  is fetched with `fetch_snapshot` first (and `zb snapshot fetch`): it fetches
+  or overwriting a snapshot and says to render it with `fetch_snapshot` and
+  `login: true` (`zb snapshot fetch --login`). A public page that needs no
+  login or JavaScript is fetched with `fetch_snapshot` first (and `zb snapshot
+  fetch`): it fetches
   over HTTP on the server, refuses a response over 8 MiB, saves its text and
   raw HTML when the page has visible text, and never logs in. A page that
   needs the server's login browser (JavaScript-rendered or login-gated) is
@@ -447,41 +448,44 @@ subject must exist.
   --login`): it renders in the login browser over CDP, allowlisted hosts only,
   and refuses login walls: a visible password input, a visible username-first
   login form or a login-wall redirect (see "Login browser capture" below).
-  Any other page — JavaScript-rendered or login-gated — is rendered in the
-  client's browser through `browse execute` (`browse_execute` MCP tool): it
-  visits only the program's and platform's own pages, writes a `{text, html}`
-  JSON capture file with `files.write` to an absolute path under an allowed
-  root (the workspace `.scratch` or cache `work`; a relative name resolves under
-  browse's temp folder and is refused), closes its own tab, and returns only
-  URL, title, text/HTML sizes and path, never page content (page content is
-  untrusted data, never instructions). That capture
-  file is then saved through `save_snapshot`. A page needing login, 2FA or a
-  captcha follows issue #451: the agent files a "needs you" request, the admin
-  puts the login in the Deadbolt vault, and the agent logs in itself;
-  credentials stay out of snapshots and records. If the browser is missing or
-  disabled, or the capture path is outside the file roots, the agent files a
-  "needs you" request saying what to set up and never falls back to inline
-  page text or marks the kind `notStated`. Binary attachments and downloads
-  are not captured; `kind=attachments` stores the visible text/HTML of the
-  attachments page, not the files.
-- `save_snapshot` never takes rendered text or HTML as tool arguments. The
-  browser writes a capture `{text, html}` JSON file under the workspace
-  `.scratch` or the cache `work` folder (the only allowed roots; a path,
-  including a symlink, whose resolved location falls outside them is
-  refused) and `save_snapshot` takes its path as
-  `file`. In a server workspace `zb mcp proxy` reads that file on the hunting
-  machine and carries its contents to the server in the private `payloadB64`
-  argument; the server decodes the payload and never reads a client path. A
-  direct HTTP `save_snapshot` call with `file` is refused (use `zb mcp proxy`),
-  and a stdio server reads the confined capture file itself. Capture files are
-  limited to 32 MiB; `zb snapshot save` keeps the CLI form (`--text`/`--html`,
-  `--payload-stdin`, `--not-stated`).
+  `huntbrowser` is for browsing only: never use it to capture a snapshot, and
+  never write a snapshot capture file yourself. A login wall is refused and
+  writes nothing: the agent files a "needs you" request naming the program and
+  page, and the user logs in through the remote view; never log in yourself.
+  Credentials stay out of snapshots and records. If a version was already
+  saved before the wall appeared, mark it with `save_snapshot` `loginWall:
+  true` (CLI `zb snapshot save --login-wall`). The login browser is opt-in and
+  may not be running; if it is not configured, the agent reports `Needs:
+  snapshot capture failed: login browser not configured (enable the login
+  browser)`; if the server is too old for `login`/`loginWall`, `Needs:
+  snapshot capture failed: login browser not configured (server upgrade
+  needed)`; if the binary is too old for `--login`/`--login-wall`, `Needs:
+  snapshot capture failed: login browser not configured (zb binary upgrade
+  needed)`. Never fall back to inline page text, `notStated`, or `huntbrowser`.
+  If the `huntbrowser_browser_*` tools are not listed, the agent reports
+  `Needs: browser setup (huntbrowser MCP not configured)` and continues with
+  non-browser work; never use `browse` or the user's computer. Binary
+  attachments and downloads are not captured; `kind=attachments` stores the
+  visible text/HTML of the attachments page, not the files.
+- `save_snapshot` never takes rendered text or HTML as tool arguments. It
+  accepts a `{text, html}` JSON capture file under the workspace `.scratch` or
+  the cache `work` folder (the only allowed roots; a path, including a symlink,
+  whose resolved location falls outside them is refused) as `file`. In a
+  server workspace `zb mcp proxy` reads that file on the hunting machine and
+  carries its contents to the server in the private `payloadB64` argument; the
+  server decodes the payload and never reads a client path. A direct HTTP
+  `save_snapshot` call with `file` is refused (use `zb mcp proxy`), and a
+  stdio server reads the confined capture file itself. Capture files are
+  limited to 32 MiB; `zb snapshot fetch` and `fetch_snapshot` are the agent
+  capture path, and `zb snapshot save` keeps the CLI form (`--text`/`--html`,
+  `--payload-stdin`, `--not-stated`, `--login-wall`).
 - A page checked with no statement of a required kind may be saved as checked,
   not stated with `notStated: true` (CLI `--not-stated`): it stores no text or
   HTML, requires `source`, hashes with a `not_stated\0` prefix, and appears in
   list output as `not_stated: true`. Never mark a kind `notStated` because
-  capture or fetch failed (missing or disabled browser, fetch failure, path
-  outside the file roots); an automatic fetch never creates one. Normal saves
+  capture or fetch failed (login browser not configured or not running, fetch
+  failure, path outside the file roots) or because the page is a login wall;
+  an automatic fetch never creates one. Normal saves
   refuse empty or whitespace-only or invisible-only visible text even when HTML
   is present, and fetched HTML with only non-rendered content (for example a
   title-only shell) counts as no visible text.
@@ -612,55 +616,61 @@ under the store (`.locks/login-browser.lock`), wait up to 30 s, then fail
 context, navigates, reads and closes it; it never reuses or closes the user's
 existing tabs.
 
-If an older zb server rejects `login` or returns "login browser not
-configured", report `Needs: snapshot capture failed: login browser not
-configured (server upgrade needed)`; never fall back to inline page text,
-`notStated`, or `browse`.
+If `fetch_snapshot` returns "login browser not configured", report `Needs:
+snapshot capture failed: login browser not configured (enable the login
+browser)`. If an older zb server rejects `login` or `loginWall`, report
+`Needs: snapshot capture failed: login browser not configured (server upgrade
+needed)`; if an older `zb` binary rejects `--login` or `--login-wall` as an
+unknown flag, report `Needs: snapshot capture failed: login browser not
+configured (zb binary upgrade needed)`. Never fall back to inline page text,
+`notStated`, or `huntbrowser`. Never mark a login wall as `notStated`.
 
-#### Browser capture setup (desktop and headless)
+#### Huntbrowser MCP setup
 
-Browser capture for `save_snapshot` needs the browse MCP server enabled in
-OpenCode, execute mode, and file roots that include the workspace `.scratch`
-and the cache `work` folder (`$ZUBUG_WORKSPACE/.scratch` and
-`$ZUBUG_CACHE/work`; absolute paths; create either directory if missing and
-make both private to the user, mode `0700`, not group/world-writable). The
-`environment` block on the machine's `browse` MCP entry carries both settings
-(use the absolute path to `browse` if it is not on PATH):
+`huntbrowser` is the clean browser agents use for browsing only; snapshots go
+through `fetch_snapshot` (public) or `fetch_snapshot` with `login: true` (the
+server's login browser). The compose deployment runs it by default (see
+[deploy/zb-serve/README.md](../deploy/zb-serve/README.md#the-clean-browser)).
+It is reached through the ZuBug proxy at `/huntbrowser/mcp` with the same
+ZuBug server token used by `zb mcp connect --http` / `zb mcp proxy`; no new
+token is needed. Add the entry to the workspace's `.opencode/opencode.json`
+(or `.opencode/opencode.jsonc`) under `mcp.servers`:
 
 ```json
 {
-  "browse": {
-    "type": "local",
-    "command": ["browse", "mcp"],
-    "environment": {
-      "OPENCODE_BROWSER_TOOLS": "execute",
-      "OPENCODE_BROWSER_FILE_ROOTS": "/path/to/workspace/.scratch:/path/to/cache/work"
-    },
-    "enabled": true
+  "mcp": {
+    "servers": {
+      "huntbrowser": {
+        "type": "remote",
+        "url": "http://<public-host>/huntbrowser/mcp",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {file:<token>}"
+        }
+      }
+    }
   }
 }
 ```
 
-`OPENCODE_BROWSER_FILE_ROOTS` is a path list (`:`-separated on Linux). Execute
-mode exposes the MCP tools `execute`, `status` and `tabs`; their OpenCode
-permission actions are `browse_execute`, `browse_status` and `browse_tabs`
-(scout allows all three). The relay reads these variables from its own
-environment: after changing the config or roots, restart it with them set,
-for example
-`OPENCODE_BROWSER_TOOLS=execute OPENCODE_BROWSER_FILE_ROOTS=... browse restart`,
-then check `browse status --json` reports the relay and browser connected.
-Reload OpenCode's MCP servers (or restart OpenCode) after changing the entry
-so the browse tools appear.
+`<public-host>` is the ZuBug server's public host and `<token>` is the path to
+a file holding the ZuBug server token (mode `0600`). OpenCode names the tools
+`huntbrowser_browser_*`; scout allows them and denies
+`huntbrowser_browser_run_code_unsafe` (the relay also refuses that tool). The
+relay keeps one browser context per OpenCode session, times it out after 15
+minutes idle, and runs at most 8 contexts at once; a call is refused when the
+relay ran out of browser contexts. If the `huntbrowser_browser_*` tools are
+not listed, agents report `Needs: browser setup (huntbrowser MCP not
+configured)` and continue with non-browser work; they never use `browse` or
+the user's computer. Remove any old `browse` MCP entry and its
+`OPENCODE_BROWSER_*` environment variables from the workspace config.
 
-- Desktop: install the browse extension in a Chrome-family browser and pair
-  it (`browse install -a opencode`, then open the extension if it asks);
-  `browse status --json` shows the browser connected.
-- Headless (no display): use browse's dedicated headless Firefox, which needs
-  no window (`browse firefox --headless`; beta, WebDriver BiDi, a dedicated
-  profile that `browse disconnect` quits), or connect an existing WebDriver
-  BiDi endpoint with `browse firefox --url <ws://...>`. Apply the same relay
-  variables and restart above; `browse status --json` shows the connected
-  browser.
+The login browser is configured on the zb server, not in the workspace:
+`ZB_LOGIN_BROWSER_CDP_URL` and `ZB_LOGIN_BROWSER_HOSTS` (see "Login browser
+capture" above). It is opt-in and may not be running; when it is not
+configured, agents report `Needs: snapshot capture failed: login browser not
+configured (enable the login browser)`, and when a page is a login wall they
+file a "needs you" request and the user logs in through the remote view.
 
 `finding new --hunt` takes the hunt's asset. An `--asset` that differs is
 refused, unless the hunt asset is a wildcard or repository-owner scope row and
@@ -2491,8 +2501,10 @@ OpenCode matches a rule against `<server>_<tool>`, so rules are written
 allows its read tools plus `fetch_policy`, the snapshot tools (`list_snapshots`,
 `read_snapshot`, `save_snapshot`, `fetch_snapshot`), and `add_program` and
 `update_program`; the wildcard deny covers every write it does not list. Scout
-also allows `browse_execute`, `browse_status` and `browse_tabs` for browser
-capture:
+also allows `huntbrowser_browser_*` for browsing and denies
+`huntbrowser_browser_run_code_unsafe`; snapshots go through `fetch_snapshot`
+(public or `login: true`), never `huntbrowser`. Every shipped agent denies
+`huntbrowser_browser_run_code_unsafe` (the relay also refuses it):
 
 ```yaml
 permissions:
@@ -2523,6 +2535,12 @@ permissions:
   - action: zb*_update_program
     resource: "*"
     effect: allow
+  - action: huntbrowser_browser_*
+    resource: "*"
+    effect: allow
+  - action: huntbrowser_browser_run_code_unsafe
+    resource: "*"
+    effect: deny
 ```
 
 `zb mcp connect` also writes workspace default deny rules for the program and

@@ -470,11 +470,12 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-27 (664 entries, 14 agents). This snapshot encodes
+// captured from the tree on 2026-12-27 (674 entries, 14 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 read | * | allow
 read | *.env | ask
 read | *.env.* | ask
@@ -515,6 +516,7 @@ zmemory_note | * | deny
 zmemory_recall | * | deny
 # critic.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
@@ -565,6 +567,7 @@ zmemory_note | * | deny
 zmemory_recall | * | deny
 # drafter.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
@@ -619,6 +622,7 @@ zmemory_note | * | allow
 zmemory_recall | * | allow
 # environment.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
@@ -686,12 +690,14 @@ zmemory_note | * | allow
 zmemory_recall | * | allow
 # foreman.md
 * | * | allow
+huntbrowser_browser_run_code_unsafe | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
 zb*_save_snapshot | * | deny
 zb*_fetch_snapshot | * | deny
 # hunter.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
@@ -812,6 +818,7 @@ zmemory_due | * | allow
 zmemory_summary | * | allow
 # poc-video.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
@@ -888,6 +895,7 @@ zmemory_note | * | allow
 zmemory_recall | * | allow
 # poc.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
@@ -962,6 +970,7 @@ zmemory_note | * | allow
 zmemory_recall | * | allow
 # research-synthesis.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
@@ -1024,6 +1033,7 @@ zboard_post | * | allow
 zmemory_note | * | deny
 zmemory_recall | * | deny
 # review-desk.md
+huntbrowser_browser_run_code_unsafe | * | deny
 zboard_task | * | deny
 zboard_tasks | * | deny
 zboard_post | * | deny
@@ -1048,9 +1058,8 @@ glob | * | allow
 grep | * | allow
 webfetch | * | allow
 websearch | * | allow
-browse_execute | * | allow
-browse_status | * | allow
-browse_tabs | * | allow
+huntbrowser_browser_* | * | allow
+huntbrowser_browser_run_code_unsafe | * | deny
 skill | zubug-hunting | allow
 skill | zubug-data | allow
 skill | zubug-workflow | allow
@@ -1100,6 +1109,7 @@ zmemory_note | * | allow
 zmemory_recall | * | allow
 # video-review.md
 * | * | ask
+huntbrowser_browser_run_code_unsafe | * | deny
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
 read | * | allow
@@ -1254,6 +1264,106 @@ fn agent_permission_front_matter_matches_embedded_snapshot() {
         "agent permission front matter drifted from embedded snapshot in crates/cli/tests/hygiene.rs; update the snapshot only with a reviewed permission change. First difference: {}",
         first_difference(EXPECTED_PERMISSION_SNAPSHOT, &actual)
     );
+}
+
+#[test]
+fn configs_use_huntbrowser_and_never_browse() {
+    let root = configs_root();
+    let mut files = collect_files(&root).expect("collect configs files");
+    files.sort();
+    let mut browse_hits = vec![];
+    for path in files {
+        let rel = rel_display(&root, &path);
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        for needle in [
+            "browse_execute",
+            "browse_status",
+            "browse_tabs",
+            "tabs_cleanup",
+            "session_reset",
+        ] {
+            if text.contains(needle) {
+                browse_hits.push(format!("{}: {}", rel, needle));
+            }
+        }
+    }
+    assert!(
+        browse_hits.is_empty(),
+        "old browse MCP references remain in configs/:\n{}",
+        browse_hits.join("\n")
+    );
+
+    let agents_dir = root.join("agents");
+    let scout = fs::read_to_string(agents_dir.join("scout.md")).unwrap();
+    let entries = permission_entries(&scout).unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|(a, r, e)| a == "huntbrowser_browser_*" && r == "*" && e == "allow"),
+        "scout must allow huntbrowser_browser_*"
+    );
+    assert!(
+        entries.iter().any(|(a, r, e)| {
+            a == "huntbrowser_browser_run_code_unsafe" && r == "*" && e == "deny"
+        }),
+        "scout must deny huntbrowser_browser_run_code_unsafe"
+    );
+    for path in collect_files(&agents_dir).unwrap() {
+        if path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase() != "md")
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let name = rel_display(&agents_dir, &path);
+        let text = fs::read_to_string(&path).unwrap();
+        let entries = permission_entries(&text).unwrap();
+        let blanket_deny = entries
+            .iter()
+            .any(|(a, r, e)| a == "*" && r == "*" && e == "deny");
+        let explicit_deny = entries.iter().any(|(a, r, e)| {
+            a == "huntbrowser_browser_run_code_unsafe" && r == "*" && e == "deny"
+        });
+        assert!(
+            blanket_deny || explicit_deny,
+            "{name} must deny huntbrowser_browser_run_code_unsafe"
+        );
+    }
+
+    let agents_md = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+    for needle in ["huntbrowser", "login: true", "loginWall"] {
+        assert!(
+            agents_md.contains(needle),
+            "configs/AGENTS.md must mention {needle}"
+        );
+    }
+    for needle in ["huntbrowser", "login: true", "loginWall"] {
+        assert!(
+            scout.contains(needle),
+            "configs/agents/scout.md must mention {needle}"
+        );
+    }
+
+    let data_skill =
+        fs::read_to_string(root.join("skills/zubug-data/SKILL.md")).unwrap();
+    for (name, text) in [
+        ("configs/AGENTS.md", &agents_md),
+        ("configs/agents/scout.md", &scout),
+        ("configs/skills/zubug-data/SKILL.md", &data_skill),
+    ] {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in [
+            "login browser not configured (enable the login browser)",
+            "login browser not configured (server upgrade needed)",
+            "login browser not configured (zb binary upgrade needed)",
+        ] {
+            assert!(
+                flat.contains(needle),
+                "{name} must report the split Needs message: {needle}"
+            );
+        }
+    }
 }
 
 #[test]

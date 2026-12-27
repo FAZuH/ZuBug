@@ -29,13 +29,13 @@ that check returns PASS (the foreman
 runs it; it records the event), the scout novelty verdict is `new` or
 `variant`, and every required program and platform snapshot exists
 (`list_records(kind: "snapshot_gaps")` empty; scout captures them with
-`fetch_snapshot` or the browser and `save_snapshot`; `fetch_policy` fills only
-the `rules` kind, and a fetch with no visible text (including script-only,
-title-only or noscript-only pages) is refused, so capture the
-page in the browser). GateMission after ENV PREP: the
+`fetch_snapshot`, or `fetch_snapshot` with `login: true` for JavaScript or
+login-gated pages; `fetch_policy` fills only the `rules` kind, and a fetch
+with no visible text (including script-only, title-only or noscript-only
+pages) is refused, so use the login browser). GateMission after ENV PREP: the
 environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
-(account creation, captcha solves, sudo/installs, poc NEEDS_APPROVAL, vendor
-contact), batched per the delegation rule. A hunt needing vendor
+(account creation, captcha solves, login walls, sudo/installs, poc
+NEEDS_APPROVAL, vendor contact), batched per the delegation rule. A hunt needing vendor
 signup/login requests any captcha solve up front, batched
 with the other exceptions; never discover it mid-flow. No target is tested
 before both gates pass.

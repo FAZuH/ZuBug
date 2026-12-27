@@ -5,6 +5,9 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
+  - action: huntbrowser_browser_run_code_unsafe
+    resource: "*"
+    effect: deny
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
@@ -372,7 +375,7 @@ credentials, tokens or pasted target responses.
 - Do not assert that a behaviour is intended without exact wording from
   repository docs, the program page, or an issue. Otherwise separate proven
   behaviour from inferred intent.
-- Shared browser and scratch rules: AGENTS.md.
+- Shared `huntbrowser` and scratch rules: AGENTS.md.
 - Change a finding's state only with `update_finding` using the full
   `<platform>/<handle>/<slug>` ref in `ref` and `set` (`state=...`), never a
   bare slug.

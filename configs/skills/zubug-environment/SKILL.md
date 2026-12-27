@@ -15,7 +15,7 @@ description: >-
 
 The environment gets the hunt ready; it never runs the hunt. The hunter asks
 the foreman, the foreman approves a request (asking the user only for
-account creation, sudo/installs or vendor contact), and the environment session
+account creation, sudo/installs, vendor contact or login walls), and the environment session
 executes it. One environment session per bounty, reused for every request.
 
 ## Before any action
