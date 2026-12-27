@@ -138,6 +138,31 @@ pub fn normalize_snapshot_content(text: &str) -> String {
     stripped.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Whether `text` carries at least one visible character. Whitespace and
+/// zero-width or format-only characters do not count.
+fn has_visible_text(text: &str) -> bool {
+    text.chars().any(|c| {
+        !c.is_whitespace()
+            && !matches!(
+                c,
+                '\u{00AD}'
+                    | '\u{034F}'
+                    | '\u{061C}'
+                    | '\u{115F}'
+                    | '\u{1160}'
+                    | '\u{17B4}'
+                    | '\u{17B5}'
+                    | '\u{180B}'..='\u{180F}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{FE00}'..='\u{FE0F}'
+                    | '\u{FEFF}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+            )
+    })
+}
+
 /// The hash of one snapshot's text and HTML bodies.
 pub fn snapshot_sha256(text: &str, html: &str) -> String {
     snapshot_sha256_with_state(text, html, false)
@@ -202,9 +227,9 @@ fn validate_snapshot(
                 "a checked, not stated snapshot carries no text or html; omit them instead",
             );
         }
-    } else if normalize_snapshot_content(text).trim().is_empty() {
+    } else if !has_visible_text(&normalize_snapshot_content(text)) {
         return zb_err(
-            "snapshot text is empty: the page yielded no visible text (whitespace-only counts as empty); capture the page in a browser, or check the page and save it as not stated with save_snapshot/--not-stated if it truly states nothing",
+            "snapshot text is empty: the page yielded no visible text (whitespace-only and invisible-only text count as empty); capture the page in a browser, or check the page and save it as not stated with save_snapshot/--not-stated if it truly states nothing",
         );
     }
     Ok(())
@@ -563,8 +588,8 @@ pub fn platform_gap(
     Ok((true, missing, None))
 }
 
-/// Required snapshot kinds that have no saved version with visible text or a
-/// checked not-stated marker.
+/// Required snapshot kinds whose latest saved version for every name has no
+/// visible text and is not a checked not-stated marker.
 pub fn missing_required_snapshots(
     store: &Store,
     subject_kind: SubjectKind,
@@ -572,7 +597,9 @@ pub fn missing_required_snapshots(
 ) -> Res<Vec<&'static str>> {
     let conn = store.open_db()?;
     let mut stmt = conn
-        .prepare("SELECT kind, text, html FROM snapshots WHERE subject_kind = ?1 AND subject = ?2")
+        .prepare(
+            "SELECT kind, name, text, html FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 ORDER BY kind, name, version DESC",
+        )
         .map_err(|e| format!("snapshots: {}", e))?;
     let rows = stmt
         .query_map(rusqlite::params![subject_kind.name(), subject], |row| {
@@ -580,15 +607,21 @@ pub fn missing_required_snapshots(
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })
         .map_err(|e| format!("snapshots: {}", e))?;
+    let mut seen: Vec<(String, String)> = vec![];
     let mut have: Vec<String> = vec![];
     for row in rows {
-        let (kind, text, html) = row.map_err(|e| format!("snapshots: {}", e))?;
-        let has_visible_text = !text.trim().is_empty();
+        let (kind, name, text, html) = row.map_err(|e| format!("snapshots: {}", e))?;
+        if seen.iter().any(|(k, n)| *k == kind && *n == name) {
+            continue;
+        }
+        seen.push((kind.clone(), name));
+        let has_text = has_visible_text(&text);
         let checked_not_stated = text.is_empty() && html.is_empty();
-        if (has_visible_text || checked_not_stated) && !have.contains(&kind) {
+        if (has_text || checked_not_stated) && !have.contains(&kind) {
             have.push(kind);
         }
     }

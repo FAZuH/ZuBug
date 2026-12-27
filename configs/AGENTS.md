@@ -35,7 +35,8 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   takes that `file` path (the MCP proxy reads it on this machine; never pass
   page text inline, never read arbitrary local files). A snapshot that is not
   marked `notStated` must carry non-empty visible text; HTML alone with no
-  visible text is refused, so capture the rendered page in the browser and
+  visible text (for example a title-only, noscript-only or script-only shell)
+  is refused, so capture the rendered page in the browser and
   retry. If the page was checked
   and does not state a required kind, save it with `notStated: true` and its
   URL as `source`; never invent page content and never mark a kind `notStated`

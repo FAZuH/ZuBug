@@ -380,9 +380,11 @@ for `serve-probe`, `board-probe`, `campaigns-probe` and
   returns `BLOCKED`, exit 2, with reasons `no policy snapshot`,
   `missing program snapshots: scope, program, rules, rewards, excluded,
   safe_harbor, testing` and `platform rules missing for hackerone: platform
-  record not found`. A required snapshot counts only when it has visible text
-  or was saved checked `--not-stated`; an automatic fetch with no visible text
-  fails and leaves the kind missing. `policy.source` is recorded metadata the gate
+  record not found`. A required snapshot counts only when the latest version of
+  its `(kind, name)` has visible text (not whitespace-only or invisible-only)
+  or was saved checked `--not-stated`; an older text version does not cover a
+  newer textless one, and an automatic fetch with no visible text (including
+  title-only/noscript-only HTML) fails and leaves the kind missing. `policy.source` is recorded metadata the gate
   never reads (it gates on `fetched_at` age and the `sha256` match alone;
   seeding `source` matches `tests/part1.rs` but is not load-bearing).
   `gate check` also mutates the program record (gate
