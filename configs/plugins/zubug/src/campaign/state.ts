@@ -95,6 +95,23 @@ export interface PendingRequest {
   extendedAt?: number
 }
 
+export interface RefillState {
+  /** The campaign this state belongs to. */
+  campaign: string
+  /** Consecutive nudges that did not get a new subagent started. */
+  failures: number
+  /** When the last nudge was sent, ms. */
+  lastAt?: number
+  /** Slots held when the last nudge was sent. */
+  slots?: number
+  /** Whether the last nudge was delivered. */
+  delivered?: boolean
+  /** Gave up nudging; the warning is reported. */
+  gaveUp?: boolean
+  /** When it gave up, ms. */
+  gaveUpAt?: number
+}
+
 export interface CampaignState {
   campaign: Campaign | null
   /** Sessions created for a campaign's roles, so a restart creates none twice. */
@@ -121,6 +138,8 @@ export interface CampaignState {
   pending: Record<string, PendingRequest>
   /** The server's auto-accept switch, as last heard. */
   autoAccept: boolean
+  /** Keeping the machine's subagent cap filled. */
+  refill?: RefillState
 }
 
 export const emptyState = (): CampaignState => ({
@@ -171,6 +190,18 @@ export function parseCampaignState(raw: unknown): CampaignState {
     if (Object.keys(roots).length > 0) state.roots[campaign] = roots
   }
   state.autoAccept = record.autoAccept === true
+  const refill = asRecord(record.refill)
+  if (refill && typeof refill.campaign === "string" && refill.campaign) {
+    state.refill = {
+      campaign: refill.campaign,
+      failures: number(refill.failures) ?? 0,
+      ...(number(refill.lastAt) !== undefined ? { lastAt: number(refill.lastAt)! } : {}),
+      ...(number(refill.slots) !== undefined ? { slots: number(refill.slots)! } : {}),
+      ...(typeof refill.delivered === "boolean" ? { delivered: refill.delivered } : {}),
+      ...(refill.gaveUp === true ? { gaveUp: true } : {}),
+      ...(number(refill.gaveUpAt) !== undefined ? { gaveUpAt: number(refill.gaveUpAt)! } : {}),
+    }
+  }
   for (const [id, value] of Object.entries(asRecord(record.pending) ?? {})) {
     const entry = asRecord(value)
     if (!entry || typeof entry.id !== "string" || entry.id !== id) continue

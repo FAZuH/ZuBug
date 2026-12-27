@@ -315,7 +315,8 @@ never reported.
   slots are held, capped there until one succeeds), with `api: 1`, machine name,
   a per-process `boot_id`, `zb_version` from `zb --version`, truthful `ready`
   (`workspace`, `model`, `context_watch`), sessions, slots, findings,
-  `quota_wait_until: null` and `warnings: []`. A 404 or non-JSON answer means a
+  `quota_wait_until: null` and `warnings` (`[]`, or `gave_up` when the refill
+  loop gave up). A 404 or non-JSON answer means a
   server without campaigns: quiet, back off. A failed check-in means offline.
 - Tokens are the session's running totals, mapped to `cache_read`/`cache_write`,
   never lowered. Findings are refs from `create_finding`, and `update_finding`
@@ -326,12 +327,25 @@ never reported.
   5 minutes and after a restart. Endings and findings are listed until a
   check-in succeeds.
 - A counted subagent's `subagent` call takes slot `s-<caller session>-<call id>`
-  first (`PUT /plugin/slots/{slot}`); a refusal throws its reason at the model, an
+  first (`PUT /plugin/slots/{slot}`); a refusal throws its reason at the model
+  (including `no_cap` when the machine has no subagent cap set), an
   unreachable server throws too. A follow-up to a running subagent takes no new
   slot, and resuming a stopped one is refused. A slot is renewed by check-in and
   released when the child ends with nothing left to wake it, when the call fails,
   or after 60 s idle. A slot the server dropped (`gone_slots`) is taken again for a
   child that still runs.
+- The plugin keeps the machine's subagent cap filled. When the current
+  campaign's slots on this machine are below the machine's `subagents` limit
+  (from `limits`), it sends the foreman a synthetic message to start more; an
+  idle foreman is woken (`resume: true`) and told to continue, a running one
+  gets it after its current step (`resume: false`). It does not nudge while a
+  stop applies, the campaign is not running, the machine has no assignment,
+  the server is unreachable, or no machine cap is set (a fleet subagent cap is
+  ignored). A machine with no cap set gets no assignment and a new slot answers
+  `no_cap`; running subagents finish. It nudges at most once a minute; after 3
+  failed nudges (no new subagent started) it gives up and reports
+  `{"kind":"gave_up",...}` in check-in `warnings`. A new subagent resets the
+  count; reaching the cap clears it.
 - While a stop applies (any mode) campaign sessions cannot start subagents or claim
   board tasks; also with no campaign, one that is not running, or an unreachable
   server. Campaign sessions cannot create or prompt sessions, or create, update or

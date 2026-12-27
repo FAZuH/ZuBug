@@ -14,6 +14,7 @@ export interface Stop {
 
 export interface Limit {
   scope: string
+  machine?: string
   budget: string
   limit: number
   used: number
@@ -62,6 +63,13 @@ export interface SessionReport {
   tokens: Tokens
 }
 
+export interface Warning {
+  kind: string
+  session?: string
+  at?: string
+  detail?: string
+}
+
 export interface CheckIn {
   api: 1
   machine: string
@@ -73,7 +81,7 @@ export interface CheckIn {
   slots: string[]
   findings: string[]
   quota_wait_until: null
-  warnings: never[]
+  warnings: Warning[]
   applied: string[]
 }
 
@@ -155,9 +163,11 @@ export function parseLimits(raw: unknown): Limit[] {
     const limit = number(record?.limit)
     if (!record || !budget || limit === undefined) return []
     const stopMode = mode(record.mode)
+    const machine = text(record.machine)
     return [
       {
         scope: text(record.scope) ?? "fleet",
+        ...(machine ? { machine } : {}),
         budget,
         limit,
         used: number(record.used) ?? 0,

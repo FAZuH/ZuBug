@@ -1995,18 +1995,20 @@ the web:
   video, drafting and their reviewers, plus a scout run by the coordinator);
   coordinator, foreman (the `orchestrator` role) and review desk sessions are
   not counted. The plugin expresses this with the session
-  `counts` flag, and a session entry without `counts` is a `400`. The fleet and
-  machine subagent caps both apply; the plugin asks for a slot only for a
-  subagent that counts. Slots are fleet/machine capped, expire 90 s after the
-  last renewal (listing the slot in `check-in.slots` renews it), a `DELETE`
-  frees one, and a new `boot_id` frees the machine's slots (reporting them in
-  `gone_slots` next time).
+  `counts` flag, and a session entry without `counts` is a `400`. The machine
+  subagent cap applies; the plugin asks for a slot only for a subagent that
+  counts and keeps the machine's cap filled. Slots are machine capped, expire
+  90 s after the last renewal (listing the slot in `check-in.slots` renews it),
+  a `DELETE` frees one, and a new `boot_id` frees the machine's slots
+  (reporting them in `gone_slots` next time).
 
 **Machines (admin only).** `GET /api/machines` lists `name`, `healthy`,
 `problems` (`no_check_in`, `version`, `workspace`, `model`, `context_watch`),
 `last_check_in`, `zb_version`, `auto_accept`, `excluded`, `assignment`
 (`{"coordinator","orchestrator"}`) and `warnings` (`kind` `woken_without_work`
-or `gave_up`). A machine is healthy when it checked in within 120 s, its
+or `gave_up`; the plugin reports `gave_up` when it gave up keeping the
+machine's subagent cap filled after repeated failed nudges to the foreman). A
+machine is healthy when it checked in within 120 s, its
 `zb_version` has the server's major/minor version, and its readiness reports
 `workspace`, `model` and `context_watch` all true. An unhealthy machine frees
 its slots in `check-in.slots` and gets no work (`campaign.assignment: null` if
@@ -2062,7 +2064,10 @@ slots and lists them in `gone_slots`: if it has joined the live campaign it
 still gets `campaign` (with its status), `stop` and `limits`, with
 `campaign.assignment: null`; if it has not joined, `campaign` is `null` and it
 does not join while unhealthy. An excluded machine answers the same way but its
-held slots stay and keep renewing. An unsupported `api`
+held slots stay and keep renewing. A machine with no subagent cap set gets
+`campaign.assignment: null` (and `campaign: null` if it has not joined), is
+never picked as coordinator, and its running subagents finish; a new slot
+answers `no_cap`. An unsupported `api`
 is `409`, records the machine's `version` problem and frees its slots; every
 session needs `counts`. The required fields are `api`, `machine`, each session's `session`
 and `counts`; every other top-level field is optional and accepts `null` as
@@ -2092,13 +2097,14 @@ to repeat: sessions merge by maximum token fields and the latest
 `PUT /plugin/slots/<slot>` takes
 `{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers
 `{"granted":true,"expires_at":"..."}` or
-`{"granted":false,"reason":"fleet_cap"|"machine_cap"|"stopped"|"unhealthy"|"excluded"}`.
+`{"granted":false,"reason":"machine_cap"|"no_cap"|"stopped"|"unhealthy"|"excluded"}`.
 The plugin chooses the slot id, so repeating the same id returns the same
 grant without taking another slot; the refusal checks (stopped campaign,
 applicable stop, machine health, reached cap) run before a repeat is granted.
 A stopped campaign, an applicable stop, an unhealthy machine, an excluded
-machine (for a new slot) or a reached cap refuses (`stopped` wins when a
-stopped campaign or applicable stop applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
+machine (for a new slot), a machine with no cap set (`no_cap`) or a reached cap
+refuses (`stopped` wins when a stopped campaign or applicable stop applies).
+`DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 `PUT /plugin/requests/<id>` takes a permission, question or needs-you request
 (`id` is `r-<machine>-<OpenCode id>`):

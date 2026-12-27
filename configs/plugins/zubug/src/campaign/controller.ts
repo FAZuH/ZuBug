@@ -4,7 +4,7 @@ import { asRecord } from "../json.js"
 import type { FormDomainLike, PermissionDomainLike } from "../server.js"
 import type { CampaignClient } from "./client.js"
 import { countedTokens, effectiveStop, nextDelay } from "./limits.js"
-import { raiseTokens, type Answer, type Campaign, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
+import { raiseTokens, type Answer, type Campaign, type CheckIn, type Ready, type SessionReport, type Stop, type Warning } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
 import { createRequestFlow, type BoardActions } from "./request-flow.js"
 import { fitsId, MAX_LIST_ITEMS, slotSendProblem } from "./requests.js"
@@ -16,6 +16,10 @@ const WARN_REPEAT_MS = 60_000
 const IDLE_SLOT_MS = 60_000
 /** Every session is sent again at least this often, in case the server lost them. */
 const FULL_RESEND_MS = 5 * 60_000
+/** How often the foreman is nudged to fill the machine's subagent cap. */
+const REFILL_MS = 60_000
+/** Failed nudges before the plugin gives up and reports a warning. */
+const REFILL_MAX_FAILURES = 3
 
 /** Tools other than `subagent` that start work in another session, where no budget applies. */
 const SESSION_TOOLS = new Set([
@@ -77,6 +81,11 @@ const describe = (stop: Stop): string =>
 
 const words = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
+const slotRefusal = (reason: string): string =>
+  reason === "no_cap"
+    ? "ZuBug campaign: no subagent slot (no_cap). This machine has no subagent cap set, so nothing new starts."
+    : `ZuBug campaign: no subagent slot (${reason}). Nothing new starts until the server grants one.`
+
 /** A finding ref as the server counts it: `platform/handle/slug`. */
 const THREE_PARTS = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/
 function findingRef(given: string, result: unknown): string {
@@ -137,7 +146,7 @@ export function createController(deps: ControllerDeps) {
     if (active) return `a stop applies: ${describe(active)}. Finish or hand off what you have; do not retry.`
     if (campaign.status !== "running") return `campaign ${campaign.id} is not running.`
     if (!online) return "the ZuBug server is unreachable or this machine is not ready, so nothing new starts. Try again later."
-    if (!campaign.assignment) return `this machine has no assignment for campaign ${campaign.id}, so nothing new starts until it is healthy.`
+    if (!campaign.assignment) return `this machine has no assignment for campaign ${campaign.id}, so nothing new starts until the server assigns work to it.`
     return undefined
   }
 
@@ -227,10 +236,7 @@ export function createController(deps: ControllerDeps) {
     } catch (error) {
       throw new Error(`ZuBug campaign: no subagent slot, the server did not answer (${words(error)}). Nothing new starts.`)
     }
-    if (!answer.granted)
-      throw new Error(
-        `ZuBug campaign: no subagent slot (${answer.reason}). Nothing new starts until the server grants one.`,
-      )
+    if (!answer.granted) throw new Error(slotRefusal(answer.reason))
     state.slots[id] = { session: sessionID, ...(target ? { child: target } : {}), campaign: entry.campaign, at: now(), ends }
     await persist()
   }
@@ -266,10 +272,7 @@ export function createController(deps: ControllerDeps) {
     } catch (error) {
       throw new Error(`ZuBug campaign: no subagent slot, the server did not answer (${words(error)}). Nothing new starts.`)
     }
-    if (!answer.granted)
-      throw new Error(
-        `ZuBug campaign: no subagent slot (${answer.reason}). Nothing new starts until the server grants one.`,
-      )
+    if (!answer.granted) throw new Error(slotRefusal(answer.reason))
     state.slots[id] = { session: sessionID, campaign: entry.campaign, at: now(), ends: 0 }
     await persist()
     return {
@@ -546,6 +549,111 @@ export function createController(deps: ControllerDeps) {
     }
   }
 
+  /** The machine's subagent cap, if the server set one for this machine. */
+  const machineCap = (): number | undefined => {
+    const limit = state.limits.find(
+      (one) => one.scope === "machine" && one.budget === "subagents" && one.machine === deps.machine,
+    )
+    return limit?.limit
+  }
+
+  /** Subagent slots held for the current campaign on this machine. */
+  const currentSlots = (): number =>
+    Object.values(state.slots).filter((slot) => slot.campaign === state.campaign?.id).length
+
+  /** The hunting root (foreman) of the current campaign on this machine. */
+  const foremanRoot = (): string | undefined => {
+    const campaign = state.campaign
+    if (!campaign) return undefined
+    const rooted = state.roots[campaign.id]?.orchestrator?.id
+    if (rooted) {
+      const entry = state.sessions[rooted]
+      if (entry && huntingRoot(rooted, entry)) return rooted
+    }
+    for (const [sessionID, entry] of Object.entries(state.sessions)) {
+      if (entry.role === "orchestrator" && current(entry) && !entry.over) return sessionID
+    }
+    return undefined
+  }
+
+  /** Keeps the machine's subagent cap filled by nudging the foreman. */
+  const refill = async (): Promise<void> => {
+    const campaign = state.campaign
+    if (!campaign) return
+    if (state.refill && state.refill.campaign !== campaign.id) delete state.refill
+    const cap = machineCap()
+    const slots = currentSlots()
+    // No cap set, or the machine is full: nothing to keep filled.
+    if (cap === undefined || slots >= cap) {
+      if (state.refill) {
+        delete state.refill
+        await persist()
+      }
+      return
+    }
+    const foreman = foremanRoot()
+    const entry = foreman ? state.sessions[foreman] : undefined
+    if (!foreman || !entry || refusal(entry)) {
+      if (state.refill) {
+        delete state.refill
+        await persist()
+      }
+      return
+    }
+    const refillState = (state.refill ??= { campaign: campaign.id, failures: 0 })
+    // A new subagent since the last nudge is progress: start the count again.
+    if (refillState.slots !== undefined && slots > refillState.slots) {
+      refillState.failures = 0
+      delete refillState.gaveUp
+      delete refillState.gaveUpAt
+      delete refillState.lastAt
+      delete refillState.slots
+      delete refillState.delivered
+    }
+    if (refillState.gaveUp) return
+    if (refillState.lastAt !== undefined && now() - refillState.lastAt < REFILL_MS) return
+    if (refillState.lastAt !== undefined) {
+      // A delivered nudge waits for the foreman's turn to end before it counts as failed.
+      if (refillState.delivered !== false && run(foreman).running) return
+      if (refillState.delivered !== false) refillState.failures += 1
+      if (refillState.failures >= REFILL_MAX_FAILURES) {
+        refillState.gaveUp = true
+        refillState.gaveUpAt = now()
+        await persist()
+        return
+      }
+    }
+    const idle = !run(foreman).running
+    const text = idle
+      ? `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Continue the campaign: claim work and start more subagents until ${cap} are running.`
+      : `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Start more subagents until ${cap} are running.`
+    const sent = await tell(foreman, "ZuBug campaign: start more subagents", text, idle)
+    refillState.lastAt = now()
+    refillState.slots = slots
+    refillState.delivered = sent
+    if (!sent) {
+      refillState.failures += 1
+      if (refillState.failures >= REFILL_MAX_FAILURES) {
+        refillState.gaveUp = true
+        refillState.gaveUpAt = now()
+      }
+    }
+    await persist()
+  }
+
+  const warnings = (): Warning[] => {
+    const refillState = state.refill
+    const cap = machineCap()
+    if (!refillState?.gaveUp || refillState.campaign !== state.campaign?.id || cap === undefined) return []
+    return [
+      {
+        kind: "gave_up",
+        ...(refillState.gaveUpAt !== undefined ? { at: new Date(refillState.gaveUpAt).toISOString() } : {}),
+        detail: `Could not keep ${cap} subagents running on this machine after ${refillState.failures} attempts.`,
+      },
+    ]
+  }
+
   const enforce = async (): Promise<void> => {
     const campaign = state.campaign
     const active = stop()
@@ -642,7 +750,7 @@ export function createController(deps: ControllerDeps) {
       slots: slotIds.slice(0, MAX_LIST_ITEMS),
       findings: findings.slice(0, MAX_LIST_ITEMS),
       quota_wait_until: null,
-      warnings: [],
+      warnings: warnings(),
       applied: applied.slice(0, MAX_LIST_ITEMS),
     }
   }
@@ -743,6 +851,7 @@ export function createController(deps: ControllerDeps) {
     await enforce()
     await retake(gone)
     sweep()
+    await refill()
     await persist()
     delay = nextDelay(delay || (baseMs ?? 5_000), ok, Object.keys(state.slots).length > 0, baseMs)
     return delay
