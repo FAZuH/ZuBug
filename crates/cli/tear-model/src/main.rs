@@ -163,6 +163,12 @@ pub enum ZbAction {
     GcSweepBuild,
     GcSweepNoCategory,
     GcRegistryRoundtrip,
+    SnapshotSaveGood {
+        kind: String,
+    },
+    SnapshotMarkWall {
+        kind: String,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +176,7 @@ pub struct ZbReply {
     pub target: Option<String>,
     pub search_found: Option<bool>,
     pub gate_exit: Option<i64>,
+    pub gate_reasons: Option<Vec<String>>,
     pub gate_expected_asset: Option<String>,
     pub gate_recorded_asset: Option<String>,
     pub bound_asset_present: Option<bool>,
@@ -373,7 +380,9 @@ impl Host for ZbHost {
             | ZbAction::GcSweepDryRun
             | ZbAction::GcSweepBuild
             | ZbAction::GcSweepNoCategory
-            | ZbAction::GcRegistryRoundtrip => {
+            | ZbAction::GcRegistryRoundtrip
+            | ZbAction::SnapshotSaveGood { .. }
+            | ZbAction::SnapshotMarkWall { .. } => {
                 let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
                 app.refresh()?;
                 return Ok(reply);
@@ -784,7 +793,9 @@ impl Test for ZbConcurrentTest {
             | ZbAction::GcSweepDryRun
             | ZbAction::GcSweepBuild
             | ZbAction::GcSweepNoCategory
-            | ZbAction::GcRegistryRoundtrip => {
+            | ZbAction::GcRegistryRoundtrip
+            | ZbAction::SnapshotSaveGood { .. }
+            | ZbAction::SnapshotMarkWall { .. } => {
                 w.send("zb", action);
             }
         }
@@ -1095,8 +1106,21 @@ fn apply_gate(
             .and_then(|a| a.as_str())
             .map(str::to_owned)
     });
+    let gate_reasons = serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .and_then(|value| {
+            value.get("reasons").and_then(|reasons| {
+                reasons.as_array().map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect()
+                })
+            })
+        });
     Ok(ZbReply {
         gate_exit: Some(out.status.code().unwrap_or(-1) as i64),
+        gate_reasons,
         gate_expected_asset: expected,
         gate_recorded_asset: recorded,
         bound_asset_present: record_path.as_ref().map(|_| present),
@@ -1808,6 +1832,55 @@ fn apply_action(
         | ZbAction::GcRegistryRoundtrip => {
             return apply_gc(zb, root, home, trial, action);
         }
+        ZbAction::SnapshotSaveGood { kind } => {
+            let text = format!("{kind} good text");
+            let html = format!("<p>{kind} good text</p>");
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "snapshot-save",
+                &[
+                    "snapshot",
+                    "save",
+                    "--program",
+                    "hackerone/acme",
+                    "--kind",
+                    kind,
+                    "--name",
+                    "page",
+                    "--source",
+                    "https://example.invalid/page",
+                    "--text",
+                    &text,
+                    "--html",
+                    &html,
+                ],
+            )?;
+        }
+        ZbAction::SnapshotMarkWall { kind } => {
+            run_ok_zb(
+                zb,
+                root,
+                home,
+                trial,
+                "snapshot-wall",
+                &[
+                    "snapshot",
+                    "save",
+                    "--program",
+                    "hackerone/acme",
+                    "--kind",
+                    kind,
+                    "--name",
+                    "page",
+                    "--source",
+                    "https://example.invalid/page",
+                    "--login-wall",
+                ],
+            )?;
+        }
     }
     Ok(ZbReply::default())
 }
@@ -2211,6 +2284,344 @@ impl Test for ZbGateTest {
             "bound-record-assets-visible",
             app.hunt_asset.clone(),
             w.state.hunt.clone().and_then(|(_, a)| a)
+        );
+        Ok(())
+    }
+}
+
+fn snapshot_kind_state(root: &Path, kind: &str) -> (i64, bool) {
+    let Ok(conn) = rusqlite::Connection::open(root.join("store.db")) else {
+        return (0, false);
+    };
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM snapshots WHERE subject_kind = 'program' AND subject = 'hackerone/acme' AND kind = ?1 AND name = 'page'",
+            [kind],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    let wall: i64 = conn
+        .query_row(
+            "SELECT login_wall FROM snapshots WHERE subject_kind = 'program' AND subject = 'hackerone/acme' AND kind = ?1 AND name = 'page' ORDER BY version DESC LIMIT 1",
+            [kind],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    (count, wall != 0)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ZbWallSnap {
+    pub doctor_errors: usize,
+    pub gate_events: usize,
+    pub scope_versions: i64,
+    pub scope_latest_wall: bool,
+    pub testing_versions: i64,
+    pub testing_latest_wall: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ZbWallState {
+    pub platform_added: bool,
+    pub acme_added: bool,
+    pub bravo_added: bool,
+    pub ready: bool,
+    pub scope_v2_saved: bool,
+    pub scope_wall_marked: bool,
+    pub testing_wall_marked: bool,
+    pub testing_good_saved: bool,
+    pub gate_events: u32,
+    pub scope_versions: i64,
+    pub scope_latest_wall: bool,
+    pub testing_versions: i64,
+    pub testing_latest_wall: bool,
+}
+
+pub struct ZbWallApp {
+    zb: PathBuf,
+    root: PathBuf,
+    trial: PathBuf,
+    home: PathBuf,
+    doctor_errors: usize,
+    gate_events: usize,
+    scope_versions: i64,
+    scope_latest_wall: bool,
+    testing_versions: i64,
+    testing_latest_wall: bool,
+}
+
+impl ZbWallApp {
+    fn refresh(&mut self) -> Result<(), Failure> {
+        let text = run_ok_zb(
+            &self.zb,
+            &self.root,
+            &self.home,
+            &self.trial,
+            "doctor",
+            &["doctor", "--json"],
+        )?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| {
+            Failure::assert("doctor-json", format!("doctor --json is not JSON: {e}"))
+        })?;
+        self.doctor_errors = value
+            .get("errors")
+            .and_then(|e| e.as_array())
+            .map(|e| e.len())
+            .unwrap_or(usize::MAX);
+        self.gate_events = gate_check_lines(&self.root, "hackerone/acme");
+        let (scope_versions, scope_latest_wall) = snapshot_kind_state(&self.root, "scope");
+        self.scope_versions = scope_versions;
+        self.scope_latest_wall = scope_latest_wall;
+        let (testing_versions, testing_latest_wall) = snapshot_kind_state(&self.root, "testing");
+        self.testing_versions = testing_versions;
+        self.testing_latest_wall = testing_latest_wall;
+        Ok(())
+    }
+}
+
+pub struct ZbWallHost;
+
+impl Host for ZbWallHost {
+    type App = ZbWallApp;
+    type Action = ZbAction;
+    type Reply = ZbReply;
+    type Snap = ZbWallSnap;
+
+    fn open(&self, ctx: &HostCtx) -> Result<ZbWallApp, Failure> {
+        let zb = zb_binary().ok_or_else(|| {
+            Failure::assert(
+                "zb-binary",
+                "zb binary not found (build zb first or set ZB_BINARY_PATH)",
+            )
+        })?;
+        let n = TRIAL_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let trial = model_base().join(format!("{}-{}-{}", ctx.seed, std::process::id(), n));
+        let home = trial.join("home");
+        let root = trial.join("store");
+        std::fs::create_dir_all(&home).map_err(|e| {
+            Failure::assert("open", format!("cannot create {}: {e}", home.display()))
+        })?;
+        let mut app = ZbWallApp {
+            zb,
+            root,
+            trial,
+            home,
+            doctor_errors: 0,
+            gate_events: 0,
+            scope_versions: 0,
+            scope_latest_wall: false,
+            testing_versions: 0,
+            testing_latest_wall: false,
+        };
+        run_ok_zb(
+            &app.zb,
+            &app.root,
+            &app.home,
+            &app.trial,
+            "zb-init",
+            &["init"],
+        )?;
+        app.refresh()?;
+        Ok(app)
+    }
+
+    fn act(
+        &self,
+        app: &mut ZbWallApp,
+        action: ZbAction,
+        _ctx: &HostCtx,
+    ) -> Result<ZbReply, Failure> {
+        let reply = apply_action(&app.zb, &app.root, &app.home, &app.trial, &action)?;
+        app.refresh()?;
+        Ok(reply)
+    }
+
+    fn observe(&self, app: &ZbWallApp, _ctx: &HostCtx) -> Option<ZbWallSnap> {
+        Some(ZbWallSnap {
+            doctor_errors: app.doctor_errors,
+            gate_events: app.gate_events,
+            scope_versions: app.scope_versions,
+            scope_latest_wall: app.scope_latest_wall,
+            testing_versions: app.testing_versions,
+            testing_latest_wall: app.testing_latest_wall,
+        })
+    }
+
+    fn close(&self, app: ZbWallApp, _ctx: &HostCtx) {
+        let _ = std::fs::remove_dir_all(&app.trial);
+    }
+}
+
+/// Login-wall marks: a marked latest version is ignored by the gate, an
+/// earlier good version still counts, and a later good save restores the kind.
+pub struct ZbWallTest;
+
+impl Test for ZbWallTest {
+    type State = ZbWallState;
+    type Action = ZbAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "zb-snapshot-login-wall".to_owned(),
+            description: Some(
+                "Login-wall snapshot marks and gate exclusion against the real zb binary"
+                    .to_owned(),
+            ),
+            max_steps: Some(14),
+            bug: None,
+            services: None,
+            hosts: vec!["zb".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("zb", ZbWallHost)
+    }
+
+    fn state(&self) -> ZbWallState {
+        ZbWallState::default()
+    }
+
+    fn choices(&self, w: &World<'_, ZbWallState>) -> Vec<Choice<ZbAction>> {
+        if !w.state.platform_added {
+            return vec![Choice::exact(ZbAction::PlatformAdd)];
+        }
+        if !w.state.acme_added {
+            return vec![Choice::exact(ZbAction::ProgramAdd)];
+        }
+        if !w.state.bravo_added {
+            return vec![Choice::exact(ZbAction::ProgramAddBravo)];
+        }
+        if !w.state.ready {
+            return vec![Choice::exact(ZbAction::ProgramReady)];
+        }
+        let mut choices = vec![Choice::exact(ZbAction::GateUnbound).weight(2)];
+        if !w.state.scope_v2_saved {
+            choices.push(Choice::exact(ZbAction::SnapshotSaveGood {
+                kind: "scope".to_owned(),
+            }));
+        } else if !w.state.scope_wall_marked {
+            choices.push(Choice::exact(ZbAction::SnapshotMarkWall {
+                kind: "scope".to_owned(),
+            }));
+        } else if !w.state.testing_wall_marked {
+            choices.push(Choice::exact(ZbAction::SnapshotMarkWall {
+                kind: "testing".to_owned(),
+            }));
+        } else if !w.state.testing_good_saved {
+            choices.push(Choice::exact(ZbAction::SnapshotSaveGood {
+                kind: "testing".to_owned(),
+            }));
+        }
+        choices
+    }
+
+    fn act(&self, w: &mut World<'_, ZbWallState>, action: ZbAction) -> Result<(), Failure> {
+        match &action {
+            ZbAction::PlatformAdd => w.state.platform_added = true,
+            ZbAction::ProgramAdd => w.state.acme_added = true,
+            ZbAction::ProgramAddBravo => w.state.bravo_added = true,
+            ZbAction::ProgramReady => {
+                w.state.ready = true;
+                w.state.scope_versions = 1;
+                w.state.testing_versions = 1;
+            }
+            ZbAction::SnapshotSaveGood { kind } if kind == "scope" => {
+                w.state.scope_v2_saved = true;
+                w.state.scope_versions += 1;
+                w.state.scope_latest_wall = false;
+            }
+            ZbAction::SnapshotSaveGood { kind } if kind == "testing" => {
+                w.state.testing_good_saved = true;
+                w.state.testing_versions += 1;
+                w.state.testing_latest_wall = false;
+            }
+            ZbAction::SnapshotMarkWall { kind } if kind == "scope" => {
+                w.state.scope_wall_marked = true;
+                w.state.scope_latest_wall = true;
+            }
+            ZbAction::SnapshotMarkWall { kind } if kind == "testing" => {
+                w.state.testing_wall_marked = true;
+                w.state.testing_latest_wall = true;
+            }
+            _ => {}
+        }
+        w.send("zb", action);
+        Ok(())
+    }
+
+    fn reply(
+        &self,
+        w: &mut World<'_, ZbWallState>,
+        sent: &Sent,
+        reply: Value,
+    ) -> Result<(), Failure> {
+        let action: ZbAction = serde_json::from_value(sent.action.clone()).map_err(|e| {
+            Failure::assert(
+                "reply-decode",
+                format!("sent action is not a ZbAction: {e}"),
+            )
+        })?;
+        let parsed: ZbReply = serde_json::from_value(reply).map_err(|e| {
+            Failure::assert(
+                "wall-reply-decode",
+                format!("wall reply is not a ZbReply: {e}"),
+            )
+        })?;
+        if let ZbAction::GateUnbound = action {
+            let blocked = w.state.testing_wall_marked && !w.state.testing_good_saved;
+            if blocked {
+                expect_eq!("wall-gate-blocks", parsed.gate_exit, Some(2));
+                expect_eq!(
+                    "wall-gate-reason",
+                    parsed.gate_reasons.clone(),
+                    Some(vec!["missing program snapshots: testing".to_string()])
+                );
+            } else {
+                expect_eq!("wall-gate-passes", parsed.gate_exit, Some(0));
+                expect_eq!(
+                    "wall-gate-no-reasons",
+                    parsed.gate_reasons.clone(),
+                    Some(Vec::<String>::new())
+                );
+            }
+            if matches!(parsed.gate_exit, Some(0) | Some(2)) {
+                w.state.gate_events += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ZbWallState>) -> Result<(), Failure> {
+        let app = w.app::<ZbWallApp>("zb");
+        expect_eq!("doctor-clean", app.doctor_errors, 0);
+        expect_eq!(
+            "gate-events-count",
+            app.gate_events,
+            w.state.gate_events as usize
+        );
+        expect_eq!(
+            "scope-versions",
+            app.scope_versions,
+            w.state.scope_versions
+        );
+        expect_eq!(
+            "scope-latest-wall",
+            app.scope_latest_wall,
+            w.state.scope_latest_wall
+        );
+        expect_eq!(
+            "testing-versions",
+            app.testing_versions,
+            w.state.testing_versions
+        );
+        expect_eq!(
+            "testing-latest-wall",
+            app.testing_latest_wall,
+            w.state.testing_latest_wall
         );
         Ok(())
     }
@@ -3645,6 +4056,7 @@ fn main() {
         Box::new(ZbTest),
         Box::new(ZbConcurrentTest),
         Box::new(ZbGateTest),
+        Box::new(ZbWallTest),
         Box::new(ZbGcTest),
         Box::new(ZbRiskTest),
         Box::new(ZbServeTest),

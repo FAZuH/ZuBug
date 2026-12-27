@@ -3250,6 +3250,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                 text: &policy_text,
                 html,
                 not_stated: false,
+                login_wall: false,
                 keep_versions: crate::misc::snapshot_versions(store)?,
             },
         )?;
@@ -3863,7 +3864,16 @@ fn snapshot_body(
     html: Option<String>,
     payload_stdin: bool,
     not_stated: bool,
+    login_wall: bool,
 ) -> Res<(String, String, bool)> {
+    if login_wall {
+        if text.is_some() || html.is_some() || payload_stdin || not_stated {
+            return zb_err(
+                "snapshot save --login-wall takes no --text, --html, --payload-stdin or --not-stated",
+            );
+        }
+        return Ok((String::new(), String::new(), false));
+    }
     if payload_stdin {
         if text.is_some() || html.is_some() || not_stated {
             return zb_err(
@@ -3900,9 +3910,11 @@ pub fn cmd_snapshot_save(
     html: Option<String>,
     payload_stdin: bool,
     not_stated: bool,
+    login_wall: bool,
 ) -> Res<i32> {
     let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
-    let (text, html, not_stated) = snapshot_body(text, html, payload_stdin, not_stated)?;
+    let (text, html, not_stated) =
+        snapshot_body(text, html, payload_stdin, not_stated, login_wall)?;
     let outcome = crate::snapshots::save_snapshot(
         store,
         &crate::snapshots::SnapshotSave {
@@ -3914,6 +3926,7 @@ pub fn cmd_snapshot_save(
             text: &text,
             html: &html,
             not_stated,
+            login_wall,
             keep_versions: crate::misc::snapshot_versions(store)?,
         },
     )?;
@@ -3933,7 +3946,14 @@ pub fn cmd_snapshot_fetch(
     url: String,
 ) -> Res<i32> {
     let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
-    let html = http_get(&url)?;
+    let (html, final_url) = http_get_final(&url)?;
+    if redirected_to_login_wall(&url, &final_url) {
+        return zb_err(format!(
+            "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+            url_text(&url),
+            url_text(&final_url)
+        ));
+    }
     let text = html_to_text(&html);
     let outcome = crate::snapshots::save_snapshot(
         store,
@@ -3946,6 +3966,7 @@ pub fn cmd_snapshot_fetch(
             text: &text,
             html: &html,
             not_stated: false,
+            login_wall: false,
             keep_versions: crate::misc::snapshot_versions(store)?,
         },
     )?;
@@ -3953,6 +3974,27 @@ pub fn cmd_snapshot_fetch(
         subject_kind, &subject, &kind, &name, &outcome,
     ));
     Ok(0)
+}
+
+fn has_login_wall_segment(url: &str) -> bool {
+    let Ok(parsed) = zb_http::parse_url(url) else {
+        return false;
+    };
+    let path = parsed
+        .path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("");
+    path.split('/').any(|segment| {
+        matches!(
+            segment.to_ascii_lowercase().as_str(),
+            "login" | "signin" | "sign-in"
+        )
+    })
+}
+
+fn redirected_to_login_wall(requested: &str, final_url: &str) -> bool {
+    has_login_wall_segment(final_url) && !has_login_wall_segment(requested)
 }
 
 pub fn cmd_snapshot_list(

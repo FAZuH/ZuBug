@@ -95,6 +95,24 @@ fn snapshot_save_not_stated(t: &T, subject: &[&str], kind: &str, name: &str) -> 
     serde_json::from_str(&out).unwrap_or_else(|e| panic!("{} {}: {}", out, err, e))
 }
 
+fn snapshot_mark_wall(t: &T, subject: &[&str], kind: &str, name: &str) -> Value {
+    let mut args: Vec<String> = vec!["snapshot".to_string(), "save".to_string()];
+    args.extend(subject.iter().map(|s| s.to_string()));
+    args.extend([
+        "--kind".to_string(),
+        kind.to_string(),
+        "--name".to_string(),
+        name.to_string(),
+        "--source".to_string(),
+        "https://hackerone.test/page".to_string(),
+        "--login-wall".to_string(),
+    ]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, out, err) = t.run(&refs);
+    assert_eq!(code, 0, "snapshot save --login-wall {:?} failed: {}", args, err);
+    serde_json::from_str(&out).unwrap_or_else(|e| panic!("{} {}: {}", out, err, e))
+}
+
 fn payload_b64(text: &str, html: &str) -> String {
     let raw = json!({"text": text, "html": html}).to_string();
     zb_core::snapshots::base64_encode(raw.as_bytes())
@@ -137,8 +155,12 @@ fn run_with_stdin(t: &T, args: &[&str], input: &str) -> (i32, String, String) {
 }
 
 fn html_stub(body: &'static str) -> String {
+    html_stub_path("/page", body)
+}
+
+fn html_stub_path(path: &str, body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/page", listener.local_addr().unwrap());
+    let url = format!("http://{}{}", listener.local_addr().unwrap(), path);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
@@ -2350,4 +2372,474 @@ fn snapshot_fetch_refuses_an_oversized_response_before_saving() {
     ]))
     .unwrap();
     assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn login_wall_mark_ignores_latest_and_earlier_good_version_counts() {
+    let t = T::new();
+    open_program(&t);
+    t.seed_snapshots("hackerone/acme");
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 0, "{}", payload);
+
+    // A newer good version, then mark it as a login wall.
+    snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope v2 text",
+        "<p>Scope v2 text</p>",
+    );
+    let marked = snapshot_mark_wall(&t, &["--program", "hackerone/acme"], "scope", "page");
+    assert_eq!(marked["version"], json!(2));
+    assert_eq!(marked["changed"], json!(false));
+    assert_eq!(marked["kept_versions"], json!(2));
+
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let scope = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("scope") && e["name"] == json!("page"))
+        .expect("scope listed");
+    assert_eq!(scope["version"], json!(2));
+    assert_eq!(scope["versions"], json!([1, 2]));
+    assert_eq!(scope["login_wall"], json!(true));
+    let body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+    ]);
+    assert!(body.contains("Scope v2 text"), "{}", body);
+
+    // The earlier good version still counts for the gate.
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 0, "{}", payload);
+
+    // Marking the only version of a kind makes that kind missing.
+    snapshot_mark_wall(&t, &["--program", "hackerone/acme"], "testing", "page");
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(payload["result"], json!("BLOCKED"), "{}", payload);
+    assert!(
+        texts(&payload["reasons"]).contains(&"missing program snapshots: testing".to_string()),
+        "{}",
+        payload
+    );
+
+    // A later normal save of real content restores the kind.
+    snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "testing",
+        "page",
+        "https://hackerone.test/testing",
+        "Testing v2 text",
+        "<p>Testing v2 text</p>",
+    );
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 0, "{}", payload);
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let testing = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("testing") && e["name"] == json!("page"))
+        .expect("testing listed");
+    assert_eq!(testing["version"], json!(2));
+    assert_eq!(testing["login_wall"], json!(false));
+}
+
+#[test]
+fn login_wall_mark_refuses_missing_version_and_content_flags() {
+    let t = T::new();
+    open_program(&t);
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "save",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+        "--source",
+        "https://hackerone.test/scope",
+        "--login-wall",
+    ]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(err.contains("no saved version"), "{}", err);
+
+    snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope text",
+        "<p>Scope text</p>",
+    );
+    let (code, _out, err) = t.run(&[
+        "snapshot",
+        "save",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+        "--source",
+        "https://hackerone.test/scope",
+        "--text",
+        "Scope text",
+        "--html",
+        "<p>Scope text</p>",
+        "--login-wall",
+    ]);
+    assert_eq!(code, 1, "{}", err);
+    assert!(err.contains("--login-wall"), "{}", err);
+}
+
+#[test]
+fn login_wall_mark_does_not_cause_retention_to_drop_newest_good_version() {
+    let t = T::new();
+    open_program(&t);
+    t.seed_snapshots("hackerone/acme");
+    t.zb_ok(&["config", "set", "snapshots.versions=2"]);
+
+    for text in ["Scope v2", "Scope v3"] {
+        snapshot_save(
+            &t,
+            &["--program", "hackerone/acme"],
+            "scope",
+            "page",
+            "https://hackerone.test/scope",
+            text,
+            &format!("<p>{}</p>", text),
+        );
+    }
+    snapshot_mark_wall(&t, &["--program", "hackerone/acme"], "scope", "page");
+    snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope v4",
+        "<p>Scope v4</p>",
+    );
+
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let scope = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("scope") && e["name"] == json!("page"))
+        .expect("scope listed");
+    assert_eq!(scope["version"], json!(4));
+    assert_eq!(scope["versions"], json!([2, 3, 4]));
+    assert_eq!(scope["login_wall"], json!(false));
+    let v2 = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+        "--version",
+        "2",
+    ]);
+    assert!(v2.contains("Scope v2"), "{}", v2);
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 0, "{}", payload);
+}
+
+#[test]
+fn login_wall_identical_content_save_clears_mark() {
+    let t = T::new();
+    open_program(&t);
+    t.seed_snapshots("hackerone/acme");
+    snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope text",
+        "<p>Scope text</p>",
+    );
+    snapshot_mark_wall(&t, &["--program", "hackerone/acme"], "scope", "page");
+    let again = snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Scope text",
+        "<p>Scope text</p>",
+    );
+    assert_eq!(again["version"], json!(2));
+    assert_eq!(again["changed"], json!(false));
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    let scope = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("scope") && e["name"] == json!("page"))
+        .expect("scope listed");
+    assert_eq!(scope["login_wall"], json!(false));
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 0, "{}", payload);
+}
+
+#[test]
+fn snapshot_fetch_refuses_redirect_to_login_wall() {
+    let t = T::new();
+    open_program(&t);
+    for path in ["/login", "/signin", "/sign-in", "/LOGIN", "/login?next=/x"] {
+        let landing = html_stub_path(path, "<h1>Sign in</h1><p>Please sign in</p>");
+        let redirect = redirect_stub(&landing);
+        let (code, out, err) = t.run(&[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            &redirect,
+        ]);
+        assert_eq!(code, 1, "{} out={} err={}", path, out, err);
+        assert!(err.contains("login wall"), "{}: {}", path, err);
+    }
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+
+    // A requested URL that is itself a login path is not a redirect refusal.
+    let direct = html_stub_path("/login", "<h1>Sign in</h1><p>Visible text</p>");
+    t.zb_ok(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "direct",
+        "--url",
+        &direct,
+    ]);
+    // A segment that is not exactly login/signin/sign-in is not refused.
+    let other = html_stub_path("/login-help", "<h1>Help</h1><p>Visible text</p>");
+    let redirect = redirect_stub(&other);
+    t.zb_ok(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "other",
+        "--url",
+        &redirect,
+    ]);
+}
+
+#[test]
+fn init_migrates_a_v7_store_keeping_snapshots() {
+    let t = T::new();
+    open_program(&t);
+    t.seed_snapshots("hackerone/acme");
+    let conn = t.db();
+    conn.execute_batch(
+        "CREATE TABLE snapshots_v7 (subject_kind TEXT NOT NULL, subject TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL, source TEXT NOT NULL, fetched_at TEXT NOT NULL, sha256 TEXT NOT NULL, text TEXT NOT NULL, html TEXT NOT NULL, text_bytes INTEGER NOT NULL, html_bytes INTEGER NOT NULL, PRIMARY KEY (subject_kind, subject, kind, name, version));
+         INSERT INTO snapshots_v7 SELECT subject_kind, subject, kind, name, version, source, fetched_at, sha256, text, html, text_bytes, html_bytes FROM snapshots;
+         DROP TABLE snapshots;
+         ALTER TABLE snapshots_v7 RENAME TO snapshots;
+         CREATE INDEX IF NOT EXISTS snapshots_subject ON snapshots (subject_kind, subject, kind, name);
+         UPDATE schema_version SET version = 7;",
+    )
+    .unwrap();
+    drop(conn);
+    t.zb_ok(&["init"]);
+    let conn = t.db();
+    let version: i64 = conn
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, zb_core::store::SCHEMA_VERSION);
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM snapshots WHERE login_wall = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(rows > 0, "existing snapshots survive migration");
+    drop(conn);
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 0, "{}", payload);
+}
+
+#[test]
+fn serve_mcp_marks_login_wall_and_gate_ignores_it() {
+    let t = T::new();
+    open_program(&t);
+    t.seed_snapshots("hackerone/acme");
+    let server = Serve::start(&t);
+    let mcp = HttpMcp::start(server.port);
+
+    mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://hackerone.test/scope",
+            "payloadB64": payload_b64("Scope v2 text", "<p>Scope v2 text</p>"),
+        }),
+    );
+    let marked = mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://hackerone.test/scope",
+            "loginWall": true,
+        }),
+    );
+    assert_eq!(marked["version"], json!(2));
+    assert_eq!(marked["changed"], json!(false));
+
+    let listed = mcp.ok_json("list_snapshots", json!({"program": "hackerone/acme"}));
+    let scope = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == json!("scope") && e["name"] == json!("page"))
+        .expect("scope listed");
+    assert_eq!(scope["login_wall"], json!(true));
+
+    let (passed, failed) = mcp.call(
+        "run_gate",
+        json!({"program": "hackerone/acme", "asset": "api.acme.com"}),
+    );
+    assert!(!failed, "{}", passed);
+    let gate_payload: Value =
+        serde_json::from_str(passed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gate_payload["result"], json!("PASS"), "{}", gate_payload);
+
+    let refused = mcp.request(
+        "tools/call",
+        json!({
+            "name": "save_snapshot",
+            "arguments": {
+                "program": "hackerone/acme",
+                "kind": "scope",
+                "name": "page",
+                "source": "https://hackerone.test/scope",
+                "loginWall": true,
+                "notStated": true,
+            },
+        }),
+    );
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("loginWall"),
+        "{}",
+        refused
+    );
+
+    mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "testing",
+            "name": "page",
+            "source": "https://hackerone.test/testing",
+            "loginWall": true,
+        }),
+    );
+    let (blocked, failed) = mcp.call(
+        "run_gate",
+        json!({"program": "hackerone/acme", "asset": "api.acme.com"}),
+    );
+    assert!(!failed, "{}", blocked);
+    let gate_payload: Value =
+        serde_json::from_str(blocked["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gate_payload["result"], json!("BLOCKED"), "{}", gate_payload);
+    assert!(
+        texts(&gate_payload["reasons"]).contains(&"missing program snapshots: testing".to_string()),
+        "{}",
+        gate_payload
+    );
+
+    mcp.ok_json(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "testing",
+            "name": "page",
+            "source": "https://hackerone.test/testing",
+            "payloadB64": payload_b64("Testing v2 text", "<p>Testing v2 text</p>"),
+        }),
+    );
+    let (passed, failed) = mcp.call(
+        "run_gate",
+        json!({"program": "hackerone/acme", "asset": "api.acme.com"}),
+    );
+    assert!(!failed, "{}", passed);
+    let gate_payload: Value =
+        serde_json::from_str(passed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(gate_payload["result"], json!("PASS"), "{}", gate_payload);
+    assert_eq!(server.shutdown(), 0);
 }

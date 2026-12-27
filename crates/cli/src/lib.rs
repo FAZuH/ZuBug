@@ -1702,7 +1702,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 values: &[
                     "program", "platform", "kind", "name", "source", "text", "html",
                 ],
-                bools: &["payload-stdin", "not-stated"],
+                bools: &["payload-stdin", "not-stated", "login-wall"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -1710,8 +1710,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "[--program REF | --platform ID] --kind KIND --name NAME --source URL [--text TEXT --html HTML | --payload-stdin | --not-stated]",
-                    "saves one version of a page snapshot; normal saves require non-empty visible text (HTML alone, title-only and noscript-only pages are refused; whitespace and invisible-only text counts as empty); --payload-stdin reads {text, html} JSON from stdin; --not-stated records that the page was checked and does not state this kind\n",
+                    "[--program REF | --platform ID] --kind KIND --name NAME --source URL [--text TEXT --html HTML | --payload-stdin | --not-stated | --login-wall]",
+                    "saves one version of a page snapshot; normal saves require non-empty visible text (HTML alone, title-only and noscript-only pages are refused; whitespace and invisible-only text counts as empty); --payload-stdin reads {text, html} JSON from stdin; --not-stated records that the page was checked and does not state this kind; --login-wall marks the latest saved version as a login wall without changing its content\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -1729,6 +1729,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 parsed.get("html"),
                 parsed.flag("payload-stdin"),
                 parsed.flag("not-stated"),
+                parsed.flag("login-wall"),
             ))
         }
         ("snapshot", "fetch") => {
