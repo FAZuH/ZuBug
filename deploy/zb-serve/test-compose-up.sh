@@ -23,13 +23,14 @@ BASE="http://127.0.0.1:$PORT"
 TASK_TEXT="task-text-marker-$$"
 PASSWORD="compose-test-password-$$"
 VNC_PASSWORD="compose-vnc-password-$$"
+PROJECT="zb-up-test-$$"
 
 compose() {
   env -i "PATH=$PATH" "HOME=${HOME:-/dev/null}" ${DOCKER_HOST:+"DOCKER_HOST=$DOCKER_HOST"} \
     "ZB_SERVE_IMAGE_TAG=$TAG" "ZB_SERVE_PORT=$PORT" \
     "ZB_SERVE_HUNTBROWSER_ALLOWED_HOST=127.0.0.1:$PORT" \
     "ZB_SERVE_LOGIN_BROWSER_HOSTS=203.0.113.10" \
-    docker compose --env-file /dev/null -p "zb-up-test-$$" -f "$SCRIPT_DIR/compose.yaml" "$@"
+    docker compose --env-file /dev/null -p "$PROJECT" -f "$SCRIPT_DIR/compose.yaml" "$@"
 }
 
 PUB_NET=""
@@ -100,7 +101,7 @@ wait_login_browser() {
 mkdir -p "$WORK"
 chmod 700 "$WORK"
 export -f compose
-export TAG PORT SCRIPT_DIR
+export TAG PORT SCRIPT_DIR PROJECT
 cat >"$WORK/zb-mcp" <<'EOF'
 #!/usr/bin/env bash
 compose exec -T -e ZB_LOGIN_BROWSER_CAP_MS=20000 zb-serve zb "$@"
