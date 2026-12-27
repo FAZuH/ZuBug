@@ -733,7 +733,27 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         });
         expect(res.status === 200 && res.data && res.data.campaign === null, `check-in ${name} status=${res.status} body=${JSON.stringify(res.data)}`);
       }
-      return "3 healthy machines, api " + apiVersion;
+      const budgets = await api("/api/budgets", {
+        method: "POST",
+        body: {
+          fleet: {},
+          machines: {
+            "hunt-box-1": { subagents: { limit: 2 } },
+            "hunt-box-2": { subagents: { limit: 2 } },
+            "hunt-box-3": { subagents: { limit: 2 } },
+          },
+        },
+      });
+      expect(
+        budgets.status === 200 &&
+          budgets.data &&
+          budgets.data.machines &&
+          budgets.data.machines["hunt-box-1"] &&
+          budgets.data.machines["hunt-box-1"].subagents &&
+          budgets.data.machines["hunt-box-1"].subagents.limit === 2,
+        `POST budgets status=${budgets.status} body=${JSON.stringify(budgets.data)}`,
+      );
+      return "3 healthy machines with subagent caps, api " + apiVersion;
     });
 
     // ----- desktop admin browser -----
