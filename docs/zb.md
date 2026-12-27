@@ -445,7 +445,8 @@ subject must exist.
   needs the server's login browser (JavaScript-rendered or login-gated) is
   fetched with `fetch_snapshot` `login: true` (CLI `zb snapshot fetch
   --login`): it renders in the login browser over CDP, allowlisted hosts only,
-  and refuses a visible password input (see "Login browser capture" below).
+  and refuses login walls: a visible password input, a visible username-first
+  login form or a login-wall redirect (see "Login browser capture" below).
   Any other page — JavaScript-rendered or login-gated — is rendered in the
   client's browser through `browse execute` (`browse_execute` MCP tool): it
   visits only the program's and platform's own pages, writes a `{text, html}`
@@ -599,9 +600,11 @@ page with no visible text, text or HTML over 8 MiB (not truncated), a missing
 HTTP status for the main document, or a non-2xx response or navigation error.
 The rendered-page check is a heuristic: closed shadow roots and cross-origin
 iframes are not inspected, and a public page with an email field or a "Sign
-in" link is not refused. Login captures save HTML with script elements,
-hidden input `value` attributes and CSRF/token `<meta>` tags removed; visible
-text extraction is unchanged.
+in" link is not refused. Login captures save HTML with script elements
+(including self-closing `<script/>`), `<textarea>` contents, hidden input
+`value` attributes, `on*` event-handler attributes and CSRF/token `<meta>`
+tags removed, and `iframe` `srcdoc` sanitized the same way; visible text
+extraction is unchanged.
 
 One capture runs at a time: captures serialize on a cross-process lock file
 under the store (`.locks/login-browser.lock`), wait up to 30 s, then fail
