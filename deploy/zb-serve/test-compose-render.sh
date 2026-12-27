@@ -30,6 +30,9 @@ HOSTILE_ENV=(
   "ZUBUG_MEMORY_TOKEN=/host/memory-token"
   "ZUBUG_MEMORY_SUMMARIZER_TOKEN=/host/memory-summarizer-token"
   "HUNTBROWSER_ALLOWED_HOST=/host/browser"
+  "ZB_LOGIN_BROWSER_CDP_URL=http://host:9222"
+  "ZB_LOGIN_BROWSER_HOSTS=host.example.test"
+  "LOGIN_BROWSER_VNC_PASSWORD_FILE=/host/vnc-password"
 )
 
 RELOCATED_ENV=(
@@ -51,6 +54,8 @@ RELOCATED_ENV=(
   "ZB_SERVE_OPTMEM_ALLOWED_HOST=memory.example.test"
   "ZB_SERVE_OPTMEM_UPSTREAM=optmem:9000"
   "ZB_SERVE_HUNTBROWSER_ALLOWED_HOST=browser.example.test"
+  "ZB_SERVE_LOGIN_BROWSER_CDP_URL=http://login-browser:9999"
+  "ZB_SERVE_LOGIN_BROWSER_HOSTS=login.example.test"
 )
 
 check_config() {
@@ -66,6 +71,7 @@ env = svc["environment"]
 
 if mode == "default":
     assert "optmem" not in cfg["services"], f"{mode}: optional optmem is on by default"
+    assert "login-browser" not in cfg["services"], f"{mode}: optional login-browser is on by default"
     expected_env = {
         "ZUBUG_DATA": "/data",
         "ZUBUG_CONFIG_DIR": "",
@@ -78,6 +84,8 @@ if mode == "default":
         "ZUBUG_SERVE_TOKEN_FILE": "",
         "ZUBUG_SERVE_BIND": "0.0.0.0",
         "ZUBUG_SERVE_PORT": "7700",
+        "ZB_LOGIN_BROWSER_CDP_URL": "http://login-browser:9223",
+        "ZB_LOGIN_BROWSER_HOSTS": "",
     }
     expected_image = "zb-serve:dev"
     expected_target = "/data"
@@ -90,6 +98,8 @@ if mode == "default":
         "OPTMEM_ALLOWED_HOST": "",
     }
     expected_huntbrowser_host = ""
+    expected_login_cdp_url = "http://login-browser:9223"
+    expected_login_hosts = ""
 elif mode == "relocated":
     expected_env = {
         "ZUBUG_DATA": "/srv/zb-data",
@@ -103,6 +113,8 @@ elif mode == "relocated":
         "ZUBUG_SERVE_TOKEN_FILE": "/srv/serve-token",
         "ZUBUG_SERVE_BIND": "127.0.0.1",
         "ZUBUG_SERVE_PORT": "7800",
+        "ZB_LOGIN_BROWSER_CDP_URL": "http://login-browser:9999",
+        "ZB_LOGIN_BROWSER_HOSTS": "login.example.test",
     }
     expected_image = "zb-serve:relocated"
     expected_target = "/srv/zb-data"
@@ -115,6 +127,8 @@ elif mode == "relocated":
         "OPTMEM_ALLOWED_HOST": "memory.example.test",
     }
     expected_huntbrowser_host = "browser.example.test"
+    expected_login_cdp_url = "http://login-browser:9999"
+    expected_login_hosts = "login.example.test"
 else:
     raise SystemExit(f"unknown mode: {mode}")
 
@@ -151,10 +165,12 @@ assert proxy["environment"] == {
     "ZB_UPSTREAM": f"zb-serve:{published}",
     "ZB_OPTMEM_UPSTREAM": expected_optmem_upstream,
 }, f"{mode}: unexpected proxy environment {proxy['environment']!r}"
-assert set(proxy.get("networks", {})) == {"default", "huntbrowser-proxy"}, (
+assert set(proxy.get("networks", {})) == {"default", "huntbrowser-proxy", "login-view"}, (
     f"{mode}: proxy networks {proxy.get('networks')!r}"
 )
-assert set(svc.get("networks", {})) == {"default"}, f"{mode}: zb-serve networks {svc.get('networks')!r}"
+assert set(svc.get("networks", {})) == {"default", "login-cdp"}, (
+    f"{mode}: zb-serve networks {svc.get('networks')!r}"
+)
 
 huntbrowser = cfg["services"]["huntbrowser"]
 assert huntbrowser.get("image") == f"zb-huntbrowser:{expected_image.split(':', 1)[1]}", (
@@ -187,7 +203,7 @@ assert egress.get("image") == f"zb-egress-proxy:{expected_image.split(':', 1)[1]
     f"{mode}: egress-proxy image {egress.get('image')!r}"
 )
 assert "profiles" not in egress, f"{mode}: egress-proxy is optional {egress.get('profiles')!r}"
-assert set(egress.get("networks", {})) == {"huntbrowser-egress", "egress"}, (
+assert set(egress.get("networks", {})) == {"huntbrowser-egress", "login-egress", "egress"}, (
     f"{mode}: egress-proxy networks {egress.get('networks')!r}"
 )
 assert "ports" not in egress, f"{mode}: egress-proxy publishes a port {egress['ports']!r}"
@@ -203,7 +219,7 @@ assert egress.get("pids_limit") == 128, f"{mode}: egress-proxy pids_limit {egres
 assert "volumes" not in egress, f"{mode}: egress-proxy mounts {egress.get('volumes')!r}"
 
 networks = cfg["networks"]
-for name in ("huntbrowser-proxy", "huntbrowser-egress"):
+for name in ("huntbrowser-proxy", "huntbrowser-egress", "login-cdp", "login-view", "login-egress"):
     network = networks[name]
     assert network.get("internal") is True, f"{mode}: {name} is not internal {network!r}"
     assert network.get("driver_opts") == {
@@ -229,6 +245,32 @@ if mode == "relocated":
         f"{mode}: optmem volumes {optmem.get('volumes')!r}"
     )
     assert "optmem-data" in cfg.get("volumes", {}), f"{mode}: optmem-data volume missing"
+    login = cfg["services"]["login-browser"]
+    assert login.get("profiles") == ["login-browser"], f"{mode}: login-browser profile {login.get('profiles')!r}"
+    assert login.get("image") == "zb-login-browser:relocated", f"{mode}: login-browser image {login.get('image')!r}"
+    assert set(login.get("networks", {})) == {"login-cdp", "login-view", "login-egress"}, (
+        f"{mode}: login-browser networks {login.get('networks')!r}"
+    )
+    assert "ports" not in login, f"{mode}: login-browser publishes a port {login['ports']!r}"
+    assert login.get("read_only") is True, f"{mode}: login-browser is writable"
+    assert login.get("cap_drop") == ["ALL"], f"{mode}: login-browser cap_drop {login.get('cap_drop')!r}"
+    assert login.get("security_opt") == ["no-new-privileges:true"], (
+        f"{mode}: login-browser security_opt {login.get('security_opt')!r}"
+    )
+    assert login.get("mem_limit") == str(768 * 1024 * 1024), (
+        f"{mode}: login-browser mem_limit {login.get('mem_limit')!r}"
+    )
+    assert login.get("pids_limit") == 512, f"{mode}: login-browser pids_limit {login.get('pids_limit')!r}"
+    assert login.get("shm_size") == str(512 * 1024 * 1024), (
+        f"{mode}: login-browser shm_size {login.get('shm_size')!r}"
+    )
+    login_volumes = login.get("volumes") or []
+    assert len(login_volumes) == 1, f"{mode}: login-browser volumes {login.get('volumes')!r}"
+    assert (login_volumes[0].get("source"), login_volumes[0].get("target")) == ("login-profile", "/config"), (
+        f"{mode}: login-browser volumes {login.get('volumes')!r}"
+    )
+    assert "login-profile" in cfg.get("volumes", {}), f"{mode}: login-profile volume missing"
+    assert "environment" not in login, f"{mode}: login-browser environment {login.get('environment')!r}"
 assert board.get("network_mode") == "none", f"{mode}: board has a network {board!r}"
 socket = [(name, v) for name, one in cfg["services"].items() for v in one.get("volumes", []) if v["source"] == "board-socket"]
 assert sorted(name for name, _ in socket) == ["board", "proxy"], f"{mode}: who mounts the board socket {socket!r}"
@@ -251,8 +293,8 @@ for label in clean polluted relocated; do
       check_config default "$json"
       ;;
     relocated)
-      json=$("${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" --profile optmem config --format json)
-      "${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" --profile optmem config -q
+      json=$("${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" --profile optmem --profile login-browser config --format json)
+      "${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" --profile optmem --profile login-browser config -q
       check_config relocated "$json"
       ;;
   esac

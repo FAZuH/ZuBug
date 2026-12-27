@@ -563,7 +563,9 @@ and if that also fails nothing is saved.
 
 `fetch_snapshot` with `login: true` (CLI `zb snapshot fetch --login`) renders
 the page in the server's login browser over CDP and saves its visible text and
-HTML. It is configured only by the zb server process environment:
+HTML. The compose deployment runs it as the optional `login-browser` service
+(see [deploy/zb-serve/README.md](../deploy/zb-serve/README.md#the-login-browser)).
+It is configured only by the zb server process environment:
 
 - `ZB_LOGIN_BROWSER_CDP_URL`: the browser's CDP HTTP base URL (for example
   `http://127.0.0.1:9222`). Plain `http://`/`ws://` only; no TLS.

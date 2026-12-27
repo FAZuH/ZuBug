@@ -7,19 +7,23 @@
 - `huntbrowser` runs Playwright MCP with Chromium (`huntbrowser/`) at
   `/huntbrowser/`.
 - `egress-proxy` runs the filtering forward proxy (`egress-proxy/`) that is
-  `huntbrowser`'s only way out.
+  `huntbrowser`'s and `login-browser`'s only way out.
 - `proxy` (`proxy/`, Caddy with its `Caddyfile` inside) holds the only published
   port.
 
-An optional sixth service, `optmem`, is off unless the `optmem` profile is
-enabled (`docker compose --profile optmem up -d`); it serves per-program agent
-memory at `/memory/` through the same proxy. See
-[OptMem memory service](#optmem-memory-service).
+Two optional services are off unless their profile is enabled: `optmem`
+(`docker compose --profile optmem up -d`) serves per-program agent memory at
+`/memory/` through the same proxy, see
+[OptMem memory service](#optmem-memory-service); `login-browser`
+(`docker compose --profile login-browser up -d`) is the operator's headed
+Chromium for `zb snapshot fetch --login` and the remote view at
+`/login-browser/`, see [The login browser](#the-login-browser).
 
 The `zb-serve` image alone still works without the others. It then has no
 board, no clean browser, and nothing serves `/memory/` unless the proxy is
 running; with the proxy but no optmem, the proxy answers `/memory/` with `502`.
-With the proxy but no `huntbrowser`, `/huntbrowser/` answers `502`.
+With the proxy but no `huntbrowser`, `/huntbrowser/` answers `502`; with the
+proxy but no `login-browser`, `/login-browser/` answers `502`.
 
 The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
 web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`), plugin routes
@@ -90,6 +94,8 @@ regardless of the host shell:
 | `ZB_SERVE_OPTMEM_ALLOWED_HOST` | `OPTMEM_ALLOWED_HOST` (optmem) | empty (add the public Host behind the proxy) |
 | `ZB_SERVE_OPTMEM_UPSTREAM` | `ZB_OPTMEM_UPSTREAM` (proxy) | `optmem:8787` |
 | `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` | `HUNTBROWSER_ALLOWED_HOST` (huntbrowser) | empty (add the public Host behind the proxy) |
+| `ZB_SERVE_LOGIN_BROWSER_CDP_URL` | `ZB_LOGIN_BROWSER_CDP_URL` (zb-serve) | `http://login-browser:9223` |
+| `ZB_SERVE_LOGIN_BROWSER_HOSTS` | `ZB_LOGIN_BROWSER_HOSTS` (zb-serve) | empty (comma-separated allowlist; empty refuses every login capture) |
 
 Discord notifications use `server.origin` as the public link origin and a
 `0600` webhook file (`server.webhook_file`, `ZUBUG_SERVE_WEBHOOK_FILE`,
@@ -100,8 +106,9 @@ most four sends in flight and drops logged without the URL. Unset means no
 message.
 
 `ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tags
-`zb-serve:<tag>`, `zb-board:<tag>`, `zb-proxy:<tag>`, `zb-huntbrowser:<tag>`
-and `zb-egress-proxy:<tag>` and is not passed into the containers.
+`zb-serve:<tag>`, `zb-board:<tag>`, `zb-proxy:<tag>`, `zb-huntbrowser:<tag>`,
+`zb-egress-proxy:<tag>` and `zb-login-browser:<tag>` and is not passed into the
+containers.
 `ZB_SERVE_BIND` (default `127.0.0.1`) selects only the host publish address;
 the published host port is `${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}`.
 The named volume `data` is mounted at `ZUBUG_DATA`
@@ -147,29 +154,34 @@ this build.
 
 ## Your own compose file
 
-A release publishes five images. Always run all five at the same version:
+A release publishes six images. Always run all six at the same version:
 
 - `ghcr.io/fazuh/zubug-serve`
 - `ghcr.io/fazuh/zubug-board`
 - `ghcr.io/fazuh/zubug-proxy`
 - `ghcr.io/fazuh/zubug-huntbrowser`
 - `ghcr.io/fazuh/zubug-egress-proxy`
+- `ghcr.io/fazuh/zubug-login-browser`
 
 | Container | Settings | Volumes | Network and port |
 |---|---|---|---|
 | `zb-serve` | as described above | `data` at `/data` | no published port; listens on `0.0.0.0` |
 | `board` | none | `board-data` at `/data`, `board-socket` at `/run/board` | `network_mode: none` |
 | `huntbrowser` | `HUNTBROWSER_ALLOWED_HOST` (the public Host behind the proxy) | none | `huntbrowser-proxy` and `huntbrowser-egress` only; no published port |
-| `egress-proxy` | none | none | `huntbrowser-egress` and `egress`; no published port |
-| `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve` and `huntbrowser` |
+| `egress-proxy` | none | none | `huntbrowser-egress`, `login-egress` and `egress`; no published port |
+| `login-browser` | `ZB_LOGIN_BROWSER_HOSTS` on `zb-serve` (the allowlist) | `login-profile` at `/config` | `login-cdp`, `login-view` and `login-egress` only; no published port |
+| `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve`, `huntbrowser` and `login-browser` |
 
-A backup has to include the new volume `board-data`, and `optmem-data` when
-the optional OptMem service is enabled, see below. `huntbrowser` and
-`egress-proxy` keep no data.
+A backup has to include the new volume `board-data`, `login-profile` when the
+optional login browser is enabled, and `optmem-data` when the optional OptMem
+service is enabled, see below. `huntbrowser` and `egress-proxy` keep no data.
 
 Add these services to a file that has `zb-serve`, remove the `ports` of
 `zb-serve`, and set `ZUBUG_VERSION` to the release and `ZUBUG_HOST` to the
-public Host:
+public Host. The snippet covers the default services; when you enable the
+login browser, also add `login-browser` with the `login-cdp`, `login-view` and
+`login-egress` networks and the `login-profile` volume (see
+[The login browser](#the-login-browser)):
 
 ```yaml
 services:
@@ -294,10 +306,11 @@ volumes:
 
 The internal networks need Docker Engine 28.0 or newer (`gateway_mode_*:
 isolated`). The browser's only egress is `egress-proxy` over
-`huntbrowser-egress`, and it has no route to the internet, private networks,
-the host, `zb-serve`, `board` or `proxy`. A process in the `huntbrowser`
-container can also reach `proxy` (Caddy) on `huntbrowser-proxy`; it has no
-direct route to `zb-serve`, `board`, the host or the internet.
+`huntbrowser-egress`: it reaches the internet only through that filtering
+proxy, and has no direct route to the internet, private networks, the host,
+`zb-serve`, `board` or `proxy`. A process in the `huntbrowser` container can
+also reach `proxy` (Caddy) on `huntbrowser-proxy`; it has no direct route to
+`zb-serve`, `board`, the host or the internet.
 
 To enable optional agent memory, also copy the `optmem` service and
 `optmem-data` volume from `compose.yaml`, build `zb-optmem` locally from
@@ -594,12 +607,13 @@ to the host check.
 (with `proxy`) and `huntbrowser-egress` (with `egress-proxy`). It has no
 published port and no host mount. The browser itself reaches only
 `egress-proxy`: Playwright sends all browser traffic through it, and
-`egress-proxy` denies private destinations, so the browser cannot reach the
-internet, private networks, the host, `zb-serve`, `board` or `proxy`. Any
-process in the `huntbrowser` container can also reach `proxy` (Caddy) on
-`huntbrowser-proxy`; Caddy answers `/api/health` publicly and `401`/`403` for
-every other path without credentials. It has no direct route to `zb-serve`,
-`board`, the host or the internet.
+`egress-proxy` denies private destinations, so the browser reaches the
+internet only through that filtering proxy and has no direct route to private
+networks, the host, `zb-serve`, `board` or `proxy`. Any process in the
+`huntbrowser` container can also reach `proxy` (Caddy) on `huntbrowser-proxy`;
+Caddy answers `/api/health` publicly and `401`/`403` for every other path
+without credentials. It has no direct route to `zb-serve`, `board`, the host
+or the internet.
 
 `egress-proxy` is a filtering forward proxy that resolves the target hostname,
 checks every resolved address, and connects to the checked IP (no re-resolve).
@@ -624,6 +638,98 @@ ZuBug server token used by `zb mcp connect --http` / `zb mcp proxy`:
 with `Authorization: Bearer {file:<token>}` and `oauth: false`. No new token
 is needed. If `huntbrowser` is down, `/huntbrowser/` answers `502`; if
 `egress-proxy` is down, the browser cannot reach any site.
+
+## The login browser
+
+`login-browser` is a headed Chromium on Xvfb with a noVNC view, used by
+`zb snapshot fetch --login` (MCP `fetch_snapshot` with `login: true`) to
+capture pages that need the operator's logged-in session. It is off unless
+the `login-browser` profile is enabled, and the default compose render has no
+`login-browser` service. It builds from `deploy/zb-serve/login-browser/` into
+`zb-login-browser:<tag>`; nothing is published to the host.
+
+`zb-serve` reaches CDP at `ZB_LOGIN_BROWSER_CDP_URL` (default
+`http://login-browser:9223`; headed Chromium binds CDP to loopback, so the
+container forwards `9223` on the `login-cdp` interface to `127.0.0.1:9222`).
+`ZB_LOGIN_BROWSER_HOSTS` is the comma-separated allowlist of hosts the capture
+may open (exact host or leading-dot suffix, port ignored). Empty refuses every
+login capture.
+
+The view is at `/login-browser/` through `proxy`. `proxy` asks `zb serve`
+(`GET /api/auth/check`) before it passes a request on:
+
+| Caller | May |
+|---|---|
+| the admin web login cookie | open the view |
+| the ZuBug bearer token | nothing: `403` (the agent token must not open the view) |
+| a reviewer web login cookie | nothing: `/api/auth/check` answers `403` |
+| neither | nothing: `401` |
+
+`proxy` strips `Authorization` and `Cookie` before the request reaches
+`login-browser`, so the browser never sees the ZuBug token or cookie. The view
+is protected by the VNC password in `/config/vnc-password` (mode `0600`, first
+line, never empty or `secret`); the container refuses to start without it.
+
+`login-browser` is attached only to the internal networks `login-cdp` (with
+`zb-serve`), `login-view` (with `proxy`) and `login-egress` (with
+`egress-proxy`). CDP is reachable only by `zb-serve` on `login-cdp`; the view
+only by `proxy` on `login-view`; the internet only through `egress-proxy` on
+`login-egress`. It has no published port and no host mount. The container is
+read-only with `/tmp` as tmpfs, `cap_drop: ALL`, `no-new-privileges:true`,
+`mem_limit: 768m`, `pids_limit: 512` and `shm_size: 512m`.
+
+Setup, with the defaults from this directory (seed the password file before
+the first start; the seed runs as the image's user, which owns `/config`):
+
+    (umask 077; openssl rand -hex 16 > vnc-password)
+    docker compose --profile login-browser build login-browser
+    docker compose --profile login-browser run --rm --no-deps -T --entrypoint sh login-browser -c \
+      'set -e; rm -f /config/vnc-password; umask 077; cat > /config/vnc-password' \
+      < vnc-password
+    rm -f vnc-password
+
+Put `ZB_SERVE_LOGIN_BROWSER_HOSTS=<host>[,<host>...]` in `.env` (or the
+environment), then:
+
+    docker compose --profile login-browser up -d --build
+
+Open `https://<public-host>/login-browser/` with the admin login, sign in to
+the target site in the view, and leave the session open. The profile volume
+`login-profile` at `/config` keeps the cookies across restarts and upgrades.
+If `login-browser` is down, `/login-browser/` answers `502` and
+`fetch_snapshot --login` fails closed; if `egress-proxy` is down, the browser
+cannot reach any site.
+
+Back up the `login-profile` volume with the service stopped, so Chromium
+flushes its profile:
+
+    docker compose --profile login-browser stop login-browser
+    (umask 077; docker compose --profile login-browser run --rm --no-deps -T --entrypoint sh login-browser -c \
+      'set -e; cd /config; tar -cf - .' > login-profile-backup.tar)
+
+Restore replaces the profile and password file, then starts the service:
+
+    docker compose --profile login-browser stop login-browser
+    docker compose --profile login-browser run --rm --no-deps -T --entrypoint sh login-browser -c \
+      'set -e; cd /config; find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +; tar -xf -; chmod 600 vnc-password' \
+      < login-profile-backup.tar
+    docker compose --profile login-browser start login-browser
+
+`login-profile-backup.tar` contains the VNC password and the site cookies;
+keep it mode `0600` and treat it as a secret. `docker compose --profile
+login-browser down -v` deletes the `login-profile` volume.
+
+Upgrade and rollback: stop `login-browser`, pull or load the new
+`ghcr.io/fazuh/zubug-login-browser:<version>` image, and start it again with
+the same `login-profile` volume; the profile and password file stay. To roll
+back, start the previous image tag with the same volume. Keep `zb-serve` and
+`login-browser` at the same release version.
+
+To add it to your own compose file, copy the `login-browser` service, the
+`login-cdp`, `login-view` and `login-egress` networks and the `login-profile`
+volume from `compose.yaml`, add `login-cdp` to `zb-serve`, `login-view` to
+`proxy`, `login-egress` to `egress-proxy`, and set
+`ZB_LOGIN_BROWSER_CDP_URL` and `ZB_LOGIN_BROWSER_HOSTS` on `zb-serve`.
 
 ## Back up and restore the board
 

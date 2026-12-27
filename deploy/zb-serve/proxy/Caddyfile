@@ -1,6 +1,6 @@
-# The proxy of compose.yaml: /board/ goes to the board and /huntbrowser/ to the
-# clean browser once `zb serve` has let the caller in, everything else goes to
-# `zb serve`.
+# The proxy of compose.yaml: /board/ goes to the board, /huntbrowser/ to the
+# clean browser and /login-browser/ to the login browser view once `zb serve`
+# has let the caller in, everything else goes to `zb serve`.
 {
 	admin off
 	auto_https off
@@ -64,6 +64,31 @@
 			reverse_proxy huntbrowser:8931 {
 				header_up -Authorization
 				header_up -Cookie
+			}
+		}
+
+		# The login browser view for the operator only. The agent bearer token
+		# must not open it; the browser never sees the ZuBug token or cookie.
+		@login_browser_bare path /login-browser
+		redir @login_browser_bare /login-browser/{?query} 308
+
+		handle_path /login-browser/* {
+			forward_auth {$ZB_UPSTREAM} {
+				uri /api/auth/check?
+				copy_headers x-zubug-role
+			}
+			@not_operator not header X-ZuBug-Role operator
+			respond @not_operator 403
+			reverse_proxy login-browser:6080 {
+				header_up -Authorization
+				header_up -Cookie
+				flush_interval -1
+				transport http {
+					dial_timeout 10s
+					response_header_timeout 0
+					read_timeout 0
+					write_timeout 0
+				}
 			}
 		}
 

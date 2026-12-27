@@ -2,7 +2,15 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
 import net from "node:net"
-import { connectToChecked, createProxyServer, isDeniedAddress, splitHostPort } from "./proxy.mjs"
+import {
+  connectToChecked,
+  createProxyServer,
+  formatIPv6Hex,
+  isDenied,
+  isDeniedAddress,
+  parseIPv6Gateways,
+  splitHostPort,
+} from "./proxy.mjs"
 
 test("denies private, CGNAT, loopback, link-local, unspecified, multicast and IPv6 equivalents", () => {
   const denied = [
@@ -62,6 +70,34 @@ test("allows public addresses", () => {
   for (const address of allowed) {
     assert.equal(isDeniedAddress(address), false, address)
   }
+})
+
+test("parses IPv6 default gateways from /proc/net/ipv6_route", () => {
+  const table = [
+    "26064700470000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000002 00000000 00000001     eth0",
+    "00000000000000000000000000000000 00 00000000000000000000000000000000 00 26064700470000000000000000000001 00000400 00000001 00000000 00000003     eth0",
+    "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo",
+    "fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0",
+  ].join("\n")
+  assert.deepEqual([...parseIPv6Gateways(table)], ["2606:4700:4700::1"])
+  assert.equal(formatIPv6Hex("00000000000000000000000000000001"), "::1")
+  assert.equal(formatIPv6Hex("00000000000000000000000000000000"), "::")
+  assert.equal(formatIPv6Hex("26064700470000000000000000000001"), "2606:4700:4700::1")
+})
+
+test("denies a gateway address even when it is public", () => {
+  const gateways = new Set(["2606:4700:4700::1"])
+  assert.equal(isDenied("2606:4700:4700::1", gateways, new Set()), true)
+  assert.equal(isDenied("203.0.113.10", gateways, new Set()), false)
+})
+
+test("denies non-canonical IPv6 gateway and local addresses", () => {
+  const gateways = new Set(["2606:4700:4700::1"])
+  assert.equal(isDenied("2606:4700:4700:0:0:0:0:1", gateways, new Set()), true)
+  assert.equal(isDenied("2606:4700:4700:0000:0000:0000:0000:0001", gateways, new Set()), true)
+  const locals = new Set(["2606:4700:4700::2"])
+  assert.equal(isDenied("2606:4700:4700:0:0:0:0:2", new Set(), locals), true)
+  assert.equal(isDenied("2606:4700:4700::1", new Set(["2606:4700:4700:0:0:0:0:1"]), new Set()), true)
 })
 
 test("splitHostPort handles IPv6 and hostnames", () => {
