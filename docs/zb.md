@@ -2064,9 +2064,15 @@ A new `boot_id` (including the first one) frees that machine's slots and marks
 its older pending permissions and questions `stale`; `needs_you` stays.
 Sessions
 reported when the machine has no campaign are stored outside any campaign and
-replaced on its next check-in. Every write is safe to repeat:
-sessions merge by maximum token fields and the latest `counts`/role/state,
-findings dedupe by ref, and listing slots renews them.
+replaced on its next check-in. The plugin lists only sessions that are new or
+changed since the last successful check-in that carried them, at most 4096 per
+check-in (roots and running sessions first); it sends every session again after
+a failed check-in, a campaign change, every 5 minutes and after a restart. A
+session counts as sent only when the check-in succeeded for the campaign it was
+sent for and the session did not change in flight; an ended session is marked
+reported only after a check-in carried its `ended` state. Every write is safe
+to repeat: sessions merge by maximum token fields and the latest
+`counts`/role/state, findings dedupe by ref, and listing slots renews them.
 
 `PUT /plugin/slots/<slot>` takes
 `{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers

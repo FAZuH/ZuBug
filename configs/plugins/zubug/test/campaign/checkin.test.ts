@@ -132,7 +132,7 @@ describe("check-in", () => {
     await harness.context("ses_poc")
     await harness.tick()
 
-    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_hunter", "ses_poc"])
+    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_poc", "ses_hunter"])
   })
 
   test("tokens are the running totals in the server's names, and never go down", async () => {
@@ -167,8 +167,227 @@ describe("check-in", () => {
 
     expect(delivered.sessions.at(-1)).toMatchObject({ session: "ses_hunter", state: "ended" })
     expect(delivered.findings).toEqual(["example-platform/example-program/idor-export"])
-    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc"])
+    expect(harness.server.last().sessions).toEqual([])
     expect(harness.server.last().findings).toEqual([])
+  })
+
+  test("sends only new or changed sessions", async () => {
+    const harness = await startCampaign()
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
+    await harness.tick()
+    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_hunter"])
+
+    await harness.tick()
+    expect(harness.server.last().sessions).toEqual([])
+
+    harness.sessions.get("ses_hunter")!.tokens = { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 } }
+    await harness.tick()
+    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_hunter"])
+
+    await harness.end("ses_hunter")
+    await harness.tick()
+    expect(harness.server.last().sessions).toEqual([
+      expect.objectContaining({ session: "ses_hunter", state: "ended" }),
+    ])
+  })
+
+  test("a failed check-in resends every session", async () => {
+    const harness = await startCampaign()
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
+    await harness.tick()
+    harness.server.mode.status = "down"
+    await harness.tick()
+    harness.server.mode.status = "up"
+
+    await harness.tick()
+
+    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_hunter"])
+  })
+
+  test("a campaign change resends every session when it returns", async () => {
+    const harness = await startCampaign()
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
+    await harness.tick()
+    harness.server.mode.campaign = { ...CAMPAIGN_BASE, id: "c-4", task_label: "campaign=c-4" }
+    await harness.tick()
+    harness.server.mode.campaign = CAMPAIGN_BASE
+    await harness.tick()
+
+    await harness.tick()
+
+    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_hunter"])
+  })
+
+  test.each([
+    ["no campaign", null],
+    ["a different campaign", { ...CAMPAIGN_BASE, id: "c-4", task_label: "campaign=c-4" }],
+  ])("a response naming %s does not mark an ended session reported", async (_name, answer) => {
+    const harness = await startCampaign()
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
+    await harness.tick()
+    await harness.end("ses_hunter")
+    harness.server.mode.campaign = answer
+    await harness.tick()
+    expect(harness.server.last().sessions).toEqual([
+      expect.objectContaining({ session: "ses_hunter", state: "ended" }),
+    ])
+    harness.server.mode.campaign = CAMPAIGN_BASE
+    await harness.tick()
+
+    await harness.tick()
+
+    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_hunter"])
+  })
+
+  test("every 5 minutes every session is sent again", async () => {
+    const harness = await startCampaign()
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
+    await harness.tick()
+    await harness.tick()
+    expect(harness.server.last().sessions).toEqual([])
+
+    harness.clock.now += 5 * 60_000
+    await harness.tick()
+
+    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_hunter"])
+  })
+
+  test("an ended session that changes while its check-in is in flight is sent again", async () => {
+    const harness = await startCampaign()
+    const foreman = await harness.foreman()
+    await harness.spawn(foreman, "ses_hunter")
+    await harness.tick()
+    await harness.end("ses_hunter")
+    let release!: () => void
+    harness.server.mode.checkInGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const ticking = harness.tick()
+    while (harness.server.checkIns.length < 3) await Bun.sleep(5)
+    await harness.event("session.usage.updated", {
+      sessionID: "ses_hunter",
+      tokens: { input: 50, output: 5, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    release()
+    await ticking
+    harness.server.mode.checkInGate = undefined
+
+    await harness.tick()
+
+    expect(harness.server.last().sessions).toEqual([
+      expect.objectContaining({
+        session: "ses_hunter",
+        state: "ended",
+        tokens: expect.objectContaining({ input: 50, output: 5 }),
+      }),
+    ])
+  })
+
+  const session = (overrides: Record<string, unknown> = {}) => ({
+    role: "member",
+    parent: "ses_orc",
+    agent: "hunter",
+    campaign: "c-3",
+    counts: true,
+    tokens: { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 },
+    ...overrides,
+  })
+  const seed = async (sessions: Record<string, unknown>) => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    await first.stop()
+    const key = stateKey(storage)
+    storage.data.set(key, { ...(storage.data.get(key) as object), sessions })
+    const again = await startCampaign(server, { storage, project: first.project })
+    return { server, again }
+  }
+
+  test("more than 4096 sessions are sent over check-ins with none lost", async () => {
+    const sessions = Object.fromEntries(
+      Array.from({ length: 4097 }, (_, index) => [`ses_${index}`, session()]),
+    )
+    const { server, again } = await seed(sessions)
+
+    await again.tick()
+    const firstBatch = server.last().sessions
+    await again.tick()
+    const secondBatch = server.last().sessions
+
+    expect(firstBatch).toHaveLength(4096)
+    expect(secondBatch).toHaveLength(1)
+    const sent = [...firstBatch, ...secondBatch].map((one) => one.session)
+    expect(new Set(sent).size).toBe(4097)
+    expect(sent).toContain("ses_0")
+    expect(sent).toContain("ses_4096")
+  })
+
+  test("roots and running sessions come first in a batch", async () => {
+    const sessions = Object.fromEntries(
+      Array.from({ length: 4097 }, (_, index) => [`ses_${index}`, session()]),
+    )
+    sessions["ses_coord"] = session({ role: "coordinator", parent: undefined, agent: undefined, counts: false })
+    sessions["ses_orc"] = session({ role: "orchestrator", parent: undefined, agent: undefined, counts: false })
+    const { server, again } = await seed(sessions)
+    await again.run("ses_4096")
+
+    await again.tick()
+
+    const batch = server.last().sessions
+    expect(batch).toHaveLength(4096)
+    expect(batch.slice(0, 3).map((one) => one.session)).toEqual(["ses_coord", "ses_orc", "ses_4096"])
+  })
+
+  test("an ended session is reported only after a check-in carries it", async () => {
+    const sessions = Object.fromEntries(
+      Array.from({ length: 4096 }, (_, index) => [`ses_${index}`, session()]),
+    )
+    sessions["ses_ended"] = session({ ended: true })
+    const { server, again } = await seed(sessions)
+
+    await again.tick()
+    expect(server.last().sessions.map((one) => one.session)).not.toContain("ses_ended")
+    await again.tick()
+    expect(server.last().sessions).toEqual([expect.objectContaining({ session: "ses_ended", state: "ended" })])
+    await again.tick()
+    expect(server.last().sessions).toEqual([])
+  })
+
+  test("a full resend in progress is not restarted by the 5 minute timer", async () => {
+    const sessions = Object.fromEntries(
+      Array.from({ length: 4097 }, (_, index) => [`ses_${index}`, session()]),
+    )
+    const { server, again } = await seed(sessions)
+
+    await again.tick()
+    expect(server.last().sessions).toHaveLength(4096)
+    again.clock.now += 5 * 60_000
+    await again.tick()
+
+    expect(server.last().sessions).toHaveLength(1)
+  })
+
+  test("a change during a full resend is sent with the rest", async () => {
+    const sessions = Object.fromEntries(
+      Array.from({ length: 4097 }, (_, index) => [`ses_${index}`, session()]),
+    )
+    const { server, again } = await seed(sessions)
+
+    await again.tick()
+    expect(server.last().sessions).toHaveLength(4096)
+    again.sessions.set("ses_0", { tokens: { input: 7, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } })
+    await again.tick()
+
+    const second = server.last().sessions.map((one) => one.session)
+    expect(second).toHaveLength(2)
+    expect(second).toContain("ses_0")
+    expect(second).toContain("ses_4096")
   })
 
   const findingCases: Array<{

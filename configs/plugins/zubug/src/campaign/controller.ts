@@ -3,7 +3,7 @@
 import { asRecord } from "../json.js"
 import type { FormDomainLike, PermissionDomainLike } from "../server.js"
 import type { CampaignClient } from "./client.js"
-import { budgetTokens, countedTokens, effectiveStop, nextDelay } from "./limits.js"
+import { countedTokens, effectiveStop, nextDelay } from "./limits.js"
 import { raiseTokens, type Answer, type Campaign, type CheckIn, type Ready, type SessionReport, type Stop } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
 import { createRequestFlow, type BoardActions } from "./request-flow.js"
@@ -14,6 +14,8 @@ import type { CampaignSession, CampaignState } from "./state.js"
 const WARN_REPEAT_MS = 60_000
 /** A slot of a session that sits idle with nothing running is freed after this. */
 const IDLE_SLOT_MS = 60_000
+/** Every session is sent again at least this often, in case the server lost them. */
+const FULL_RESEND_MS = 5 * 60_000
 
 /** Tools other than `subagent` that start work in another session, where no budget applies. */
 const SESSION_TOOLS = new Set([
@@ -88,6 +90,11 @@ function findingRef(given: string, result: unknown): string {
 export function createController(deps: ControllerDeps) {
   const { state, runtime, registry, client, session, now, persist } = deps
   const loadedAt = now()
+  /** Fingerprint of the last report the server accepted for each session. */
+  const delivered = new Map<string, string>()
+  /** Whether a full resend is still on its way. */
+  let resending = true
+  let resentAt = loadedAt
   // Not synced until a check-in succeeds: persisted limits and stops apply from the first hook.
   let online = false
   /** Whether the last failure was already logged. */
@@ -138,6 +145,33 @@ export function createController(deps: ControllerDeps) {
     let found = runtime.runs.get(sessionID)
     if (!found) runtime.runs.set(sessionID, (found = { running: false, ends: 0, at: loadedAt }))
     return found
+  }
+
+  const reportOf = (sessionID: string, entry: CampaignSession): SessionReport => ({
+    session: sessionID,
+    parent: entry.parent ?? null,
+    role: entry.role === "member" ? (entry.agent ?? "subagent") : entry.role,
+    state: entry.ended ? "ended" : run(sessionID).running ? "running" : "idle",
+    counts: entry.counts,
+    tokens: entry.tokens,
+  })
+
+  const fingerprint = (report: SessionReport): string =>
+    JSON.stringify([
+      report.parent,
+      report.role,
+      report.state,
+      report.counts,
+      report.tokens.input,
+      report.tokens.output,
+      report.tokens.reasoning,
+      report.tokens.cache_read,
+      report.tokens.cache_write,
+    ])
+
+  const resendAll = (): void => {
+    delivered.clear()
+    resending = true
   }
 
   /** Work of its own that will wake the session again: a background shell or a subagent holding a slot. */
@@ -407,6 +441,7 @@ export function createController(deps: ControllerDeps) {
         if (Object.keys(roots).length === 0) delete state.roots[campaign]
       }
       delete state.sessions[sessionID]
+      delivered.delete(sessionID)
       runtime.runs.delete(sessionID)
       await flow.sessionDeleted(sessionID)
       return persist()
@@ -572,18 +607,20 @@ export function createController(deps: ControllerDeps) {
   }
 
   const build = async (): Promise<CheckIn> => {
+    if (!resending && now() - resentAt >= FULL_RESEND_MS) resendAll()
     const listed = Object.entries(state.sessions).filter(
       ([, entry]) => current(entry) && !(entry.ended && entry.reported),
     )
     await Promise.all(listed.map(([sessionID]) => registry.refresh(sessionID)))
-    const sessions: SessionReport[] = listed.map(([sessionID, entry]) => ({
-      session: sessionID,
-      parent: entry.parent ?? null,
-      role: entry.role === "member" ? (entry.agent ?? "subagent") : entry.role,
-      state: entry.ended ? "ended" : run(sessionID).running ? "running" : "idle",
-      counts: entry.counts,
-      tokens: entry.tokens,
-    }))
+    const reports = listed.map(([sessionID, entry]) => reportOf(sessionID, entry))
+    const changed = reports.filter((report) => delivered.get(report.session) !== fingerprint(report))
+    // Roots and running sessions first, so budget counts stay current.
+    const rank = (report: SessionReport): number => {
+      const entry = state.sessions[report.session]
+      if (entry && (entry.role === "coordinator" || entry.role === "orchestrator")) return 0
+      return run(report.session).running ? 1 : 2
+    }
+    const sessions = changed.sort((a, b) => rank(a) - rank(b)).slice(0, MAX_LIST_ITEMS)
     // The server bounds each list at 4096 entries and each id at 1 KiB; sending
     // more would fail every check-in and leave the machine out of sync.
     const slotIds = Object.keys(state.slots).filter(fitsId)
@@ -613,6 +650,12 @@ export function createController(deps: ControllerDeps) {
   const accept = (answer: Answer, sent: CheckIn): void => {
     online = true
     failing = false
+    const previous = state.campaign?.id ?? null
+    const next = answer.campaign?.id ?? null
+    // Sessions sent for a campaign the server did not resolve were stored
+    // outside it or under another one, so they were not delivered.
+    const deliveredCampaign = sent.campaign !== null && next === sent.campaign
+    if (previous !== next || (sent.campaign !== null && next !== sent.campaign)) resendAll()
     state.autoAccept = answer.autoAccept
     state.applied = state.applied.filter((id) => !sent.applied.includes(id))
     for (const entry of Object.values(state.sessions)) {
@@ -634,17 +677,34 @@ export function createController(deps: ControllerDeps) {
     state.syncedAt = now()
     state.syncedTokens = countedTokens(state)
     delete state.localSince
-    for (const report of sent.sessions) {
-      const entry = state.sessions[report.session]
-      // Not one that ran again, or used more, while this was on its way.
-      if (report.state === "ended" && entry?.ended && budgetTokens(entry.tokens) === budgetTokens(report.tokens))
-        entry.reported = true
+    if (deliveredCampaign) {
+      for (const report of sent.sessions) {
+        const entry = state.sessions[report.session]
+        if (!entry) continue
+        // Not one that ran again, or used more, while this was on its way.
+        if (fingerprint(reportOf(report.session, entry)) !== fingerprint(report)) continue
+        delivered.set(report.session, fingerprint(report))
+        if (report.state === "ended" && entry.ended) entry.reported = true
+      }
     }
     state.findings = state.findings.filter((ref) => !sent.findings.includes(ref))
+    if (resending) {
+      const pending = Object.entries(state.sessions).some(
+        ([sessionID, entry]) =>
+          current(entry) &&
+          !(entry.ended && entry.reported) &&
+          delivered.get(sessionID) !== fingerprint(reportOf(sessionID, entry)),
+      )
+      if (!pending) {
+        resending = false
+        resentAt = now()
+      }
+    }
   }
 
   const fail = (error?: unknown): void => {
     online = false
+    resendAll()
     // A server without campaigns is no fault.
     if (error !== undefined && !failing) {
       failing = true
