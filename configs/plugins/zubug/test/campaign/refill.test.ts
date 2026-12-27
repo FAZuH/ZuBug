@@ -1,6 +1,6 @@
 // Keeping the machine's subagent cap filled, and giving up when the foreman does not.
 import { afterEach, describe, expect, test } from "bun:test"
-import { cleanupAll } from "../harness.ts"
+import { cleanupAll, memoryStorage } from "../harness.ts"
 import { CAMPAIGN, fakeCampaignServer, startCampaign } from "./fake.ts"
 
 afterEach(cleanupAll)
@@ -45,16 +45,19 @@ describe("keeping the subagent cap filled", () => {
     })
   })
 
-  test("a new subagent resets the count and the foreman is told again until the cap is reached", async () => {
+  test("a new subagent resets the count and the foreman is told again after a minute", async () => {
     const server = fakeCampaignServer()
     server.mode.limits = [machineCap(2)]
     const harness = await startCampaign(server)
     const foreman = await harness.foreman()
-    await harness.run(foreman)
     await harness.tick()
     expect(harness.told(foreman)).toHaveLength(1)
 
     await harness.spawn(foreman, "ses_hunter_1")
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(1)
+
+    harness.clock.now += 60_000
     await harness.tick()
     expect(harness.told(foreman)).toHaveLength(2)
 
@@ -155,7 +158,6 @@ describe("keeping the subagent cap filled", () => {
     await harness.spawn(foreman, "ses_hunter")
     harness.syntheticCalls.length = 0
     server.mode.campaign = { ...CAMPAIGN, assignment: null }
-    server.mode.limits = []
 
     await harness.tick()
 
@@ -183,6 +185,88 @@ describe("keeping the subagent cap filled", () => {
     expect(harness.server.last().warnings).toEqual([
       expect.objectContaining({ kind: "gave_up", detail: expect.stringContaining("2") }),
     ])
+
+    harness.clock.now += 60_000
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(3)
+  })
+
+  test("a new subagent resets the failure count", async () => {
+    const server = fakeCampaignServer()
+    server.mode.limits = [machineCap(2)]
+    const harness = await startCampaign(server)
+    const foreman = await harness.foreman()
+
+    await harness.tick()
+    harness.clock.now += 60_000
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(2)
+
+    await harness.spawn(foreman, "ses_hunter_1")
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(2)
+
+    for (let round = 0; round < 3; round++) {
+      harness.clock.now += 60_000
+      await harness.tick()
+    }
+    expect(harness.told(foreman)).toHaveLength(4)
+    await harness.tick()
+    expect(harness.server.last().warnings).toEqual([expect.objectContaining({ kind: "gave_up" })])
+  })
+
+  test("a running foreman is not nudged again until its turn ends, then a failure counts", async () => {
+    const server = fakeCampaignServer()
+    server.mode.limits = [machineCap(2)]
+    const harness = await startCampaign(server)
+    const foreman = await harness.foreman()
+    await harness.run(foreman)
+
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(1)
+    harness.clock.now += 60_000
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(1)
+
+    await harness.end(foreman)
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(2)
+    expect(harness.told(foreman)[1]).toMatchObject({ resume: true })
+
+    harness.clock.now += 60_000
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(3)
+    harness.clock.now += 60_000
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(3)
+    await harness.tick()
+    expect(harness.server.last().warnings).toEqual([expect.objectContaining({ kind: "gave_up" })])
+  })
+
+  test("refill state survives a restart", async () => {
+    const server = fakeCampaignServer()
+    server.mode.limits = [machineCap(2)]
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    const foreman = await first.foreman()
+
+    await first.tick()
+    for (let round = 0; round < 2; round++) {
+      first.clock.now += 60_000
+      await first.tick()
+    }
+    expect(first.told(foreman)).toHaveLength(3)
+
+    const again = await startCampaign(server, { storage, project: first.project, sessions: first.sessions })
+    again.clock.now = first.clock.now
+    await again.tick()
+    expect(again.told(foreman)).toHaveLength(0)
+
+    again.clock.now += 60_000
+    await again.tick()
+    expect(again.told(foreman)).toHaveLength(0)
+    await again.tick()
+    expect(server.last().warnings).toEqual([expect.objectContaining({ kind: "gave_up" })])
   })
 
   test("two machines keep their own numbers", async () => {
@@ -190,17 +274,16 @@ describe("keeping the subagent cap filled", () => {
     server.mode.limits = [machineCap(2, "hunt-box-1"), machineCap(1, "hunt-box-2")]
     const one = await startCampaign(server, { env: { HOSTNAME: "hunt-box-1" } })
     const foremanOne = await one.foreman("ses_orc_1")
-    await one.run(foremanOne)
     await one.tick()
     expect(one.told(foremanOne)).toHaveLength(1)
 
     const two = await startCampaign(server, { env: { HOSTNAME: "hunt-box-2" } })
     const foremanTwo = await two.foreman("ses_orc_2")
-    await two.run(foremanTwo)
     await two.tick()
     expect(two.told(foremanTwo)).toHaveLength(1)
 
     await one.spawn(foremanOne, "ses_hunter_1")
+    one.clock.now += 60_000
     await one.tick()
     expect(one.told(foremanOne)).toHaveLength(2)
 

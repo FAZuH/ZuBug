@@ -581,6 +581,8 @@ export function createController(deps: ControllerDeps) {
     const campaign = state.campaign
     if (!campaign) return
     if (state.refill && state.refill.campaign !== campaign.id) delete state.refill
+    // Offline: keep the state (and any gave_up warning) until the server answers again.
+    if (!online) return
     const cap = machineCap()
     const slots = currentSlots()
     // No cap set, or the machine is full: nothing to keep filled.
@@ -604,11 +606,9 @@ export function createController(deps: ControllerDeps) {
     // A new subagent since the last nudge is progress: start the count again.
     if (refillState.slots !== undefined && slots > refillState.slots) {
       refillState.failures = 0
+      refillState.slots = slots
       delete refillState.gaveUp
       delete refillState.gaveUpAt
-      delete refillState.lastAt
-      delete refillState.slots
-      delete refillState.delivered
     }
     if (refillState.gaveUp) return
     if (refillState.lastAt !== undefined && now() - refillState.lastAt < REFILL_MS) return
@@ -625,8 +625,8 @@ export function createController(deps: ControllerDeps) {
     }
     const idle = !run(foreman).running
     const text = idle
-      ? `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Continue the campaign: claim work and start more subagents until ${cap} are running.`
-      : `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Start more subagents until ${cap} are running.`
+      ? `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Continue the campaign: claim work and start more subagents until ${cap} slots are in use.`
+      : `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Start more subagents until ${cap} slots are in use.`
     const sent = await tell(foreman, "ZuBug campaign: start more subagents", text, idle)
     refillState.lastAt = now()
     refillState.slots = slots
@@ -649,7 +649,7 @@ export function createController(deps: ControllerDeps) {
       {
         kind: "gave_up",
         ...(refillState.gaveUpAt !== undefined ? { at: new Date(refillState.gaveUpAt).toISOString() } : {}),
-        detail: `Could not keep ${cap} subagents running on this machine after ${refillState.failures} attempts.`,
+        detail: `Could not keep ${cap} subagent slots in use on this machine after ${refillState.failures} attempts.`,
       },
     ]
   }
