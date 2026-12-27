@@ -349,5 +349,7 @@ jobs:
         run: docker build -t zb-huntbrowser:ci deploy/zb-serve/huntbrowser
       - name: Build egress-proxy image
         run: docker build -t zb-egress-proxy:ci deploy/zb-serve/egress-proxy
+      - name: Build login-browser image
+        run: docker build -t zb-login-browser:ci deploy/zb-serve/login-browser
       - name: Compose up test
         run: ZB_SERVE_IMAGE_TAG=ci deploy/zb-serve/test-compose-up.sh
