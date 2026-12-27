@@ -607,12 +607,13 @@ export function createController(deps: ControllerDeps) {
     if (refillState.slots !== undefined && slots > refillState.slots) {
       refillState.failures = 0
       refillState.slots = slots
+      refillState.progress = true
       delete refillState.gaveUp
       delete refillState.gaveUpAt
     }
     if (refillState.gaveUp) return
     if (refillState.lastAt !== undefined && now() - refillState.lastAt < REFILL_MS) return
-    if (refillState.lastAt !== undefined) {
+    if (refillState.lastAt !== undefined && refillState.progress !== true) {
       // A delivered nudge waits for the foreman's turn to end before it counts as failed.
       if (refillState.delivered !== false && run(foreman).running) return
       if (refillState.delivered !== false) refillState.failures += 1
@@ -631,6 +632,7 @@ export function createController(deps: ControllerDeps) {
     refillState.lastAt = now()
     refillState.slots = slots
     refillState.delivered = sent
+    delete refillState.progress
     if (!sent) {
       refillState.failures += 1
       if (refillState.failures >= REFILL_MAX_FAILURES) {

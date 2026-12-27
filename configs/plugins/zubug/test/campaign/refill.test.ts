@@ -210,9 +210,38 @@ describe("keeping the subagent cap filled", () => {
       harness.clock.now += 60_000
       await harness.tick()
     }
-    expect(harness.told(foreman)).toHaveLength(4)
+    expect(harness.told(foreman)).toHaveLength(5)
+    harness.clock.now += 60_000
+    await harness.tick()
     await harness.tick()
     expect(harness.server.last().warnings).toEqual([expect.objectContaining({ kind: "gave_up" })])
+  })
+
+  test("progress does not count the nudge before it as a failure", async () => {
+    const server = fakeCampaignServer()
+    server.mode.limits = [machineCap(2)]
+    const harness = await startCampaign(server)
+    const foreman = await harness.foreman()
+
+    await harness.tick()
+    await harness.spawn(foreman, "ses_hunter_1")
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(1)
+
+    for (let round = 0; round < 3; round++) {
+      harness.clock.now += 60_000
+      await harness.tick()
+    }
+    expect(harness.told(foreman)).toHaveLength(4)
+    expect(harness.server.last().warnings).toEqual([])
+
+    harness.clock.now += 60_000
+    await harness.tick()
+    expect(harness.told(foreman)).toHaveLength(4)
+    await harness.tick()
+    expect(harness.server.last().warnings).toEqual([
+      expect.objectContaining({ kind: "gave_up", detail: expect.stringContaining("3 attempts") }),
+    ])
   })
 
   test("a running foreman is not nudged again until its turn ends, then a failure counts", async () => {

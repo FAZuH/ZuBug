@@ -106,6 +106,8 @@ export interface RefillState {
   slots?: number
   /** Whether the last nudge was delivered. */
   delivered?: boolean
+  /** A new subagent started since the last nudge, so that nudge is not a failure. */
+  progress?: boolean
   /** Gave up nudging; the warning is reported. */
   gaveUp?: boolean
   /** When it gave up, ms. */
@@ -198,6 +200,7 @@ export function parseCampaignState(raw: unknown): CampaignState {
       ...(number(refill.lastAt) !== undefined ? { lastAt: number(refill.lastAt)! } : {}),
       ...(number(refill.slots) !== undefined ? { slots: number(refill.slots)! } : {}),
       ...(typeof refill.delivered === "boolean" ? { delivered: refill.delivered } : {}),
+      ...(refill.progress === true ? { progress: true } : {}),
       ...(refill.gaveUp === true ? { gaveUp: true } : {}),
       ...(number(refill.gaveUpAt) !== undefined ? { gaveUpAt: number(refill.gaveUpAt)! } : {}),
     }

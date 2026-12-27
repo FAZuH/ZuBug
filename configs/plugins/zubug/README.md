@@ -340,9 +340,11 @@ never reported.
   idle foreman is woken (`resume: true`) and told to continue, a running one
   gets it after its current step (`resume: false`). It does not nudge while a
   stop applies, the campaign is not running, the machine has no assignment,
-  the server is unreachable, or no machine cap is set (a fleet subagent cap is
-  ignored). A machine with no cap set gets no assignment and a new slot answers
-  `no_cap`; running subagents finish. It nudges at most once a minute; after 3
+  the server is unreachable, or no machine cap is set. The server rejects a
+  fleet subagent cap with `400`; a stored one from an older server is ignored
+  and dropped on save, and the plugin ignores one if it sees it. A machine with
+  no cap set gets no assignment and a new slot answers `no_cap`; running
+  subagents finish. It nudges at most once a minute; after 3
   failed nudges (no new subagent started) it gives up and reports
   `{"kind":"gave_up",...}` in check-in `warnings`. A new subagent resets the
   count; reaching the cap clears it.
