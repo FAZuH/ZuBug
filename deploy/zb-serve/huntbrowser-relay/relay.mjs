@@ -90,6 +90,7 @@ export class Relay {
     now = Date.now,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
+    closeTimeoutMs = 5000,
     log = () => {},
   }) {
     this.openUpstream = openUpstream
@@ -98,6 +99,7 @@ export class Relay {
     this.now = now
     this.setTimer = setTimer
     this.clearTimer = clearTimer
+    this.closeTimeoutMs = closeTimeoutMs
     this.log = log
     this.sessions = new Map()
     this.closed = new Map()
@@ -325,8 +327,25 @@ export class Relay {
     }
   }
 
+  async waitBounded(promise, deadline) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return
+    let timer
+    try {
+      await Promise.race([
+        Promise.resolve(promise).catch(() => {}),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, remaining)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async close() {
     this.shuttingDown = true
+    const deadline = Date.now() + this.closeTimeoutMs
     const entries = [...this.sessions.entries()]
     this.sessions.clear()
     for (const [, entry] of entries) {
@@ -335,33 +354,21 @@ export class Relay {
         entry.timer = null
       }
       entry.closed = true
-      if (entry.ready) {
-        try {
-          await entry.ready
-        } catch {
-          // The open failed or was cancelled by close.
-        }
-      }
+      if (entry.ready) await this.waitBounded(entry.ready, deadline)
       if (entry.upstream) {
         try {
-          await entry.upstream.close()
+          await this.waitBounded(entry.upstream.close(), deadline)
         } catch {
           // Ignore close errors.
         }
       }
     }
-    if (this.catalogPromise) {
-      try {
-        await this.catalogPromise
-      } catch {
-        // The catalog open failed or was cancelled by close.
-      }
-    }
+    if (this.catalogPromise) await this.waitBounded(this.catalogPromise, deadline)
     if (this.catalog) {
       const catalog = this.catalog
       this.catalog = null
       try {
-        await catalog.upstream.close()
+        await this.waitBounded(catalog.upstream.close(), deadline)
       } catch {
         // Ignore close errors.
       }
@@ -424,6 +431,8 @@ export function createRelayServer({ relay, handler = createRelayHandler(relay) }
   })
 }
 
+const MAX_TIMER_MS = 2147483647
+
 function positiveIntEnv(env, name, fallback) {
   const raw = env[name]
   if (raw === undefined || raw === null) return fallback
@@ -435,6 +444,9 @@ function positiveIntEnv(env, name, fallback) {
   const value = Number(text)
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new Error(`${name} must be a positive integer`)
+  }
+  if (value > MAX_TIMER_MS) {
+    throw new Error(`${name} must be at most ${MAX_TIMER_MS}`)
   }
   return value
 }
