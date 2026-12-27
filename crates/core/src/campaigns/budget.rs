@@ -15,7 +15,6 @@ use super::db_err;
 use super::delete_stop;
 use super::joined_machines;
 use super::load_campaign;
-use super::load_machine;
 use super::load_settings;
 use super::load_stops;
 use super::model::*;
@@ -72,9 +71,7 @@ pub(super) fn load_reach_events(
     let sql = format!(
         "SELECT finding, state, ts FROM finding_reach WHERE program IN ({placeholders}) ORDER BY seq"
     );
-    let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|e| db_err("finding reach", e))?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| db_err("finding reach", e))?;
     let rows = stmt
         .query_map(
             params_from_iter(programs.iter().map(String::as_str)),
@@ -92,7 +89,9 @@ pub(super) fn load_reach_events(
         let (finding, state_to, ts_text) = row.map_err(|e| db_err("finding reach", e))?;
         parsed_rows += 1;
         let ts = ts_text.and_then(|text| parse_timestamp(&text).ok());
-        out.entry(finding).or_default().push(ReachEvent { state_to, ts });
+        out.entry(finding)
+            .or_default()
+            .push(ReachEvent { state_to, ts });
     }
     Ok((out, parsed_rows))
 }
@@ -1109,32 +1108,6 @@ pub(super) fn limits_from_snapshot(
     out
 }
 
-fn waiting_value(
-    conn: &Connection,
-    joins: &[(String, String)],
-    now: DateTime<Utc>,
-) -> CampaignResult<Value> {
-    for (machine, _) in joins {
-        let Some(data) = load_machine(conn, machine)? else {
-            continue;
-        };
-        let Some(until_text) = data
-            .get("quota_wait_until")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        else {
-            continue;
-        };
-        let Ok(until) = parse_timestamp(&until_text) else {
-            continue;
-        };
-        if until > now {
-            return Ok(json!({"reason": "quota", "until": until_text}));
-        }
-    }
-    Ok(Value::Null)
-}
-
 pub(super) fn campaign_detail_value(
     conn: &Connection,
     campaign: &CampaignRow,
@@ -1157,7 +1130,6 @@ pub(super) fn campaign_detail_value(
         .iter()
         .map(|stop| stop_json(snapshot, stop, now))
         .collect();
-    let waiting = waiting_value(conn, &joins, now)?;
     Ok(json!({
         "campaign": campaign.data,
         "usage": {
@@ -1166,7 +1138,6 @@ pub(super) fn campaign_detail_value(
         },
         "limits": limits,
         "stops": stops,
-        "waiting": waiting,
         "findings": snapshot.fleet_findings,
         "grants": super::requests::grants_for_campaign(conn, &campaign.id)?,
     }))
