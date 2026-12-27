@@ -19,6 +19,8 @@ const machine: Machine = {
     { kind: "woken_without_work", session: "ses_a1", at: "2026-01-05T11:00:00Z" },
     { kind: "gave_up", session: "ses_b2", at: "2026-01-05T11:10:00Z" },
   ],
+  subagent_cap: 2,
+  work_blocked: null,
 };
 
 const props = {
@@ -117,6 +119,27 @@ describe("MachineRow", () => {
     const idle = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
     expect(switchFor(idle, "Auto accept for hunt-box-1")).not.toContain(' disabled=""');
     expect(switchFor(idle, "Excluded for hunt-box-1")).not.toContain(' disabled=""');
+  });
+
+  test("a machine with no subagent cap shows the no subagent cap badge", () => {
+    const html = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...props,
+        machine: { ...machine, healthy: true, problems: [], subagent_cap: null, work_blocked: "no_subagent_cap" },
+      }),
+    );
+    expect(html).toContain("no subagent cap");
+    expect(html).toContain("Healthy");
+    expect(html).not.toMatch(/lane|expired|lapsed/i);
+  });
+
+  test("unhealthy and excluded machines get no extra badge", () => {
+    for (const work_blocked of ["unhealthy", "excluded"]) {
+      const html = renderToStaticMarkup(
+        createElement(MachineRow, { ...props, machine: { ...machine, work_blocked } }),
+      );
+      expect(html).not.toContain("no subagent cap");
+    }
   });
 
   test("the machine name and its labels spell out hidden characters", () => {

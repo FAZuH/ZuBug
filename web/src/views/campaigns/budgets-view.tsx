@@ -139,6 +139,7 @@ export function BudgetScopeFields({
   draft,
   errors,
   disabled,
+  withSubagents,
   onChange,
 }: {
   scopeKey: string;
@@ -146,6 +147,7 @@ export function BudgetScopeFields({
   draft: BudgetScopeDraft;
   errors: ReadonlyMap<string, string>;
   disabled: boolean;
+  withSubagents: boolean;
   onChange: (next: BudgetScopeDraft) => void;
 }) {
   const error = (name: string) => errors.get(scopeKey + "." + name);
@@ -255,15 +257,17 @@ export function BudgetScopeFields({
         )}
       </Row>
 
-      <Row label="Subagents" htmlFor={scopeKey + "-subagents"}>
-        <NumberField
-          id={scopeKey + "-subagents"}
-          value={draft.subagentsCount}
-          error={error("subagents")}
-          disabled={disabled}
-          onChange={(subagentsCount) => onChange({ ...draft, subagentsCount })}
-        />
-      </Row>
+      {withSubagents && (
+        <Row label="Subagents" htmlFor={scopeKey + "-subagents"}>
+          <NumberField
+            id={scopeKey + "-subagents"}
+            value={draft.subagentsCount}
+            error={error("subagents")}
+            disabled={disabled}
+            onChange={(subagentsCount) => onChange({ ...draft, subagentsCount })}
+          />
+        </Row>
+      )}
     </div>
   );
 }
@@ -333,6 +337,7 @@ export function BudgetsForm({ settings, machines }: { settings: BudgetSettings; 
           draft={draft.fleet}
           errors={errors}
           disabled={saving}
+          withSubagents={false}
           onChange={(fleet) => change({ ...draft, fleet })}
         />
       </section>
@@ -364,6 +369,7 @@ export function BudgetsForm({ settings, machines }: { settings: BudgetSettings; 
                 draft={machine.scope}
                 errors={errors}
                 disabled={saving}
+                withSubagents
                 onChange={(scope) =>
                   change({
                     ...draft,

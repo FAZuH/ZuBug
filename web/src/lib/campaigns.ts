@@ -146,10 +146,13 @@ export interface SubagentsBudget {
   limit: number;
 }
 
-export interface BudgetScope {
+export interface FleetBudgetScope {
   time_seconds?: TimedBudget;
   tokens?: TimedBudget;
   findings?: FindingsBudget;
+}
+
+export interface MachineBudgetScope extends FleetBudgetScope {
   subagents?: SubagentsBudget;
 }
 
@@ -159,8 +162,8 @@ export interface WarnGrace {
 }
 
 export interface BudgetSettings {
-  fleet: BudgetScope;
-  machines: Record<string, BudgetScope>;
+  fleet: FleetBudgetScope;
+  machines: Record<string, MachineBudgetScope>;
   warn_grace?: WarnGrace;
 }
 
@@ -168,10 +171,10 @@ function modeOf(v: unknown, fallback: BudgetMode): BudgetMode {
   return BUDGET_MODE_NAMES.find((mode) => mode === v) ?? fallback;
 }
 
-function parseScope(value: unknown): BudgetScope {
+function parseScope(value: unknown, withSubagents: boolean): MachineBudgetScope {
   const raw = rec(value);
   if (!raw) return {};
-  const scope: BudgetScope = {};
+  const scope: MachineBudgetScope = {};
   const time = rec(raw.time_seconds);
   if (time && finite(time.limit)) {
     scope.time_seconds = { limit: time.limit, mode: modeOf(time.mode, DEFAULT_BUDGET_MODES.time_seconds) };
@@ -191,9 +194,11 @@ function parseScope(value: unknown): BudgetScope {
     if (text(findings.counts_from)) entry.counts_from = text(findings.counts_from);
     scope.findings = entry;
   }
-  const subagents = rec(raw.subagents);
-  if (subagents && finite(subagents.limit)) {
-    scope.subagents = { limit: subagents.limit };
+  if (withSubagents) {
+    const subagents = rec(raw.subagents);
+    if (subagents && finite(subagents.limit)) {
+      scope.subagents = { limit: subagents.limit };
+    }
   }
   return scope;
 }
@@ -202,13 +207,13 @@ export function parseBudgets(body: unknown): BudgetSettings | null {
   const raw = rec(body);
   if (!raw) return null;
   if (!rec(raw.fleet) && !rec(raw.machines) && !rec(raw.warn_grace)) return null;
-  const fleet = parseScope(raw.fleet);
+  const fleet = parseScope(raw.fleet, false);
   const machineMap = rec(raw.machines);
-  const machines: Record<string, BudgetScope> = Object.fromEntries(
+  const machines: Record<string, MachineBudgetScope> = Object.fromEntries(
     machineMap
       ? Object.entries(machineMap)
           .filter(([name]) => name)
-          .map(([name, scope]) => [name, parseScope(scope)])
+          .map(([name, scope]) => [name, parseScope(scope, true)])
       : [],
   );
   const settings: BudgetSettings = { fleet, machines };
@@ -267,6 +272,7 @@ function parseLimit(value: unknown): Limit | null {
   if (raw.scope !== "fleet" && raw.scope !== "machine") return null;
   const budget = BUDGET_KINDS.find((kind) => kind === raw.budget);
   if (!budget || !finite(raw.limit) || !finite(raw.used)) return null;
+  if (raw.scope === "fleet" && budget === "subagents") return null;
   const limit: Limit = { scope: raw.scope, budget, limit: raw.limit, used: raw.used };
   if (raw.scope === "machine") {
     const machine = text(raw.machine);
@@ -448,8 +454,9 @@ function trimmedDecimal(n: number): string {
   return n.toFixed(6).replace(/\.?0+$/, "");
 }
 
-export function scopeDraftOf(scope: BudgetScope): BudgetScopeDraft {
+export function scopeDraftOf(scope: FleetBudgetScope | MachineBudgetScope): BudgetScopeDraft {
   const findings = scope.findings;
+  const subagents = "subagents" in scope ? scope.subagents : undefined;
   return {
     timeHours: scope.time_seconds ? trimmedDecimal(scope.time_seconds.limit / 3600) : "",
     timeMode: scope.time_seconds?.mode ?? DEFAULT_BUDGET_MODES.time_seconds,
@@ -462,7 +469,7 @@ export function scopeDraftOf(scope: BudgetScope): BudgetScopeDraft {
     findingsSeverity: findings?.min_severity ?? "high",
     findingsPrice: findings?.min_price_usd !== undefined ? String(findings.min_price_usd) : "",
     findingsCountsFrom: findings?.counts_from ?? "",
-    subagentsCount: scope.subagents ? String(scope.subagents.limit) : "",
+    subagentsCount: subagents ? String(subagents.limit) : "",
   };
 }
 
@@ -486,8 +493,13 @@ function scaled(value: string, factor: number): number | null {
   return Number.isSafeInteger(n) && n >= 1 ? n : null;
 }
 
-function buildScope(draft: BudgetScopeDraft, key: string, errors: Map<string, string>): BudgetScope {
-  const scope: BudgetScope = {};
+function buildScope(
+  draft: BudgetScopeDraft,
+  key: string,
+  errors: Map<string, string>,
+  withSubagents: boolean,
+): MachineBudgetScope {
+  const scope: MachineBudgetScope = {};
   if (draft.timeHours.trim()) {
     const limit = scaled(draft.timeHours, 3600);
     if (limit === null) errors.set(key + ".time_seconds", "Enter hours above zero.");
@@ -514,7 +526,7 @@ function buildScope(draft: BudgetScopeDraft, key: string, errors: Map<string, st
       scope.findings = entry;
     }
   }
-  if (draft.subagentsCount.trim()) {
+  if (withSubagents && draft.subagentsCount.trim()) {
     const limit = wholeAboveZero(draft.subagentsCount);
     if (limit === null) errors.set(key + ".subagents", "Enter a whole count above zero.");
     else scope.subagents = { limit };
@@ -529,10 +541,10 @@ export interface BudgetsDraftResult {
 
 export function parseBudgetsDraft(draft: BudgetsDraft): BudgetsDraftResult {
   const errors = new Map<string, string>();
-  const fleet = buildScope(draft.fleet, "fleet", errors);
+  const fleet = buildScope(draft.fleet, "fleet", errors, false);
   // Every row is sent, also an empty one: only Remove takes a machine out.
   const machines = Object.fromEntries(
-    draft.machines.map(({ name, scope }) => [name, buildScope(scope, "machines." + name, errors)]),
+    draft.machines.map(({ name, scope }) => [name, buildScope(scope, "machines." + name, errors, true)]),
   );
   const settings: BudgetSettings = { fleet, machines };
 
