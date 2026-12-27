@@ -15,9 +15,9 @@ Triage answers one question: which finding is worth submitting next, and why.
 It is not report writing (@submit-report), a new hunt (@zubug-hunting) or a
 scope decision (@zubug-scope). The command reference is
 [docs/zb.md](../../../docs/zb.md) in the ZuBug repo (it is not installed in
-the workspace); every command also answers `zb --help` and
-`zb <command> --help`. This skill gives the workflow and the judgment on top
-of it.
+the workspace); the MCP tools answer `tools/list`, and the remaining CLI
+commands answer `zb --help` and `zb <command> --help`. This skill gives the
+workflow and the judgment on top of it.
 
 ## When to use
 
@@ -38,7 +38,7 @@ list_findings(state: "submitted")           # what already went out
 
 Each list is one page: follow `next_offset` until it is gone before ranking.
 
-`--ready` gives the shortlist, not the ranking. `draft`, `blocked`,
+`ready: true` gives the shortlist, not the ranking. `draft`, `blocked`,
 `stale` and anything with a `report_id` is not a candidate; `submitted`,
 `duplicate` and `resolved` are history. `stats` counts every finding into
 exactly one bucket, so the totals are the honest picture of the pipeline.
@@ -53,7 +53,7 @@ workspace: `zb file pull --finding <ref>`),
 
 ```
 list_findings(ready: true, withPrice: true)    # price nested under each record
-get_record(kind: "price", ref: <ref>)                    # the same resolver; the CLI takes many
+get_record(kind: "price", refs: [<ref>, ...])            # the same resolver for several refs
 get_record(kind: "finding", ref: <ref>)                     # severity_derived + the record
 get_record(kind: "schema", ref: "price-resolution")        # exact object shape for jq
 get_record(kind: "schema", ref: "finding")                 # record fields, including payout
@@ -112,12 +112,12 @@ with `duplicate-likely` (to 0.3): `EV = 2000 x 0.3 = 600`. Finding B has band
 the midpoint A is `3500 x 0.3 = 1050` and would win, so A only beats B if its
 band lands high - say that rather than silently ranking on the midpoint.
 
-`--sort` has no price key, so sort by the conservative band in `jq`
-(odds are your judgment, applied after):
+`sort` has no price key, so call `list_findings(ready: true, withPrice: true)`
+and sort the rows by the conservative band in `jq` (odds are your judgment,
+applied after):
 
 ```bash
-zb finding list --ready --with-price --json \
-| jq '[.[] | {ref: (.program + "/" + .id), sev: .price.effective_severity,
+jq '[.[] | {ref: (.program + "/" + .id), sev: .price.effective_severity,
         band: .price.band, status: .price.status,
         warn: .price.warnings}] | sort_by(-(.band.low // 0))'
 ```

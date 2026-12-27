@@ -52,9 +52,9 @@ for that platform.
   excluded. A broader wildcard row that a narrower one outranks still
   excludes. Exclusion BLOCKs with the reason recorded on the event,
   with no fall-through to another row. Translate a row instruction
-  that excludes assets into these fields with `zb program set`
-  (`scope=[...]`) instead of relying on reading the instruction at
-  gate time.
+  that excludes assets into these fields with
+  `update_program(ref: <ref>, set: ["scope=[...]"])` instead of relying on
+  reading the instruction at gate time.
 
 - Read the `warnings` of `run_gate`, also on PASS. It always names an
   archived GitHub repository. `archived state not checked` means unknown,

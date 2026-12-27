@@ -141,21 +141,6 @@ permissions:
     resource: "zb config *"
     effect: deny
   - action: shell
-    resource: "zb finding set *"
-    effect: deny
-  - action: shell
-    resource: "zb finding attach *"
-    effect: deny
-  - action: shell
-    resource: "zb hunt set *"
-    effect: deny
-  - action: shell
-    resource: "zb program set *"
-    effect: deny
-  - action: shell
-    resource: "zb policy fetch *"
-    effect: deny
-  - action: shell
     resource: "zb import *"
     effect: deny
   - action: zb*_*

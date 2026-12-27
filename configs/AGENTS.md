@@ -19,16 +19,15 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   submit, never fill a live platform form, never send a report: the user
   performs every platform action. Public disclosure, an issue, a branch or
   maintainer contact needs the user's explicit approval.
-- **Program snapshots before a hunt.** `gate check` passes only when the
+- **Program snapshots before a hunt.** `run_gate` passes only when the
   program record has every required program snapshot (`scope`, `program`,
   `rules`, `rewards`, `excluded`, `safe_harbor`, `testing`) and its platform
   record exists with the required platform rules (`code_of_conduct`,
   `disclosure`, `severity`, `excluded`). There is no policy-only exemption.
   A public page that needs no login or JavaScript is fetched with
   `fetch_snapshot` first. Any other page (JavaScript-rendered or login-gated)
-  is fetched with `fetch_snapshot` and `login: true` (CLI `zb snapshot fetch
-  --login`), which renders it in the server's login browser, allowlisted hosts
-  only. `huntbrowser` is for browsing only: never use it to capture a
+  is fetched with `fetch_snapshot` and `login: true`, which renders it in the
+  server's login browser, allowlisted hosts only. `huntbrowser` is for browsing only: never use it to capture a
   snapshot. A snapshot that is not marked `notStated` must carry non-empty
   visible text; HTML alone with no visible text (for example a title-only,
   noscript-only or script-only shell) is refused. If the page was checked and
@@ -39,23 +38,20 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   writes nothing: file a "needs you" request naming the program and page, and
   the user logs in through the remote view; never log in yourself. If a
   version was already saved before the wall appeared, mark it with
-  `save_snapshot(..., loginWall: true)` (CLI `zb snapshot save --login-wall`)
-  and its URL as `source`; the gate ignores marked versions and an earlier
-  good version still counts. Credentials stay out of snapshots and records.
+  `save_snapshot(..., loginWall: true)` and its URL as `source`; the gate
+  ignores marked versions and an earlier good version still counts. Credentials stay out of snapshots and records.
   The login browser is opt-in and may not be running. If `fetch_snapshot`
   returns "login browser not configured", report `Needs: snapshot capture
   failed: login browser not configured (enable the login browser)`. If
   `fetch_snapshot` rejects `login` or `save_snapshot` rejects `loginWall` (old
   server), report `Needs: snapshot capture failed: login browser not
-  configured (server upgrade needed)`; if the CLI rejects `--login` or
-  `--login-wall` as an unknown flag (old binary), report `Needs: snapshot
-  capture failed: login browser not configured (zb binary upgrade needed)`.
+  configured (server upgrade needed)`.
   Never fall back to inline page text, `notStated`, or
   `huntbrowser`. If the `huntbrowser_browser_*` tools are not listed, report
   `Needs: browser setup (huntbrowser MCP not configured)` and continue with
   non-browser work; never use `browse` or the user's computer. `fetch_snapshot`
-  and `fetch_policy --url` fetch only public http/https pages. `zb snapshot
-  gaps` or `list_records(kind: "snapshot_gaps")` lists what every program
+  and `fetch_policy --url` fetch only public http/https pages.
+  `list_records(kind: "snapshot_gaps")` lists what every program
   still lacks.
 - **Account and vendor gate.** The foreman approves environment requests
   and asks the user only for account creation, sudo/installs, vendor contact
@@ -85,8 +81,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   or `{{ZUBUG_CACHE}}`.
 - **Data access.** The workspace is `{{ZUBUG_WORKSPACE}}`; hunt data is the
   store `{{ZUBUG_DATA}}` (records in `store.db`). Write store records only
-  through the `zb` MCP tools (or the `zb` CLI for what has no MCP tool);
-  write finding artifacts (`FORM.md`, `NOTES.md`,
+  through the `zb` MCP tools; write finding artifacts (`FORM.md`, `NOTES.md`,
   `.scratch/*`) directly into the finding directory; commit them only per
   the finding history rule in @zubug-workflow. Read records with
   `get_record`, `list_records`, `list_findings` and `search_records`, finding
@@ -98,14 +93,15 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 - **MCP first.** An agent reaches zb through its MCP tools, not the shell:
   call the tool by its name (`list_findings`, `get_record`, `run_gate`, ...).
   The CLI stays for what has no MCP tool (`file pull`/`push`/`status`,
-  `gc dedup`/`sweep`, `finding
-  migrate`/`remote`/`git-init`/`sync-setup`, `init`, `import`, `workspace
+  `gc dedup`/`sweep`, `finding migrate`/`remote`, `init`, `import`, `workspace
   move`, `serve`, `mcp connect`/`proxy`, `auth
   login`/`logout`/`git-credential`, `video record`/`frames`/`scan`/`fillcheck`),
   for `gc register` in a server workspace (the cache registry is local),
-  for admin operations the connection does not list (`vendor add`/`set`,
-  `platform add`, `config show`, `doctor`, `wiki init`/`pull`; the `programs`
-  toolset carries `save_snapshot`/`fetch_snapshot` and
+  for admin operations the connection does not list (`config show`, `doctor`,
+  `wiki init`/`pull`; the `admin` toolset carries `add_vendor`/`update_vendor`,
+  `add_platform`, `set_config`, `get_config`, `run_doctor`, `get_workspace`,
+  `get_auth_status`, `pull_wiki`, `delete_wiki_note`; the `programs` toolset
+  carries `save_snapshot`/`fetch_snapshot` and
   `add_program`/`update_program`, and only scout may allow any of those writes
   (page snapshots and a requested campaign program's record)), and for a shell pipeline whose point is
   the pipe (`jq`, `rg`, redirects, command substitution). Never run `zb ...` in
@@ -168,4 +164,4 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | submit-report | Writing or validating `FORM.md` and the packet. |
 | poc-video-production | Recording, re-recording or reviewing a PoC video. |
 | hackerone-report-format | HackerOne package shape. |
-| finding sync | Server workspace: `zb file pull`/`push` (zubug-data). Local store: `zb finding sync-setup` syncs tracked files over the authenticated `/git/` endpoint after `zb auth login --url <origin>` (see zubug-workflow); untracked blobs are not synced. |
+| finding sync | Server workspace: `zb file pull`/`push` (zubug-data). Local store: edit the finding directory directly; untracked blobs are not synced. |
