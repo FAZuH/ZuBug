@@ -429,17 +429,29 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
   });
 
   test.each([
-    ["empty", ""],
     ["zero", "0"],
     ["a fraction", "1.5"],
     ["not a number", "many"],
-  ])("a machine subagents count that is %s is refused", (_name, value) => {
+  ])("a filled machine subagents count that is %s is refused", (_name, value) => {
     const draft = budgetsDraftOf(settings);
     draft.machines[0].scope.subagentsCount = value;
     expect(parseBudgetsDraft(draft)).toEqual({
       settings: null,
       errors: new Map([["machines.hunt-box-1.subagents", "Enter a whole count above zero."]]),
     });
+  });
+
+  test("a machine with other budgets and no subagents loads and saves without subagents", () => {
+    const input: BudgetSettings = {
+      fleet: {},
+      machines: { "hunt-box-1": { tokens: { limit: 5, mode: "warn" } } },
+    };
+    const draft = budgetsDraftOf(input);
+    expect(draft.machines[0].scope.subagentsCount).toBe("");
+    const result = parseBudgetsDraft(draft);
+    expect(result.errors).toEqual(new Map());
+    expect(result.settings?.machines["hunt-box-1"]).toEqual({ tokens: { limit: 5, mode: "warn" } });
+    expect(result.settings?.machines["hunt-box-1"]).not.toHaveProperty("subagents");
   });
 
   test("a price filter without a price is refused", () => {

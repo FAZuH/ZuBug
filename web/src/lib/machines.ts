@@ -154,7 +154,10 @@ export function sameModel(a: ModelRef | null, b: ModelRef | null): boolean {
 }
 
 export function modelOptions(machine: Pick<Machine, "model" | "models">): ModelRef[] {
-  const options = [...machine.models];
+  const options: ModelRef[] = [];
+  for (const model of machine.models) {
+    if (!options.some((option) => sameModel(option, model))) options.push(model);
+  }
   if (machine.model && !options.some((option) => sameModel(option, machine.model))) {
     options.push(machine.model);
   }

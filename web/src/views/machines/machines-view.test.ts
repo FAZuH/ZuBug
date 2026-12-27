@@ -46,6 +46,12 @@ const props = {
 const modelTrigger = (html: string) =>
   html.match(/<button[^>]*aria-label="Model for hunt-box-1"[^>]*>/)?.[0] ?? "";
 
+const resumeButton = (html: string) => {
+  const match = html.match(/<button[^>]*>Resume<\/button>/);
+  expect(match).not.toBeNull();
+  return match![0];
+};
+
 const switches = (html: string) =>
   Object.fromEntries(
     [...html.matchAll(/<button([^>]*role="switch"[^>]*)>([\s\S]*?)<\/button>/g)].map((match) => [
@@ -154,12 +160,16 @@ describe("MachineRow", () => {
     }
   });
 
-  test("the model picker is labelled for the machine and disabled when no models are reported or while saving", () => {
+  test("the model picker is labelled for the machine and disabled only while saving or with no models and no chosen model", () => {
     const empty = renderToStaticMarkup(
-      createElement(MachineRow, { ...props, machine: { ...machine, models: [] } }),
+      createElement(MachineRow, { ...props, machine: { ...machine, model: null, models: [] } }),
     );
     expect(modelTrigger(empty)).toContain('aria-label="Model for hunt-box-1"');
     expect(modelTrigger(empty)).toContain(' disabled=""');
+    const chosenOnly = renderToStaticMarkup(
+      createElement(MachineRow, { ...props, machine: { ...machine, models: [] } }),
+    );
+    expect(modelTrigger(chosenOnly)).not.toContain(' disabled=""');
     const ready = renderToStaticMarkup(createElement(MachineRow, { ...props, machine }));
     expect(modelTrigger(ready)).not.toContain(' disabled=""');
     const busy = renderToStaticMarkup(createElement(MachineRow, { ...props, machine, busy: true }));
@@ -231,10 +241,10 @@ describe("MachineRow", () => {
     const stopped = { ...machine, stop: { reason: "model" as const, since: "", detail: "" } };
     const busy = renderToStaticMarkup(createElement(MachineRow, { ...props, machine: stopped, busy: true }));
     expect(modelTrigger(busy)).toContain(' disabled=""');
-    expect(busy.match(/<button[^>]*>Resume<\/button>/)?.[0] ?? "").toContain(' disabled=""');
+    expect(resumeButton(busy)).toContain(' disabled=""');
     const idle = renderToStaticMarkup(createElement(MachineRow, { ...props, machine: stopped }));
     expect(modelTrigger(idle)).not.toContain(' disabled=""');
-    expect(idle.match(/<button[^>]*>Resume<\/button>/)?.[0] ?? "").not.toContain(' disabled=""');
+    expect(resumeButton(idle)).not.toContain(' disabled=""');
   });
 
   test("the machine name and its labels spell out hidden characters", () => {

@@ -63,7 +63,7 @@ function ModelPicker({
   return (
     <Select
       value={value}
-      disabled={disabled || machine.models.length === 0}
+      disabled={disabled || (machine.models.length === 0 && !machine.model)}
       onValueChange={(next) => {
         if (next === DEFAULT_MODEL) {
           onPick(null);

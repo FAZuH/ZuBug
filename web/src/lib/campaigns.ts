@@ -502,7 +502,7 @@ function buildScope(
       scope.findings = entry;
     }
   }
-  if (withSubagents) {
+  if (withSubagents && draft.subagentsCount.trim()) {
     const limit = wholeAboveZero(draft.subagentsCount);
     if (limit === null) errors.set(key + ".subagents", "Enter a whole count above zero.");
     else scope.subagents = { limit };

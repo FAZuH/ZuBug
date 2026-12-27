@@ -132,6 +132,12 @@ test("modelOptions offers the reported models and keeps an unreported chosen one
   expect(modelOptions({ model: modelA, models: [modelA] })).toEqual([modelA]);
 });
 
+test("modelOptions dedupes repeated reported models", () => {
+  expect(modelOptions({ model: null, models: [modelA, modelA, modelB, { ...modelA }] })).toEqual([modelA, modelB]);
+  expect(modelOptions({ model: modelB, models: [modelA, modelA] })).toEqual([modelA, modelB]);
+  expect(modelOptions({ model: modelA, models: [modelA, modelA] })).toEqual([modelA]);
+});
+
 test("the current model shows only when it differs from the chosen one", () => {
   expect(currentModelShown({ model: null, current_model: modelA })).toEqual(modelA);
   expect(currentModelShown({ model: modelB, current_model: modelA })).toEqual(modelA);
