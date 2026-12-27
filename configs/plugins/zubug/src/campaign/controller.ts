@@ -90,7 +90,7 @@ const slotRefusal = (reason: string): string =>
 const THREE_PARTS = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/
 function findingRef(given: string, result: unknown): string {
   if (THREE_PARTS.test(given)) return given
-  // `zb finding new` answers with the finding's directory under `findings/`.
+  // `create_finding` answers with the finding's directory under `findings/`.
   const text = typeof result === "string" ? result : JSON.stringify(result ?? "")
   const found = /findings\/([^/\s"'\\]+)\/([^/\s"'\\]+)\/([^/\s"'\\]+)/.exec(text)
   return found ? `${found[1]}/${found[2]}/${found[3]}` : given

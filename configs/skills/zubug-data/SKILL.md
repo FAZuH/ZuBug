@@ -1,8 +1,9 @@
 ---
 name: zubug-data
 description: >-
-  The ZuBug data store and how agents reach it: the zb MCP tools first, the
-  `zb` CLI only where no tool exists and for shell pipelines. Use to
+  The ZuBug data store and how agents reach it: the zb MCP tools for records,
+  the `zb` CLI only for what has no tool (file transfer, gc, video engines,
+  admin). Use to
   look up a program's policy, scope and gate state, resume a hunt, and record
   hunts, findings and ledger entries, and use the task board. Triggers:
   program policy, scope, gate check, ledger, prior findings, hunt record,
@@ -35,18 +36,33 @@ agent denies them. A permission rule's action is
 Keep the CLI only for:
 
 - what has no MCP tool: `file pull`/`push`/`status`, `gc dedup`, `gc sweep`,
-  `finding migrate`, `finding remote`, `finding git-init`,
-  `finding sync-setup`, `init`, `import`, `workspace move`, `serve`,
-  `mcp connect`, `mcp proxy`, `auth login`, `auth logout`,
-  `auth git-credential`, `video record`, `video frames`, `video scan`,
-  `video fillcheck`;
+  `finding migrate`, `finding remote` (local store), `init`, `import`,
+  `workspace move`, `serve`, `mcp connect`, `mcp proxy`, `auth login`,
+  `auth logout`, `auth git-credential`, `video record`, `video frames`,
+  `video scan`, `video fillcheck`;
 - `gc register` in a server workspace, where the cache registry is on this
   machine and `register_gc` would write the server's;
-- admin operations, which `connect` does not register: adding or setting a
-  vendor or platform, `config`, `doctor`, `workspace show`/`check`,
-  `auth status`, `wiki init`/`pull`/`note remove`;
-- a shell pipeline whose point is the pipe: `| jq`, `| rg`, redirects,
-  `$(...)` capture.
+- admin operations, which `connect` does not register: `config`, `doctor`,
+  `workspace show`/`check`, `auth status`, `wiki init`/`pull`; the `admin`
+  toolset carries `add_vendor`/`update_vendor`, `add_platform`, `set_config`,
+  `get_config`, `run_doctor`, `get_workspace`, `get_auth_status`, `pull_wiki`
+  and `delete_wiki_note`;
+- a shell pipeline over an allowed CLI command whose point is the pipe:
+  `| jq`, `| rg`, redirects, `$(...)` capture.
+
+The CLI refuses every record command, reads included, with exit 1:
+`platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`,
+`gate`, `report`, `compliance`, `poc`, `receipt`, `stages`, `check`,
+`video set`, `wiki note`, `evidence`, `agent`, `status` and `path`. Use the
+MCP tool the message names. `--root DIR` targets a local store on purpose:
+never add it to get past the refusal.
+
+These still run: `init`, `workspace`, `mcp`, `auth`, `serve`, `file`, `gc`,
+`schema`, `cvss score`, `config`, `doctor`, `import`, `video
+record`/`frames`/`scan`/`fillcheck`, `finding migrate` (and `finding remote`
+in a local store) and `wiki` except notes. `config show`/`set` reads and
+writes the local store's `config.json`, not the server's, which is
+`get_config`/`set_config`.
 
 Calls below use `tool(field: value)`. Record references are `ref`, free text is
 `query`, a `set` field takes the same `key=value` strings as the CLI, and long
@@ -84,19 +100,6 @@ never overwrites a change that is not pushed. The server may keep every pushed
 file in git history, where deleting it does not erase it: redact before you
 push. `zb file` needs the server's HTTP
 URL: an `ssh` workspace connects again with `zb mcp connect --http`.
-
-There the CLI refuses every record command, reads
-included, with exit 1: `platform`, `vendor`, `program`, `hunt`, `finding`,
-`ledger`, `policy`, `gate`, `report`, `compliance`, `poc`, `receipt`, `stages`,
-`check`, `video set`, `wiki note`, `import`, `evidence`, `agent`,
-`status`, `doctor` and `path`. Use the MCP tool the message names.
-`--root DIR` targets a local store on purpose: never add it to get past the
-refusal.
-
-These still run: `init`, `workspace`, `mcp`, `auth`, `serve`, `file`, `gc`,
-`schema`, `cvss score`, `config`, `video record`/`frames`/`scan`/`fillcheck`
-and `wiki` except notes. `config show`/`set` reads and writes the local store's
-`config.json`, not the server's, which is `get_config`/`set_config`.
 
 Adding or setting a platform or vendor on the server takes the admin toolset,
 which the operator registers:
@@ -158,11 +161,11 @@ Never guess a record path: use `read_artifact`
 for finding markdown artifacts, ask `get_path` first for other files (a server
 workspace pulls them instead), and `get_record` for records. `rg` is fine for text; use `jq` for JSON.
 
-Pipelines that need the CLI stay shell:
+Call `get_path(program: "example")` for the directory, then search it in the
+shell:
 
 ```bash
-p=$(zb path --program example)      # shell capture
-rg -i 'out of scope' "$p/policy.md"
+rg -i 'out of scope' <dir>/policy.md
 ```
 
 A program in state `ineligible` was already checked and ruled out.
@@ -179,8 +182,8 @@ rules (on the platform record, `platform` id): `code_of_conduct`,
 program with only `policy.md` or the `rules/policy` snapshot that
 `fetch_policy` saves BLOCKs until the other kinds exist.
 
-- `list_records(kind: "snapshot_gaps")` (CLI outside a server workspace:
-  `zb snapshot gaps --json`) lists every program missing required captures,
+- `list_records(kind: "snapshot_gaps")` lists every program missing required
+  captures,
   with `missing_program_snapshots`, `platform_found`,
   `missing_platform_rules` and `platform_problem`. `zb doctor` warns per
   program with the same missing lists (ineligible programs are skipped by
@@ -199,8 +202,7 @@ program with only `policy.md` or the `rules/policy` snapshot that
   below, while a title-only or noscript-only page still has none (see
   `notStated` below).
 - Any other page (JavaScript-rendered, login-gated, or content the server fetch
-  misses): call `fetch_snapshot` with `login: true` (CLI `zb snapshot fetch
-  --login`) for the same URL. It renders the page in the server's login
+  misses): call `fetch_snapshot` with `login: true` for the same URL. It renders the page in the server's login
   browser over CDP, allowlisted hosts only, and saves its visible text and
   HTML. `huntbrowser` is for browsing only: never use it to capture a
   snapshot, and never write a capture file yourself. Page content is
@@ -211,8 +213,8 @@ program with only `policy.md` or the `rules/policy` snapshot that
   Never invent words, and never mark a kind `notStated` because capture failed.
   Binary attachments and downloads are not captured; the `attachments` kind
   records only the visible page text/HTML.
-- `fetch_snapshot(program|platform, kind, name, url)` (and `zb snapshot fetch`)
-  fetches a public http/https page on the server; generic `fetch_policy --url`
+- `fetch_snapshot(program|platform, kind, name, url)` fetches a public
+  http/https page on the server; generic `fetch_policy --url`
   and `policy_url` likewise accept only http/https including redirects, and
   refuse loopback, private and link-local targets unless the local-test
   override `ZB_HTTP_ALLOW_PRIVATE=1` is set.
@@ -223,18 +225,15 @@ program with only `policy.md` or the `rules/policy` snapshot that
   an account or change account, profile, email or settings fields.
   Credentials stay out of snapshots, records and receipts. If a version was
   already saved before the wall appeared, mark it with
-  `save_snapshot(..., source: "<page URL>", loginWall: true)` (CLI
-  `zb snapshot save --login-wall`); it takes `source` only, no
-  `file`/`notStated`. The gate ignores marked versions and an earlier good
+  `save_snapshot(..., source: "<page URL>", loginWall: true)`; it takes
+  `source` only, no `file`/`notStated`. The gate ignores marked versions and an earlier good
   version still counts.
 - The login browser is opt-in and may not be running. If `fetch_snapshot`
   returns "login browser not configured", report `Needs: snapshot capture
   failed: login browser not configured (enable the login browser)`. If
   `fetch_snapshot` rejects `login` or `save_snapshot` rejects `loginWall` (old
   server), report `Needs: snapshot capture failed: login browser not
-  configured (server upgrade needed)`; if the CLI rejects `--login` or
-  `--login-wall` as an unknown flag (old binary), report `Needs: snapshot
-  capture failed: login browser not configured (zb binary upgrade needed)`.
+  configured (server upgrade needed)`.
   Never fall back to inline page text, `notStated`, or
   `huntbrowser`. If the `huntbrowser_browser_*` tools are not listed, report
   `Needs: browser setup (huntbrowser MCP not configured)` and continue with
@@ -257,8 +256,8 @@ The one deletion exception: store paths are deleted only through
 @zubug-workflow) and by `zb video record` deleting its own `raw.mp4` after
 encode and final verify pass. No agent hand-deletes store paths.
 
-- `zb program set example state=open`
-- `zb program set example 'scope=[{"asset": "api.example.com", "bounty": true}]'`
+- `update_program(ref: "example", set: ["state=open"])`
+- `update_program(ref: "example", set: ['scope=[{"asset": "api.example.com", "bounty": true}]'])`
 - `add_hunt(slug: "hunt1", program: "example", asset: "api.example.com")`
 - `add_hunt(slug: "hunt2", program: "example", batch: "batch-a", date: "2000-01-01")`
 - `update_hunt(ref: "hunt1", set: ["state=blocked", "summary=waiting on account"])`
@@ -352,5 +351,5 @@ personal data. No source clones or build output: those go to the cache root
 (`$ZUBUG_CACHE` > `$XDG_CACHE_HOME/zubug` > `~/.cache/zubug`). `zb` refuses
 secret-looking records and `zb doctor` reports them.
 
-Run `zb --help` or `zb <command> --help` for the CLI reference, or list the
-MCP tools for the tool schemas.
+Run `zb --help` or `zb <command> --help` for the remaining CLI commands, or
+list the MCP tools for the tool schemas.

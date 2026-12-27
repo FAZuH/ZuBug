@@ -102,49 +102,7 @@ permissions:
     resource: "zb config *"
     effect: deny
   - action: shell
-    resource: "zb gate check *"
-    effect: deny
-  - action: shell
-    resource: "zb program set *"
-    effect: deny
-  - action: shell
-    resource: "zb hunt set *"
-    effect: deny
-  - action: shell
-    resource: "zb hunt add *"
-    effect: deny
-  - action: shell
-    resource: "zb hunt link *"
-    effect: deny
-  - action: shell
-    resource: "zb finding new *"
-    effect: deny
-  - action: shell
-    resource: "zb finding set *"
-    effect: deny
-  - action: shell
-    resource: "zb finding attach *"
-    effect: deny
-  - action: shell
     resource: "zb init *"
-    effect: deny
-  - action: shell
-    resource: "zb ledger add *"
-    effect: deny
-  - action: shell
-    resource: "zb platform add *"
-    effect: deny
-  - action: shell
-    resource: "zb vendor add *"
-    effect: deny
-  - action: shell
-    resource: "zb vendor set *"
-    effect: deny
-  - action: shell
-    resource: "zb program add *"
-    effect: deny
-  - action: shell
-    resource: "zb policy fetch *"
     effect: deny
   - action: shell
     resource: "zb import *"
