@@ -86,13 +86,13 @@ test("the fleet section has no Subagents field and each machine has one", () => 
   expect(html.match(/>Subagents</g)).toHaveLength(1);
 });
 
-test("an empty machine subagents count shows the field error", () => {
-  const draft = budgetsDraftOf({ fleet: {}, machines: { "hunt-box-1": {} } }).machines[0].scope;
+test("a machine subagents count error is shown next to the field", () => {
+  const draft = budgetsDraftOf({ fleet: {}, machines: { "hunt-box-1": { subagents: { limit: 2 } } } }).machines[0].scope;
   const html = renderToStaticMarkup(
     createElement(BudgetScopeFields, {
       scopeKey: "machines.hunt-box-1",
       scopeLabel: "hunt-box-1",
-      draft,
+      draft: { ...draft, subagentsCount: "0" },
       errors: new Map([["machines.hunt-box-1.subagents", "Enter a whole count above zero."]]),
       disabled: false,
       withSubagents: true,
@@ -100,6 +100,17 @@ test("an empty machine subagents count shows the field error", () => {
     }),
   );
   expect(html).toContain("Enter a whole count above zero.");
+});
+
+test("a machine with other budgets and no subagents loads with an empty Subagents field", () => {
+  const parsed = parseBudgets({
+    fleet: {},
+    machines: { "hunt-box-1": { tokens: { limit: 5, mode: "warn" } } },
+  })!;
+  const html = renderToStaticMarkup(createElement(BudgetsForm, { settings: parsed, machines: ["hunt-box-1"] }));
+  expect(html).toContain('id="machines.hunt-box-1-tokens"');
+  expect(html).toContain('id="machines.hunt-box-1-subagents"');
+  expect(html).not.toContain("Enter a whole count above zero.");
 });
 
 test("the budgets form renders prototype-like machine names", () => {
