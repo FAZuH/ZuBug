@@ -782,15 +782,20 @@ fn evaluate_string(cdp: &mut Cdp, session: &str, expression: &str) -> Res<String
     }
 }
 
+fn check_failed(state: &NavState) -> Res<()> {
+    if let Some(error) = &state.failed {
+        return zb_err(format!("login browser navigation failed: {}", error));
+    }
+    Ok(())
+}
+
 fn wait_for_load(cdp: &mut Cdp, state: &mut NavState, hosts: &[String]) -> Res<()> {
     let nav_deadline = (Instant::now() + NAVIGATION_TIMEOUT).min(cdp.deadline);
     loop {
         if state.loaded {
             return Ok(());
         }
-        if let Some(error) = &state.failed {
-            return zb_err(format!("login browser navigation failed: {}", error));
-        }
+        check_failed(state)?;
         let now = Instant::now();
         if now >= nav_deadline {
             return zb_err("login browser navigation timed out");
@@ -818,6 +823,7 @@ fn settle(
         while let Some(event) = cdp.events.pop_front() {
             handle_event(state, hosts, &event)?;
         }
+        check_failed(state)?;
         let text = evaluate_string(cdp, session, VISIBLE_TEXT_JS)?;
         let now = Instant::now();
         if last_text.as_deref() == Some(text.as_str()) {
@@ -849,6 +855,7 @@ fn settle(
                 None => break,
             }
         }
+        check_failed(state)?;
     }
 }
 
@@ -904,6 +911,7 @@ fn capture_session(
     check_status(&state)?;
     check_url(&config.hosts, &state.final_url)?;
     let text = settle(cdp, &mut state, &config.hosts, session, settle_window)?;
+    check_failed(&state)?;
     check_status(&state)?;
     check_url(&config.hosts, &state.final_url)?;
     if redirected_to_login_wall(url, &state.final_url) {
@@ -1157,7 +1165,7 @@ fn find_close_tag(html: &str, tag: &str) -> Option<usize> {
         let pos = from + rel;
         let after = pos + needle.len();
         match lower[after..].chars().next() {
-            Some(c) if c == '>' || c == '/' || c.is_whitespace() => return Some(pos),
+            Some(c) if c == '>' || c == '/' || c.is_ascii_whitespace() => return Some(pos),
             _ => from = after,
         }
     }
@@ -1227,7 +1235,7 @@ fn sanitize_login_html(html: &str) -> String {
             let key = attrs
                 .iter()
                 .find(|(k, _)| k == "name" || k == "property" || k == "http-equiv")
-                .map(|(_, v)| v.to_ascii_lowercase())
+                .map(|(_, v)| decode_entities(v).to_ascii_lowercase())
                 .unwrap_or_default();
             if key.contains("csrf")
                 || key.contains("xsrf")
@@ -1240,9 +1248,9 @@ fn sanitize_login_html(html: &str) -> String {
         }
         let drop_value = !closing
             && name == "input"
-            && parse_attrs(inner)
-                .iter()
-                .any(|(k, v)| k == "type" && v.trim().eq_ignore_ascii_case("hidden"));
+            && parse_attrs(inner).iter().any(|(k, v)| {
+                k == "type" && decode_entities(v).trim().eq_ignore_ascii_case("hidden")
+            });
         if closing || name.is_empty() {
             out.push_str(tag);
         } else {
@@ -1410,6 +1418,26 @@ mod tests {
         let html = "<script/>scriptSecret</script><p>Visible</p>";
         let clean = sanitize_login_html(html);
         assert!(!clean.contains("scriptSecret"), "{}", clean);
+        assert!(clean.contains("Visible"), "{}", clean);
+    }
+
+    #[test]
+    fn sanitize_login_html_does_not_close_script_or_textarea_on_non_ascii_whitespace() {
+        let html = "<script>var a = '</script\u{a0}>'; var token = 'scriptSecret';</script><textarea>textareaSecret</textarea\u{a0}>moreSecret</textarea><p>Visible</p>";
+        let clean = sanitize_login_html(html);
+        assert!(!clean.contains("scriptSecret"), "{}", clean);
+        assert!(!clean.contains("textareaSecret"), "{}", clean);
+        assert!(!clean.contains("moreSecret"), "{}", clean);
+        assert!(clean.contains("Visible"), "{}", clean);
+    }
+
+    #[test]
+    fn sanitize_login_html_decodes_entities_in_attribute_values() {
+        let html = "<html><head><meta name=\"cs&#114;f-token\" content=\"csrfSecret\"></head><body><input type=\"hid&#100;en\" name=\"authenticity_token\" value=\"hiddenSecret\"><p>Visible</p></body></html>";
+        let clean = sanitize_login_html(html);
+        assert!(!clean.contains("csrfSecret"), "{}", clean);
+        assert!(!clean.contains("csrf-token"), "{}", clean);
+        assert!(!clean.contains("hiddenSecret"), "{}", clean);
         assert!(clean.contains("Visible"), "{}", clean);
     }
 }

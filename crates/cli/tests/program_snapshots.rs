@@ -216,6 +216,7 @@ struct FakeCdpConfig {
     never_settle: bool,
     navigate_error: Option<String>,
     settle_navigation: Option<(String, u16)>,
+    settle_failed: Option<(String, String)>,
 }
 
 impl FakeCdpConfig {
@@ -235,6 +236,7 @@ impl FakeCdpConfig {
             never_settle: false,
             navigate_error: None,
             settle_navigation: None,
+            settle_failed: None,
         }
     }
 }
@@ -674,6 +676,33 @@ fn handle_fake_cdp_command(
                             &json!({
                                 "method": "Page.frameNavigated",
                                 "params": {"frame": {"id": "F1", "url": url}},
+                            }),
+                        )?;
+                    }
+                }
+                if let Some((url, error)) = &config.settle_failed {
+                    if state.text_polls == 1 {
+                        send_cdp_event(
+                            stream,
+                            &json!({
+                                "method": "Network.requestWillBeSent",
+                                "params": {
+                                    "requestId": "D2",
+                                    "type": "Document",
+                                    "frameId": "F1",
+                                    "request": {"url": url},
+                                }
+                            }),
+                        )?;
+                        send_cdp_event(
+                            stream,
+                            &json!({
+                                "method": "Network.loadingFailed",
+                                "params": {
+                                    "requestId": "D2",
+                                    "type": "Document",
+                                    "errorText": error,
+                                }
                             }),
                         )?;
                     }
@@ -3455,6 +3484,32 @@ fn snapshot_fetch_login_refuses_non_2xx_and_navigation_errors() {
     );
     assert_eq!(code, 1, "out={} err={}", out, err);
     assert!(err.contains("ERR_NAME_NOT_RESOLVED"), "{}", err);
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_refuses_failed_navigation_after_settle_redirect() {
+    let t = T::new();
+    open_program(&t);
+    let mut config = FakeCdpConfig::new();
+    config.settle_failed = Some((
+        "http://example.test/broken".to_string(),
+        "ERR_CONNECTION_REFUSED".to_string(),
+    ));
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = login_fetch(&t, &env, "settle-failed", "http://example.test/page");
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("ERR_CONNECTION_REFUSED"), "{}", err);
     let listed: Value = serde_json::from_str(&t.zb_ok(&[
         "snapshot",
         "list",

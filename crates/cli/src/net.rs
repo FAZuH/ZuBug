@@ -3270,6 +3270,12 @@ mod tests {
     }
 
     #[test]
+    fn html_to_text_matches_python_for_adjacent_blocks() {
+        assert_eq!(html_to_text("<p>a</p><p>b</p>"), "a\n\nb");
+        assert_eq!(html_to_text("<div>a</div><div>b</div>"), "a\n\nb");
+    }
+
+    #[test]
     fn login_wall_urls_match_whole_path_segments_and_host_labels() {
         for url in [
             "http://example.test/login",
