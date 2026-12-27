@@ -5,7 +5,9 @@ import { join } from "node:path"
 import { cleanupAll, fakeAgentEvents, memoryStorage, scratchRepo, setupPlugin, type FakeAgentEvents } from "../harness.ts"
 import { pausedNames } from "../../src/board/front.ts"
 import { STATE_KEY } from "../../src/state.ts"
-import { HUNT, startBoard, startPlugin, startProxy, until, type AgentOptions, type Proxy } from "./world.ts"
+import { boardTimeout, HUNT, startBoard, startPlugin, startProxy, until, type AgentOptions, type Proxy } from "./world.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

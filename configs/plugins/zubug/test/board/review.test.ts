@@ -4,7 +4,9 @@ import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { cleanupAll, memoryStorage, registerCleanup } from "../harness.ts"
 import { pausedNames } from "../../src/board/front.ts"
-import { HUNT, onBoard, startBoard, startPlugin, startProxy, TOKEN, type AgentOptions, type Plugin, type Proxy } from "./world.ts"
+import { boardTimeout, HUNT, onBoard, startBoard, startPlugin, startProxy, TOKEN, type AgentOptions, type Plugin, type Proxy } from "./world.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

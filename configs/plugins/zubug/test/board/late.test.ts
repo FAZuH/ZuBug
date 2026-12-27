@@ -2,7 +2,9 @@
 // at least, so one world with all the claims is set up once and waited out.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { cleanupAll } from "../harness.ts"
-import { onBoard, startBoard, startPlugin, startProxy, taskOf, until, type BoardServer, type Plugin, type Proxy } from "./world.ts"
+import { boardTimeout, onBoard, startBoard, startPlugin, startProxy, taskOf, until, type BoardServer, type Plugin, type Proxy } from "./world.ts"
+
+boardTimeout()
 
 let board: BoardServer
 let proxy: Proxy

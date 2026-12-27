@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { cleanupAll } from "../harness.ts"
 import {
+  boardTimeout,
   HUNT,
   startBoard,
   startPlugin,
@@ -15,6 +16,8 @@ import {
   type Plugin,
   type Proxy,
 } from "./world.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

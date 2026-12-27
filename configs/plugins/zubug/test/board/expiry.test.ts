@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { cleanupAll, scratchRepo, setupPlugin } from "../harness.ts"
 import {
+  boardTimeout,
   setLabels,
   startBoard,
   startPlugin,
@@ -16,6 +17,8 @@ import {
   type Plugin,
   type Proxy,
 } from "./world.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 

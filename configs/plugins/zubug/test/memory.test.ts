@@ -5,13 +5,15 @@ import { cleanupAll, registerCleanup, scratchDir } from "./harness.ts"
 import { discoverMemory, activeMemory } from "../src/memory/settings.ts"
 import { looksLikeCredential } from "../src/memory/secrets.ts"
 import { MemoryClient } from "../src/memory/client.ts"
-import { setLabels, startBoard, startPlugin, startProxy, until, type AgentOptions } from "./board/world.ts"
+import { boardTimeout, setLabels, startBoard, startPlugin, startProxy, until, type AgentOptions } from "./board/world.ts"
 import {
   AGENT_TOKEN,
   SUMMARIZER_TOKEN,
   startFakeOptmem,
   type FakeOptmem,
 } from "./memory/fake.ts"
+
+boardTimeout()
 
 afterEach(cleanupAll)
 
