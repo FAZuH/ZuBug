@@ -24,15 +24,18 @@ vnc_port="${LOGIN_BROWSER_VNC_PORT:-6080}"
 
 chromium_pid=""
 shutdown() {
+  trap '' TERM INT
   if [ -n "$chromium_pid" ]; then
     python3 /usr/local/bin/login-browser-close.py 2>/dev/null || true
-    for _ in $(seq 1 100); do
-      if ! curl -fsS -m 1 "http://127.0.0.1:${cdp_port}/json/version" >/dev/null 2>&1; then
-        break
-      fi
-      sleep 0.1
-    done
-    kill -TERM "$chromium_pid" 2>/dev/null || true
+    (
+      sleep 5
+      kill -TERM "$chromium_pid" 2>/dev/null || true
+      sleep 5
+      kill -KILL "$chromium_pid" 2>/dev/null || true
+    ) &
+    watchdog=$!
+    wait "$chromium_pid" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true
   fi
   kill $(jobs -p) 2>/dev/null || true
   exit 0
@@ -73,29 +76,38 @@ DISPLAY="$display" chromium \
   about:blank >/tmp/chromium.log 2>&1 &
 chromium_pid=$!
 
-cdp_bind_ip=""
-for _ in $(seq 1 60); do
-  for zb_ip in $(getent ahostsv4 zb-serve 2>/dev/null | awk '{print $1}' | sort -u || true); do
-    iface=$(ip -o route get "$zb_ip" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' || true)
-    if [ -n "$iface" ]; then
-      ip=$(ip -o -4 addr show dev "$iface" 2>/dev/null | sed -n 's/.* inet \([^/]*\)\/.*/\1/p' || true)
-      if [ -n "$ip" ]; then
-        cdp_bind_ip="$ip"
-        break
+find_peer_ip() {
+  local host="$1"
+  local peer_ip iface ip
+  for _ in $(seq 1 60); do
+    for peer_ip in $(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u || true); do
+      iface=$(ip -o route get "$peer_ip" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' || true)
+      if [ -n "$iface" ]; then
+        ip=$(ip -o -4 addr show dev "$iface" 2>/dev/null | sed -n 's/.* inet \([^/]*\)\/.*/\1/p' || true)
+        if [ -n "$ip" ]; then
+          printf '%s\n' "$ip"
+          return 0
+        fi
       fi
-    fi
+    done
+    sleep 0.5
   done
-  if [ -n "$cdp_bind_ip" ]; then
-    break
-  fi
-  sleep 0.5
-done
+  return 1
+}
+
+cdp_bind_ip=$(find_peer_ip zb-serve || true)
 if [ -z "$cdp_bind_ip" ]; then
   echo "login-browser: cannot find the login-cdp address for zb-serve" >&2
   exit 1
 fi
 socat TCP-LISTEN:"$cdp_forward_port",fork,reuseaddr,bind="$cdp_bind_ip" TCP:127.0.0.1:"$cdp_port" >/tmp/socat.log 2>&1 &
 
-websockify --web /usr/share/novnc "$vnc_port" 127.0.0.1:5900 >/tmp/websockify.log 2>&1 &
+view_bind_ip=$(find_peer_ip proxy || true)
+if [ -z "$view_bind_ip" ]; then
+  echo "login-browser: cannot find the login-view address for proxy" >&2
+  exit 1
+fi
+printf '%s\n' "$view_bind_ip" >/tmp/view-ip
+websockify --web /usr/share/novnc "$view_bind_ip:$vnc_port" 127.0.0.1:5900 >/tmp/websockify.log 2>&1 &
 
 wait -n

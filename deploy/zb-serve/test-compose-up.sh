@@ -637,9 +637,24 @@ expect "login snapshot text" yes "$(grep -q 'ok' <<<"$show" && echo yes || echo 
 out=$(login_fetch cookie-set http://203.0.113.10/set-cookie 2>&1) && code=0 || code=$?
 [ "$code" = 0 ] || echo "$out" >&2
 expect "login cookie set" 0 "$code"
-sleep 1
 compose --profile login-browser restart login-browser >/dev/null 2>&1
 wait_login_browser
+profile_cookie() {
+  compose --profile login-browser exec -T login-browser python3 -c '
+import sqlite3, sys
+try:
+    con = sqlite3.connect("file:/config/Default/Cookies?mode=ro", uri=True)
+    rows = con.execute("select name from cookies where host_key = ?", ("203.0.113.10",)).fetchall()
+    sys.exit(0 if any(row[0] == "hb" for row in rows) else 1)
+except Exception:
+    sys.exit(1)
+' >/dev/null 2>&1
+}
+for _ in $(seq 1 50); do
+  profile_cookie && break
+  sleep 0.2
+done
+expect "login profile cookie on disk" yes "$(profile_cookie && echo yes || echo no)"
 out=$(login_fetch cookie-check http://203.0.113.10/cookie 2>&1) && code=0 || code=$?
 [ "$code" = 0 ] || echo "$out" >&2
 expect "login cookie check" 0 "$code"
