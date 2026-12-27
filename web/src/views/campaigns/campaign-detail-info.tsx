@@ -66,11 +66,11 @@ export function CampaignDetailInfo({
   machines: Machine[] | null;
 }) {
   const ended = detail.campaign.status === "ended";
-  const active = detail.campaign.status === "running" || detail.campaign.status === "stopped";
+  const running = detail.campaign.status === "running";
   return (
     <div className="space-y-5 empty:hidden">
       <Stops stops={detail.stops} />
-      {active && <MachineStops machines={machines} />}
+      {running && <MachineStops machines={machines} />}
       {detail.limits.length > 0 && (
         <div className="rounded-lg border bg-card p-4">
           <Limits limits={detail.limits} />

@@ -247,6 +247,32 @@ describe("MachineRow", () => {
     expect(resumeButton(idle)).not.toContain(' disabled=""');
   });
 
+  test("model labels spell out hidden characters in the picker, title and in-use line", () => {
+    const hostile: ModelRef = { providerID: "example-provider", id: "model\u202e-a\u200b", variant: "hi\u202egh" };
+    const label = "example-provider/modelU+202E-aU+200B#hiU+202Egh";
+    const textOf = (html: string) => html.replace(/<[^>]*>/g, "");
+    const chosen = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...props,
+        machine: { ...machine, model: hostile, current_model: hostile, models: [hostile] },
+      }),
+    );
+    expect(chosen).not.toContain("\u202e");
+    expect(chosen).not.toContain("\u200b");
+    expect(textOf(chosen)).toContain(label);
+    expect(modelTrigger(chosen)).toContain('title="' + label + '"');
+    const inUse = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...props,
+        machine: { ...machine, model: modelA, current_model: hostile, models: [modelA, hostile] },
+      }),
+    );
+    expect(inUse).not.toContain("\u202e");
+    expect(inUse).not.toContain("\u200b");
+    expect(inUse).toContain("in use:");
+    expect(textOf(inUse)).toContain(label);
+  });
+
   test("the machine name and its labels spell out hidden characters", () => {
     const html = renderToStaticMarkup(
       createElement(MachineRow, { ...props, machine: { ...machine, name: "box\u202e-1" }, confirming: true }),

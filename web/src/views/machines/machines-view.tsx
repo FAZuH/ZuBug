@@ -60,6 +60,7 @@ function ModelPicker({
 }) {
   const options = modelOptions(machine);
   const value = machine.model ? modelLabel(machine.model) : DEFAULT_MODEL;
+  const shown = machine.model ? modelLabel(machine.model) : "Machine default";
   return (
     <Select
       value={value}
@@ -75,18 +76,20 @@ function ModelPicker({
     >
       <SelectTrigger
         aria-label={"Model for " + visibleText(machine.name)}
-        title={value === DEFAULT_MODEL ? "Machine default" : value}
+        title={visibleText(shown)}
         className="w-full min-w-0 pointer-coarse:min-h-11"
       >
         <span className="min-w-0 flex-1 truncate text-left">
-          <SelectValue />
+          <SelectValue>
+            <Visible text={shown} />
+          </SelectValue>
         </span>
       </SelectTrigger>
       <SelectContent>
         <SelectItem value={DEFAULT_MODEL}>Machine default</SelectItem>
         {options.map((option) => (
           <SelectItem key={modelLabel(option)} value={modelLabel(option)}>
-            {modelLabel(option)}
+            <Visible text={modelLabel(option)} />
           </SelectItem>
         ))}
       </SelectContent>
@@ -215,7 +218,10 @@ export function MachineRow({
         </div>
         {current && (
           <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            in use: <span className="font-mono">{modelLabel(current)}</span>
+            in use:{" "}
+            <span className="font-mono">
+              <Visible text={modelLabel(current)} />
+            </span>
           </span>
         )}
       </div>
@@ -236,7 +242,7 @@ export function MachineRow({
             </Button>
           </div>
           {machine.stop.detail && (
-            <p title={machine.stop.detail} className="line-clamp-2 text-xs [overflow-wrap:anywhere]">
+            <p title={visibleText(machine.stop.detail)} className="line-clamp-2 text-xs [overflow-wrap:anywhere]">
               <Visible text={machine.stop.detail} />
             </p>
           )}
@@ -330,23 +336,24 @@ export function MachinesView() {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
 
-  async function run(name: string, action: () => Promise<ActionResult>) {
+  async function run(name: string, action: () => Promise<ActionResult>, done?: () => void) {
     setBusy((old) => new Set(old).add(name));
     setErrors((old) => new Map(old).set(name, ""));
     const result = await action();
     // Busy until the row shows the server's answer.
     await machinesStore.refresh();
     if (result.kind === "failed") setErrors((old) => new Map(old).set(name, result.message));
+    done?.();
     setBusy((old) => new Set([...old].filter((other) => other !== name)));
     return result;
   }
 
   async function change(name: string, field: "auto_accept" | "excluded", next: boolean) {
-    const result = await run(name, () =>
-      field === "auto_accept" ? setAutoAccept(name, next) : setExcluded(name, next),
+    return run(
+      name,
+      () => (field === "auto_accept" ? setAutoAccept(name, next) : setExcluded(name, next)),
+      field === "auto_accept" ? () => setConfirming((old) => (old === name ? null : old)) : undefined,
     );
-    if (field === "auto_accept") setConfirming((old) => (old === name ? null : old));
-    return result;
   }
 
   return (

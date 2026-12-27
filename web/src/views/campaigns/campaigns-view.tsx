@@ -42,7 +42,7 @@ function CurrentCard({ campaign }: { campaign: Campaign }) {
       {detail.data ? (
         <>
           <Stops stops={detail.data.stops} />
-          <MachineStops machines={machines.data} />
+          {campaign.status === "running" && <MachineStops machines={machines.data} />}
           <Limits limits={detail.data.limits} />
         </>
       ) : (
