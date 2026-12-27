@@ -120,6 +120,46 @@ export function isDeniedAddress(address) {
   return true
 }
 
+export function formatIPv6Hex(hex) {
+  const groups = []
+  for (let i = 0; i < 32; i += 4) {
+    groups.push(parseInt(hex.slice(i, i + 4), 16))
+  }
+  let bestStart = -1
+  let bestLen = 0
+  for (let i = 0; i < 8; ) {
+    if (groups[i] !== 0) {
+      i++
+      continue
+    }
+    let j = i
+    while (j < 8 && groups[j] === 0) j++
+    if (j - i > bestLen) {
+      bestStart = i
+      bestLen = j - i
+    }
+    i = j
+  }
+  const parts = groups.map((group) => group.toString(16))
+  if (bestLen < 2) return parts.join(":")
+  const head = parts.slice(0, bestStart).join(":")
+  const tail = parts.slice(bestStart + bestLen).join(":")
+  return `${head}::${tail}`
+}
+
+export function parseIPv6Gateways(text) {
+  const gateways = new Set()
+  for (const line of text.trim().split("\n")) {
+    const cols = line.trim().split(/\s+/)
+    if (cols.length < 10) continue
+    if (cols[0] !== "00000000000000000000000000000000" || cols[1] !== "00") continue
+    const hex = cols[4]
+    if (!/^[0-9a-fA-F]{32}$/.test(hex) || /^0+$/.test(hex)) continue
+    gateways.add(formatIPv6Hex(hex))
+  }
+  return gateways
+}
+
 function defaultGateways() {
   const gateways = new Set()
   try {
@@ -135,6 +175,13 @@ function defaultGateways() {
   } catch {
     // No route table: private ranges still cover the usual gateways.
   }
+  try {
+    for (const gateway of parseIPv6Gateways(readFileSync("/proc/net/ipv6_route", "utf8"))) {
+      gateways.add(gateway)
+    }
+  } catch {
+    // No IPv6 route table: private ranges still cover the usual gateways.
+  }
   return gateways
 }
 
@@ -148,8 +195,8 @@ function localAddresses() {
   return addresses
 }
 
-function isDenied(address) {
-  return isDeniedAddress(address) || defaultGateways().has(address) || localAddresses().has(address)
+export function isDenied(address, gateways = defaultGateways(), locals = localAddresses()) {
+  return isDeniedAddress(address) || gateways.has(address) || locals.has(address)
 }
 
 async function resolveAndCheck(host, lookup) {

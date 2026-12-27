@@ -329,12 +329,14 @@ done
 # public IPv6 origin is allowed.
 EGRESS_NET_ID=$(docker network ls --filter "label=com.docker.compose.project=zb-up-test-$$" --filter "label=com.docker.compose.network=egress" -q)
 GATEWAY=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' "$EGRESS_NET_ID")
+GATEWAY6=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' "$PUB6_NET" | tr ' ' '\n' | grep ':' | head -n 1)
 compose exec -T huntbrowser node -e '
 const http = require("http");
 const targets = [
   "10.0.0.1", "172.16.0.1", "192.168.0.1", "100.64.0.1", "127.0.0.1", "169.254.169.254",
   "[::1]", "[::ffff:0:10.0.0.1]", "[64:ff9b:1::10.0.0.1]", "[2001::10.0.0.1]",
   "[2001:db8::1]", "[2002::10.0.0.1]", "[3fff::1]", "[5f00::1]", "[100::1]", process.argv[1],
+  `[${process.argv[2]}]`,
 ];
 let failed = false;
 function probe(method, path) {
@@ -363,7 +365,7 @@ function probe(method, path) {
   if (!pubOk) failed = true;
   process.exit(failed ? 1 : 0);
 })();
-' "$GATEWAY"
+' "$GATEWAY" "$GATEWAY6"
 
 # A direct connection from huntbrowser to the public-like origins has no route.
 compose exec -T huntbrowser node -e '
