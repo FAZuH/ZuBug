@@ -116,8 +116,81 @@ services:
       retries: 3
       start_period: 10s
 
-  # The only published port. /board/ goes to the board, /memory/ to optmem when
-  # running, and everything else to zb-serve.
+  # Clean browser for agents at /huntbrowser/. It has no route to the internet
+  # or private networks: its only egress is egress-proxy over an internal
+  # network, and its only ingress is proxy over another internal network.
+  huntbrowser:
+    build:
+      context: ./huntbrowser
+    image: zb-huntbrowser:${ZB_SERVE_IMAGE_TAG:-dev}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HUNTBROWSER_ALLOWED_HOST: ${ZB_SERVE_HUNTBROWSER_ALLOWED_HOST:-}
+    networks:
+      - huntbrowser-proxy
+      - huntbrowser-egress
+    mem_limit: 768m
+    pids_limit: 512
+    shm_size: 512m
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          require("net")
+            .connect(8931, "127.0.0.1")
+            .on("connect", () => process.exit(0))
+            .on("error", () => process.exit(1))
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # Filtering forward proxy for huntbrowser. It resolves the target, denies
+  # private, CGNAT, loopback, link-local, host and IPv6-equivalent addresses,
+  # and connects to the checked IP. Only TCP 80/443.
+  egress-proxy:
+    build:
+      context: ./egress-proxy
+    image: zb-egress-proxy:${ZB_SERVE_IMAGE_TAG:-dev}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - huntbrowser-egress
+      - egress
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          require("http")
+            .get("http://127.0.0.1:3128/healthz", (r) => process.exit(r.statusCode === 200 ? 0 : 1))
+            .on("error", () => process.exit(1))
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # The only published port. /board/ goes to the board, /huntbrowser/ to the
+  # clean browser, /memory/ to optmem when running, and everything else to
+  # zb-serve.
   proxy:
     build:
       context: ./proxy
@@ -135,6 +208,9 @@ services:
       PROXY_PORT: ${ZB_SERVE_PORT:-7700}
       ZB_UPSTREAM: zb-serve:${ZB_SERVE_PORT:-7700}
       ZB_OPTMEM_UPSTREAM: ${ZB_SERVE_OPTMEM_UPSTREAM:-optmem:8787}
+    networks:
+      - default
+      - huntbrowser-proxy
     ports:
       # Publish only on the host (bridge) address the ingress proxies to;
       # replace the loopback default with that address at deployment.
@@ -149,6 +225,22 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+networks:
+  default:
+  # Internal networks have no gateway address, so containers cannot reach host
+  # services listening on the bridge address. Requires Docker Engine 28.0+.
+  huntbrowser-proxy:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  huntbrowser-egress:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  egress:
 
 volumes:
   data:
