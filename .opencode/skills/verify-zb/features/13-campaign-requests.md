@@ -26,7 +26,7 @@
 
 Preconditions:
 
-- `RUN=$(scripts/control-zb new-run)`; use a fresh run. The probe expects campaign ids to start at `c-1`, request ids it chooses, and no existing machines/campaigns.
+- `RUN=$(scripts/control-zb new-run)`; use a fresh run. The probe expects campaign ids to start at `c-1`, request ids it chooses, and no existing machines/campaigns. It seeds `hunt-box-1` and `hunt-box-2` with a per-machine subagent cap of 5 through `POST /api/budgets` so the campaign can start.
 - The binary under test needs schema v6 or higher (PR #436 campaigns plus the part-2 requests/grants/excluded work; current builds are schema 9): `scripts/control-zb build`, or `ZB_BINARY_PATH` to such a build. A build whose store schema is below 6 prints the SKIP line, starts no server and exits 0; `doctor` is not required before running this probe.
 - The probe prechecks `python3` and `curl`; the expiry fixture uses Python's stdlib `sqlite3` module. Token, auth-header, cookie and fake-webhook files live under `<run>/instance/` (0600) and never in evidence.
 - Discord is exercised only against a local fake HTTP server started by the probe on loopback, with a `0600` webhook file under `<run>/instance/` and `server.origin=http://public.example/zb`; no real Discord host or webhook is contacted. The probe does not start Docker, Compose, Caddy or the board server.

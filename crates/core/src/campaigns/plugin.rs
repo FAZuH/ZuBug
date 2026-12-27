@@ -566,14 +566,16 @@ fn apply_check_in_writes(
         )
         .map_err(|e| db_err("free slots for unhealthy machine", e))?;
     }
-    let gets_work = machine_gets_work(&data, now);
+    let settings = load_settings(tx)?;
+    let has_cap = settings.subagent_cap(&machine).is_some();
+    let gets_work = machine_gets_work(&data, now, has_cap);
     let resolved = if gets_work {
         resolve_work(tx, check_in.campaign.as_deref(), &machine, &now_string)?
     } else {
         resolve_joined_work(tx, &machine)?
     };
     let resolved_id = resolved.as_ref().map(|(campaign, _)| campaign.id.clone());
-    let keep_slot_for = if excluded {
+    let keep_slot_for = if excluded || !has_cap {
         active_campaign(tx)?.map(|row| row.id)
     } else {
         resolved_id.clone()
@@ -825,23 +827,14 @@ pub fn plugin_slot_put(
             if excluded && existing_grant.is_none() {
                 return Ok(Some(json!({"granted": false, "reason": "excluded"})));
             }
+            let Some(cap) = settings.subagent_cap(&machine) else {
+                return Ok(Some(json!({"granted": false, "reason": "no_cap"})));
+            };
             let own = if existing_grant.is_some() { 1 } else { 0 };
-            if let Some(spec) = settings.fleet.get(BUDGET_SUBAGENTS) {
-                let used = budget::active_slot_count(tx, &campaign.id, None, &now_string)? - own;
-                if used >= spec.limit {
-                    return Ok(Some(json!({"granted": false, "reason": "fleet_cap"})));
-                }
-            }
-            if let Some(spec) = settings
-                .machines
-                .get(&machine)
-                .and_then(|budgets| budgets.get(BUDGET_SUBAGENTS))
-            {
-                let used =
-                    budget::active_slot_count(tx, &campaign.id, Some(&machine), &now_string)? - own;
-                if used >= spec.limit {
-                    return Ok(Some(json!({"granted": false, "reason": "machine_cap"})));
-                }
+            let used =
+                budget::active_slot_count(tx, &campaign.id, Some(&machine), &now_string)? - own;
+            if used >= cap {
+                return Ok(Some(json!({"granted": false, "reason": "machine_cap"})));
             }
             if let Some(expires_at) = existing_grant {
                 return Ok(Some(json!({"granted": true, "expires_at": expires_at})));

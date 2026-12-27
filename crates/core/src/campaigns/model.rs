@@ -12,7 +12,8 @@ pub const BUDGET_TOKENS: &str = "tokens";
 pub const BUDGET_FINDINGS: &str = "findings";
 pub const BUDGET_SUBAGENTS: &str = "subagents";
 
-pub const ALL_BUDGETS: &[&str] = &[
+pub const FLEET_BUDGETS: &[&str] = &[BUDGET_TIME, BUDGET_TOKENS, BUDGET_FINDINGS];
+pub const MACHINE_BUDGETS: &[&str] = &[
     BUDGET_TIME,
     BUDGET_TOKENS,
     BUDGET_FINDINGS,
@@ -309,13 +310,17 @@ fn parse_budget_spec(budget: &str, value: &Value) -> CampaignResult<BudgetSpec> 
     })
 }
 
-fn parse_budget_map(value: &Value, label: &str) -> CampaignResult<BTreeMap<String, BudgetSpec>> {
+fn parse_budget_map(
+    value: &Value,
+    label: &str,
+    allowed: &[&str],
+) -> CampaignResult<BTreeMap<String, BudgetSpec>> {
     let Some(obj) = value.as_object() else {
         return Err(invalid(format!("{label} must be an object")));
     };
     let mut out = BTreeMap::new();
     for (budget, spec_value) in obj {
-        if !ALL_BUDGETS.contains(&budget.as_str()) {
+        if !allowed.contains(&budget.as_str()) {
             return Err(invalid(format!("{label}: unknown budget: {budget}")));
         }
         out.insert(budget.clone(), parse_budget_spec(budget, spec_value)?);
@@ -335,7 +340,17 @@ impl BudgetSettings {
         }
         let fleet = match obj.get("fleet") {
             None | Some(Value::Null) => BTreeMap::new(),
-            Some(value) => parse_budget_map(value, "fleet")?,
+            Some(value) => {
+                if value
+                    .as_object()
+                    .is_some_and(|map| map.contains_key(BUDGET_SUBAGENTS))
+                {
+                    return Err(invalid(
+                        "fleet subagents budget is not supported; set it per machine",
+                    ));
+                }
+                parse_budget_map(value, "fleet", FLEET_BUDGETS)?
+            }
         };
         let mut machines = BTreeMap::new();
         match obj.get("machines") {
@@ -347,7 +362,7 @@ impl BudgetSettings {
                     }
                     machines.insert(
                         machine.clone(),
-                        parse_budget_map(budgets, &format!("machines.{machine}"))?,
+                        parse_budget_map(budgets, &format!("machines.{machine}"), MACHINE_BUDGETS)?,
                     );
                 }
             }
@@ -389,7 +404,7 @@ impl BudgetSettings {
 
     pub fn to_json(&self) -> Value {
         let mut fleet = Map::new();
-        for budget in ALL_BUDGETS {
+        for budget in FLEET_BUDGETS {
             if let Some(spec) = self.fleet.get(*budget) {
                 fleet.insert(budget.to_string(), spec.to_json());
             }
@@ -397,7 +412,7 @@ impl BudgetSettings {
         let mut machines = Map::new();
         for (machine, budgets) in &self.machines {
             let mut map = Map::new();
-            for budget in ALL_BUDGETS {
+            for budget in MACHINE_BUDGETS {
                 if let Some(spec) = budgets.get(*budget) {
                     map.insert(budget.to_string(), spec.to_json());
                 }
@@ -423,6 +438,13 @@ impl BudgetSettings {
 
     pub fn findings_spec(&self, scope: StopScope, machine: &str) -> Option<&BudgetSpec> {
         self.spec(scope, machine, BUDGET_FINDINGS)
+    }
+
+    pub fn subagent_cap(&self, machine: &str) -> Option<i64> {
+        self.machines
+            .get(machine)
+            .and_then(|budgets| budgets.get(BUDGET_SUBAGENTS))
+            .map(|spec| spec.limit)
     }
 }
 

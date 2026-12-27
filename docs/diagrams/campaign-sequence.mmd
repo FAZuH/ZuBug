@@ -10,12 +10,12 @@ sequenceDiagram
   Note over P,S: Budgets and stop state are durable server state the plugin reads on every check-in
   U->>S: Set fleet and machine budgets, stop modes and per-machine subagent caps
   U->>S: Create campaign (programs, instructions, targets)
-  S->>P: Pick a coordinator machine (your choice or a random healthy one)
+  S->>P: Pick a coordinator machine (your choice or a random healthy one with a subagent cap)
   P->>C: Start the coordinator with the instructions
   C->>Sc: Check each requested program and update its record
   Sc-->>C: Mission brief and updated record
   C->>B: Create hunts and tasks
-  P->>O: Start one on each healthy machine
+  P->>O: Start one on each healthy machine with a subagent cap
   loop Until a budget is reached (a machine budget stops only that machine)
     P->>S: Check in, read budgets and stop state
     O->>P: Ask for the next task
