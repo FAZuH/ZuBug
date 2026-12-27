@@ -241,10 +241,10 @@ describe("memory summary child campaign gating", () => {
   test("a slot refused at the cap waits for a later trigger", async () => {
     const { server, plugin, tick, task } = await world()
     await task("ses_hunter", PROGRAM, "login")
-    server.mode.slot = { granted: false, reason: "fleet_cap" }
+    server.mode.slot = { granted: false, reason: "machine_cap" }
     await plugin.call("ses_hunter", "zmemory_note", { text: "First fact" })
     await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
-    await until("the cap refusal", () => plugin.errors.find((error) => /fleet_cap/.test(error)))
+    await until("the cap refusal", () => plugin.errors.find((error) => /machine_cap/.test(error)))
     expect(memoryChild(plugin)).toBeUndefined()
     expect(server.slotPuts).toHaveLength(1)
 

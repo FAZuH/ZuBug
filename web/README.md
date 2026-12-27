@@ -134,7 +134,7 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | POST /api/settings/mcp-token | session | Creates/resets the MCP bearer token; returns the new token once (Cache-Control: no-store) |
 | GET /api/campaigns | admin | Campaign list newest first {count, total, campaigns} |
 | POST /api/campaigns | admin | Create the prepared campaign (201) |
-| GET /api/campaigns/{id} | admin | Campaign with usage, limits, stops, waiting, counted findings and grants |
+| GET /api/campaigns/{id} | admin | Campaign with usage, limits, stops, counted findings and grants |
 | POST /api/campaigns/{id} | admin | Change instruction, targets and timeout; while prepared also programs and coordinator |
 | DELETE /api/campaigns/{id} | admin | Discard a prepared campaign; 409 otherwise |
 | POST /api/campaigns/{id}/start | admin | Start the prepared campaign |
@@ -143,8 +143,8 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | POST /api/campaigns/{id}/grants/{grant}/revoke | admin | Revoke an allow-for-campaign grant |
 | GET /api/budgets | admin | Standing fleet and per-machine budgets plus warn grace |
 | POST /api/budgets | admin | Replace the whole budget settings object |
-| GET /api/machines | admin | Machine health, check-in, version, assigned work, warnings, auto accept and excluded |
-| POST /api/machines/{name} | admin | Set auto accept {auto_accept: true\|false} and/or excluded {excluded: true\|false} |
+| GET /api/machines | admin | Machine health, check-in, version, assigned work, warnings, auto accept, excluded, subagent cap, work blocked, model, current model, reported models and stop |
+| POST /api/machines/{name} | admin | Set auto accept {auto_accept: true\|false}, excluded {excluded: true\|false}, model {model: {providerID, id, variant?}\|null} and/or resume {resume: true} |
 | GET /api/requests?status=pending&limit=&offset= | admin | Pending permissions, questions and needs-you requests, with the waiting total for Overview |
 | POST /api/requests/{id}/decision | admin | Decide one (approve_once, approve_campaign, answer, done, refuse with an optional message); 409 with the reason when late |
 
@@ -212,7 +212,10 @@ until the new state is on screen. Budgets are saved whole: every listed machine
 is sent until Remove, and a value the form does not offer is sent back as it
 was. Machines have an **Auto accept** switch (which asks to confirm when turned
 on) and an **Excluded** switch (which takes effect at once); each sends only its
-own field. Pure parsing, budget and campaign form round trips, and button rules live
+own field. Each machine also has a model picker offering the models it reported
+plus **Machine default**, shows the model in use when it differs from the chosen
+one, and shows a stop reason with its detail and **Resume** when stopped. Pure
+parsing, budget and campaign form round trips, and button rules live
 in src/lib/campaigns.ts and src/lib/machines.ts.
 
 Permissions (/permissions) is admin only, with the waiting count on its nav

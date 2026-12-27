@@ -14,7 +14,7 @@ import {
   type CampaignFullInput,
   type ProgramOption,
 } from "./campaigns";
-import { parseMachines, type Machine } from "./machines";
+import { parseMachines, type Machine, type ModelRef } from "./machines";
 
 export const campaignsUrl = "/api/campaigns";
 export const campaignUrl = (id: string) => "/api/campaigns/" + enc(id);
@@ -186,3 +186,7 @@ export const setAutoAccept = (name: string, autoAccept: boolean) =>
   send("POST", machineUrl(name), { auto_accept: autoAccept }, "Could not change auto accept.");
 export const setExcluded = (name: string, excluded: boolean) =>
   send("POST", machineUrl(name), { excluded }, "Could not change excluded.");
+export const setMachineModel = (name: string, model: ModelRef | null) =>
+  send("POST", machineUrl(name), { model }, "Could not change the model.");
+export const resumeMachine = (name: string) =>
+  send("POST", machineUrl(name), { resume: true }, "Could not resume the machine.");

@@ -29,7 +29,6 @@ import {
   removeMachineFromDraft,
   stopWords,
   usageText,
-  waitingWords,
   withCurrent,
   type BudgetSettings,
   type Campaign,
@@ -56,10 +55,9 @@ const settings: BudgetSettings = {
     time_seconds: { limit: 14400, mode: "warn" },
     tokens: { limit: 5000000, mode: "warn" },
     findings: { limit: 3, mode: "soft", min_severity: "high", counts_from: "poc_verified" },
-    subagents: { limit: 4 },
   },
   machines: {
-    "hunt-box-1": { tokens: { limit: 2000000, mode: "warn" } },
+    "hunt-box-1": { tokens: { limit: 2000000, mode: "warn" }, subagents: { limit: 2 } },
   },
   warn_grace: { percent: 120, seconds: 300 },
 };
@@ -170,27 +168,26 @@ describe("parseCampaignDetail", () => {
         interrupt: false,
       },
     ],
-    waiting: { reason: "quota", until: "2026-01-05T15:00:00Z" },
     findings: ["example-platform/example-program/idor-export"],
     grants: [
       { id: "g-1", tool: "bash", target: "curl https://app.example.com/export", created_at: "2026-01-05T10:20:00Z" },
     ],
   };
 
-  test("reads limits, stops, waiting, findings and grants", () => {
+  test("reads limits, stops, findings and grants", () => {
     const detail = parseCampaignDetail(answer);
     expect(detail?.limits).toHaveLength(2);
     expect(detail?.limits[1]).toMatchObject({ scope: "machine", machine: "hunt-box-1", budget: "tokens" });
     expect(detail?.stops[0]).toMatchObject({ cause: "budget", budget: "tokens", interrupt: false });
-    expect(detail?.waiting).toEqual({ reason: "quota", until: "2026-01-05T15:00:00Z" });
+    expect(detail).not.toHaveProperty("waiting");
     expect(detail?.findings).toEqual(["example-platform/example-program/idor-export"]);
     expect(detail?.grants[0].target).toBe("curl https://app.example.com/export");
   });
 
-  test("a null waiting stays null and bad entries are skipped", () => {
+  test("a waiting field from the server is ignored and bad entries are skipped", () => {
     const detail = parseCampaignDetail({
       ...answer,
-      waiting: null,
+      waiting: { reason: "quota", until: "2026-01-05T15:00:00Z" },
       limits: [
         { scope: "elsewhere", budget: "tokens", limit: 1, used: 0 },
         { scope: "machine", budget: "tokens", limit: 1, used: 0 },
@@ -198,12 +195,26 @@ describe("parseCampaignDetail", () => {
       stops: [{ scope: "fleet", cause: "unknown" }],
       grants: [{ id: "g-2" }, null],
     });
-    expect(detail).toMatchObject({ waiting: null, limits: [], stops: [] });
+    expect(detail).toMatchObject({ limits: [], stops: [] });
+    expect(detail).not.toHaveProperty("waiting");
     expect(detail?.grants).toEqual([{ id: "g-2", tool: "", target: "", created_at: "" }]);
   });
 
   test("a detail without its campaign is null", () => {
     expect(parseCampaignDetail({ ...answer, campaign: null })).toBeNull();
+  });
+
+  test("a fleet subagents limit from the server is ignored, machine ones stay", () => {
+    const detail = parseCampaignDetail({
+      ...answer,
+      limits: [
+        { scope: "fleet", budget: "subagents", limit: 4, used: 2 },
+        { scope: "machine", machine: "hunt-box-1", budget: "subagents", limit: 2, used: 1 },
+      ],
+    });
+    expect(detail?.limits).toEqual([
+      { scope: "machine", machine: "hunt-box-1", budget: "subagents", limit: 2, used: 1 },
+    ]);
   });
 });
 
@@ -226,12 +237,12 @@ test.each<[Omit<Stop, "since" | "interrupt">, string]>([
   expect(stopWords({ ...stop, since: "", interrupt: false })).toBe(words);
 });
 
-test.each([
-  [{ reason: "quota", until: "2026-01-05T15:00:00Z" }, "Waiting for quota until 2026-01-05 15:00 UTC"],
-  [{ reason: "quota", until: null }, "Waiting for quota"],
-  [{ reason: "review", until: null }, "Waiting: review"],
-])("waiting %p reads %p", (waiting, words) => {
-  expect(waitingWords(waiting)).toBe(words);
+test("stop words never say lane, expired or lapsed", () => {
+  const words = [
+    stopWords({ scope: "fleet", cause: "admin", since: "", interrupt: false }),
+    stopWords({ scope: "machine", machine: "hunt-box-1", cause: "budget", budget: "subagents", since: "", interrupt: false }),
+  ].join(" ");
+  expect(words).not.toMatch(/lane|expired|lapsed/i);
 });
 
 describe("parseBudgets", () => {
@@ -252,16 +263,26 @@ describe("parseBudgets", () => {
     });
   });
 
+  test("a fleet subagents cap from the server is ignored", () => {
+    const parsed = parseBudgets({
+      fleet: { tokens: { limit: 10, mode: "warn" }, subagents: { limit: 4 } },
+      machines: {},
+    });
+    expect(parsed?.fleet).toEqual({ tokens: { limit: 10, mode: "warn" } });
+    expect(parsed?.fleet).not.toHaveProperty("subagents");
+  });
+
   test.each(["__proto__", "constructor", "toString"])(
     "a machine named %s stays an ordinary key through a round trip",
     (name) => {
       const body = JSON.parse('{"fleet":{},"machines":{}}');
-      body.machines = JSON.parse('{"' + name + '":{"tokens":{"limit":5,"mode":"warn"}}}');
+      body.machines = JSON.parse('{"' + name + '":{"tokens":{"limit":5,"mode":"warn"},"subagents":{"limit":1}}}');
       const fromApi = parseBudgets(body);
-      expect(fromApi?.machines[name]).toEqual({ tokens: { limit: 5, mode: "warn" } });
+      expect(fromApi?.machines[name]).toEqual({ tokens: { limit: 5, mode: "warn" }, subagents: { limit: 1 } });
       expect(Object.prototype.hasOwnProperty.call(fromApi?.machines, name)).toBe(true);
       expect(parseBudgetsDraft(budgetsDraftOf(fromApi!)).settings?.machines[name]).toEqual({
         tokens: { limit: 5, mode: "warn" },
+        subagents: { limit: 1 },
       });
     },
   );
@@ -290,12 +311,12 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
         time_seconds: { limit: 7199, mode: "warn" },
         tokens: { limit: 1234567, mode: "force" },
         findings: { limit: 2, mode: "soft", min_price_usd: 123.45, counts_from: "verified" },
-        subagents: { limit: 3 },
       },
       machines: {
         "unknown-box": {
           time_seconds: { limit: 45, mode: "soft" },
           tokens: { limit: 1, mode: "warn" },
+          subagents: { limit: 2 },
         },
       },
       warn_grace: { percent: 115, seconds: 301 },
@@ -324,7 +345,6 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
         findingsFilter: "price" as const,
         findingsPrice: "250.5",
         findingsCountsFrom: "verified" as const,
-        subagentsCount: "9",
       },
       gracePercent: "110",
       graceMinutes: "7.5",
@@ -335,16 +355,23 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
       time_seconds: { limit: 5400, mode: "force" },
       tokens: { limit: 2500000, mode: "soft" },
       findings: { limit: 7, mode: "force", counts_from: "verified", min_price_usd: 250.5 },
-      subagents: { limit: 9 },
     });
     expect(result.settings?.warn_grace).toEqual({ percent: 110, seconds: 450 });
+  });
+
+  test("a fleet subagents count is never sent", () => {
+    const draft = budgetsDraftOf(settings);
+    draft.fleet.subagentsCount = "9";
+    const result = parseBudgetsDraft(draft);
+    expect(result.errors).toEqual(new Map());
+    expect(result.settings?.fleet).not.toHaveProperty("subagents");
   });
 
   test("an emptied limit leaves that budget out", () => {
     const draft = budgetsDraftOf(settings);
     const edited = {
       ...draft,
-      fleet: { ...draft.fleet, timeHours: "", tokensMillions: "", findingsCount: "", subagentsCount: "" },
+      fleet: { ...draft.fleet, timeHours: "", tokensMillions: "", findingsCount: "" },
     };
     expect(parseBudgetsDraft(edited).settings?.fleet).toEqual({});
   });
@@ -370,11 +397,19 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
   });
 
   test("an unknown or empty machine stays listed until it is removed", () => {
-    const input: BudgetSettings = { fleet: {}, machines: { "unknown-box": { tokens: { limit: 5, mode: "warn" } }, "idle-box": {} } };
+    const input: BudgetSettings = {
+      fleet: {},
+      machines: {
+        "unknown-box": { tokens: { limit: 5, mode: "warn" }, subagents: { limit: 1 } },
+        "idle-box": { subagents: { limit: 1 } },
+      },
+    };
     const draft = budgetsDraftOf(input);
 
     expect(parseBudgetsDraft(draft).settings?.machines).toEqual(input.machines);
-    expect(parseBudgetsDraft(removeMachineFromDraft(draft, "unknown-box")).settings?.machines).toEqual({ "idle-box": {} });
+    expect(parseBudgetsDraft(removeMachineFromDraft(draft, "unknown-box")).settings?.machines).toEqual({
+      "idle-box": { subagents: { limit: 1 } },
+    });
   });
 
   test.each([
@@ -384,15 +419,39 @@ describe("budgetsDraftOf and parseBudgetsDraft", () => {
     ["millions zero", "0", "fleet.tokens", "Enter millions above zero."],
     ["findings a fraction", "1.5", "fleet.findings", "Enter a whole count above zero."],
     ["findings zero", "0", "fleet.findings", "Enter a whole count above zero."],
-    ["subagents zero", "0", "fleet.subagents", "Enter a whole count above zero."],
   ])("%s is refused on the fleet budget", (_name, value, key, message) => {
     const draft = budgetsDraftOf(settings);
-    draft.fleet = { ...draft.fleet, timeHours: "", tokensMillions: "", findingsCount: "", subagentsCount: "" };
+    draft.fleet = { ...draft.fleet, timeHours: "", tokensMillions: "", findingsCount: "" };
     if (key === "fleet.time_seconds") draft.fleet.timeHours = value;
     if (key === "fleet.tokens") draft.fleet.tokensMillions = value;
     if (key === "fleet.findings") draft.fleet.findingsCount = value;
-    if (key === "fleet.subagents") draft.fleet.subagentsCount = value;
     expect(parseBudgetsDraft(draft)).toEqual({ settings: null, errors: new Map([[key, message]]) });
+  });
+
+  test.each([
+    ["zero", "0"],
+    ["a fraction", "1.5"],
+    ["not a number", "many"],
+  ])("a filled machine subagents count that is %s is refused", (_name, value) => {
+    const draft = budgetsDraftOf(settings);
+    draft.machines[0].scope.subagentsCount = value;
+    expect(parseBudgetsDraft(draft)).toEqual({
+      settings: null,
+      errors: new Map([["machines.hunt-box-1.subagents", "Enter a whole count above zero."]]),
+    });
+  });
+
+  test("a machine with other budgets and no subagents loads and saves without subagents", () => {
+    const input: BudgetSettings = {
+      fleet: {},
+      machines: { "hunt-box-1": { tokens: { limit: 5, mode: "warn" } } },
+    };
+    const draft = budgetsDraftOf(input);
+    expect(draft.machines[0].scope.subagentsCount).toBe("");
+    const result = parseBudgetsDraft(draft);
+    expect(result.errors).toEqual(new Map());
+    expect(result.settings?.machines["hunt-box-1"]).toEqual({ tokens: { limit: 5, mode: "warn" } });
+    expect(result.settings?.machines["hunt-box-1"]).not.toHaveProperty("subagents");
   });
 
   test("a price filter without a price is refused", () => {

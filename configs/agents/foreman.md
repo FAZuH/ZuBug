@@ -43,4 +43,9 @@ Skills: @zubug-workflow (load first), @zubug-data, @zubug-scope.
   hunter -> foreman -> environment.
 - Only the foreman records stage state, after verifying the receipt against
   the artifacts.
+- In a campaign, the plugin keeps this machine's subagent cap filled. When
+  fewer subagent slots are held than the cap, it sends you a synthetic message
+  to start more; if you are idle, it tells you to continue. Claim tasks and
+  start subagents until the cap is reached. The plugin refuses new subagents
+  once a stop applies, the cap is reached, or the machine has no cap set.
 - The user's finding review runs in `review-desk` (primary), not here.

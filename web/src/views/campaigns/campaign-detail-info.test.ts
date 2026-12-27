@@ -3,8 +3,37 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type { CampaignDetail } from "@/lib/campaigns";
+import type { Machine } from "@/lib/machines";
 
 import { CampaignDetailInfo } from "./campaign-detail-info";
+import { MachineStops } from "./parts";
+
+const modelA = { providerID: "example-provider", id: "example-model-a" };
+
+const machine = (over: Partial<Machine> = {}): Machine => ({
+  name: "hunt-box-1",
+  healthy: true,
+  problems: [],
+  last_check_in: "2026-01-05T11:30:05Z",
+  zb_version: "0.7.0",
+  auto_accept: false,
+  excluded: false,
+  assignment: { coordinator: false, orchestrator: false },
+  warnings: [],
+  subagent_cap: 2,
+  work_blocked: null,
+  model: modelA,
+  current_model: modelA,
+  models: [modelA],
+  stop: null,
+  ...over,
+});
+
+const machines: Machine[] = [
+  machine({ name: "hunt-box-1", stop: { reason: "model", since: "2026-01-05T11:20:00Z", detail: "switch failed" } }),
+  machine({ name: "hunt-box-2", stop: { reason: "quota", since: "2026-01-05T11:20:00Z", detail: "quota reached" } }),
+  machine({ name: "hunt-box-3" }),
+];
 
 const detail: CampaignDetail = {
   campaign: {
@@ -27,7 +56,6 @@ const detail: CampaignDetail = {
     { scope: "fleet", cause: "admin", since: "2026-01-05T11:30:00Z", interrupt: true },
     { scope: "machine", machine: "hunt-box-1", cause: "budget", budget: "tokens", since: "2026-01-05T11:30:00Z", interrupt: false },
   ],
-  waiting: { reason: "quota", until: "2026-01-05T15:00:00Z" },
   findings: ["example-platform/example-program/idor-export", "broken-ref"],
   grants: [
     {
@@ -39,8 +67,8 @@ const detail: CampaignDetail = {
   ],
 };
 
-const render = (over: Partial<CampaignDetail> = {}) =>
-  renderToStaticMarkup(createElement(CampaignDetailInfo, { detail: { ...detail, ...over } }));
+const render = (over: Partial<CampaignDetail> = {}, machineList: Machine[] | null = machines) =>
+  renderToStaticMarkup(createElement(CampaignDetailInfo, { detail: { ...detail, ...over }, machines: machineList }));
 
 describe("CampaignDetailInfo", () => {
   test("shows fleet and machine limits and stop causes in the page's words", () => {
@@ -69,10 +97,37 @@ describe("CampaignDetailInfo", () => {
     expect(html).toContain(">Revoke<");
   });
 
-  test("an ended campaign has nothing left to wait for or revoke", () => {
+  test("a running campaign shows one line per stopped machine", () => {
+    const html = render();
+    expect(html).toContain("hunt-box-1: model stopped working");
+    expect(html).toContain("hunt-box-2: provider quota ran out");
+    expect(html).not.toContain("hunt-box-3:");
+    expect(html).not.toMatch(/lane|expired|lapsed/i);
+  });
+
+  test("a failed machines load leaves the campaign page intact", () => {
+    const html = render({}, null);
+    expect(html).toContain("1.25M / 5M");
+    expect(html).toContain("stopped by you");
+    expect(html).not.toContain("Machine stops");
+  });
+
+  test("stopped, ended and prepared campaigns show no machine stops", () => {
+    for (const status of ["stopped", "ended", "prepared"] as const) {
+      const html = render({ campaign: { ...detail.campaign, status } });
+      expect(html).not.toContain("Machine stops");
+      expect(html).not.toContain("model stopped working");
+    }
+  });
+
+  test("an ended campaign has nothing left to revoke", () => {
     const html = render({ campaign: { ...detail.campaign, status: "ended" } });
     expect(html).toContain("curl https://app.example.com/export");
     expect(html).not.toContain(">Revoke<");
-    expect(html).not.toContain("Waiting");
+  });
+
+  test("MachineStops renders nothing without a machines list or stops", () => {
+    expect(renderToStaticMarkup(createElement(MachineStops, { machines: null }))).toBe("");
+    expect(renderToStaticMarkup(createElement(MachineStops, { machines: [machine()] }))).toBe("");
   });
 });

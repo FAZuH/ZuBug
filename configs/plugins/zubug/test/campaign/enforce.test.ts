@@ -75,7 +75,7 @@ describe("subagent slots", () => {
     expect(harness.server.last().slots).toEqual(["s-ses_orc-call_9"])
   })
 
-  test.each(["fleet_cap", "machine_cap", "stopped", "unhealthy"])("a slot refused with %s refuses the subagent with the reason", async (reason) => {
+  test.each(["machine_cap", "no_cap", "stopped", "unhealthy"])("a slot refused with %s refuses the subagent with the reason", async (reason) => {
     const harness = await startCampaign()
     const foreman = await harness.foreman()
     harness.server.mode.slot = { granted: false, reason }

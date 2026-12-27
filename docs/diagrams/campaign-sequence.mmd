@@ -1,4 +1,4 @@
-%% Planned design (#381). Not built yet.
+%% Design (#381).
 sequenceDiagram
   actor U as You
   participant S as Server
@@ -22,6 +22,8 @@ sequenceDiagram
     P->>B: Take the claim
     P->>S: Take a subagent slot
     P->>O: Start the task
+    P->>O: Start more subagents when slots are below the machine cap
+    P->>S: Report gave_up if the foreman does not start more
     O->>O: Hunt with subagents
     P->>S: Report tokens and session refs (findings counted from the store)
     P->>B: Check ready tasks

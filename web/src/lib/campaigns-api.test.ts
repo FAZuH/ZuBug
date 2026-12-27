@@ -12,9 +12,11 @@ import {
   machineUrl,
   resumeCampaign,
   revokeGrant,
+  resumeMachine,
   saveBudgets,
   setAutoAccept,
   setExcluded,
+  setMachineModel,
   startCampaign,
   stopCampaign,
   updateCampaign,
@@ -251,6 +253,49 @@ test("excluded posts only its own field and keeps the server's error", async () 
     message: "machine is unknown",
   });
   expect(calls[0].init.body).toBe(JSON.stringify({ excluded: false }));
+});
+
+test("setting a machine model posts the model or null and keeps the server's error", async () => {
+  const model = { providerID: "example-provider", id: "example-model-b", variant: "high" };
+  answer({ name: "hunt-box-1", model });
+  expect(await setMachineModel("hunt-box-1", model)).toEqual({
+    kind: "ok",
+    data: { name: "hunt-box-1", model },
+  });
+  expect([calls[0].url, calls[0].init.method, calls[0].init.body]).toEqual([
+    "/api/machines/hunt-box-1",
+    "POST",
+    JSON.stringify({ model }),
+  ]);
+
+  answer({ name: "hunt-box-1", model: null });
+  await setMachineModel("hunt-box-1", null);
+  expect(calls[0].init.body).toBe(JSON.stringify({ model: null }));
+
+  answer({ error: "model was not reported by the machine" }, 400);
+  expect(await setMachineModel("hunt-box-1", model)).toEqual({
+    kind: "failed",
+    message: "model was not reported by the machine",
+  });
+});
+
+test("resuming a machine posts resume true and keeps the server's error", async () => {
+  answer({ name: "hunt-box-1", stop: null });
+  expect(await resumeMachine("hunt-box-1")).toEqual({
+    kind: "ok",
+    data: { name: "hunt-box-1", stop: null },
+  });
+  expect([calls[0].url, calls[0].init.method, calls[0].init.body]).toEqual([
+    "/api/machines/hunt-box-1",
+    "POST",
+    JSON.stringify({ resume: true }),
+  ]);
+
+  answer({ error: "machine is unknown" }, 404);
+  expect(await resumeMachine("hunt-box-1")).toEqual({
+    kind: "failed",
+    message: "machine is unknown",
+  });
 });
 
 test("a non-JSON refusal of a machine switch says the change failed", async () => {
