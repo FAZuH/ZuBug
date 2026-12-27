@@ -1,6 +1,6 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (CLI, MCP, HTTP and headless-browser lanes), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, verifying the budgets, campaigns, machines, plugin, requests, grants, excluded-machine and Discord HTTP routes, driving the campaign, budgets, machines and permissions web pages in headless Chromium, or capturing and checking video, importing policies and records, and packaging and checking evidence. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (CLI, MCP, HTTP and headless-browser lanes), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, running the ZuBug plugin suite on Node 22, verifying the budgets, campaigns, machines, plugin, requests, grants, excluded-machine and Discord HTTP routes, driving the campaign, budgets, machines and permissions web pages in headless Chromium, or capturing and checking video, importing policies and records, and packaging and checking evidence. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
@@ -252,6 +252,8 @@ Everything the helper drives lands in `<run>/evidence/`:
   `board-tests.log`, `board-server.out`, `board-server.log`,
   `board-http-health.txt`, `board-http-settings.json` and
   `board-http-task.json` from `board-probe`.
+- `plugin-assertions.txt`, `plugin-npm-ci.log` and `plugin-tests.log` from
+  `plugin-probe`.
 
 Proof standard: capture the action and the resulting state, not just the
 final screen. After a mutation, read the record back through a second user
@@ -356,6 +358,12 @@ throughout). `--help` prints the same list.
   and check `/healthz`, exact default `/board/api/zubug/settings` JSON
   and a created `/board/api/tasks` task; evidence lands in
   `<run>/evidence/board-*`.
+- `scripts/control-zb plugin-probe <run>`: select Node 22 (same as
+  `board-probe`), run `npm ci` in `deploy/zb-serve/board` of this worktree,
+  then run `bun test` in `configs/plugins/zubug` with Node 22 first on
+  `PATH`, `HOME` and `TMPDIR` under the run, and require a summary with
+  `pass > 0`, `fail 0` and a positive `Ran N tests across M files` line;
+  evidence lands in `<run>/evidence/plugin-*`.
 - `scripts/control-zb cleanup <run>`: remove `<run>/instance/` only;
   keep `evidence/`.
 - `scripts/control-zb ws-create <name>`: create
@@ -375,9 +383,10 @@ transcript, board JSON responses, the campaigns and campaign-requests
 probes and the campaign-requests SQLite expiry fixture (the probes fail
 loudly if `python3` is missing rather than guessing at the JSON), `curl`
 for `serve-probe`, `board-probe`, `campaigns-probe` and
-`campaign-requests-probe`, Node 22 with `npm` for `board-probe`
-(`BOARD_NODE` names the binary; otherwise `node` on `PATH` or a
-`mise`-installed `22.x`), and for `web-probe` Node with global `fetch`
+`campaign-requests-probe`, Node 22 with `npm` for `board-probe` and
+`plugin-probe` (`BOARD_NODE` names the binary; otherwise `node` on `PATH`
+or a `mise`-installed `22.x`), `bun` for `plugin-probe`, and for
+`web-probe` Node with global `fetch`
 and `WebSocket`, `npm`, `cargo` and a headless Chromium
 (`WEB_PROBE_CHROMIUM` names the binary; otherwise `chromium`,
 `chromium-browser`, `google-chrome` or `google-chrome-stable` on `PATH`).
@@ -462,6 +471,16 @@ and `WebSocket`, `npm`, `cargo` and a headless Chromium
   writing there (the socket path limit); it is removed on normal exit,
   including SIGTERM, but a SIGKILL leaves it, and a `TMPDIR` too long for
   the socket fails the probe before creating it.
+- `plugin-probe` runs the plugin suite (`bun test` in
+  `configs/plugins/zubug`) against a fake OpenCode host and a fake
+  `/plugin/*` server, not a live OpenCode host or a real `zb serve`; the
+  board and memory suites spawn the real board server, so it runs `npm ci`
+  in `deploy/zb-serve/board` first and needs Node 22 (same as
+  `board-probe`). The suite takes several minutes and writes fixtures
+  under the repository `.scratch/zubug-plugin-tests` (gitignored, removed
+  after each test). Server-side `/plugin/*` behavior is feature 12
+  (`campaigns-probe`); contract drift between the fake and the real server
+  is not caught by this probe alone.
 - `web-probe` builds `web` and `zb` from the checkout it runs in; it
   re-embeds the SPA by touching `crates/server/src/web.rs` before
   `cargo build --locked --manifest-path <repo-root>/Cargo.toml --bin zb`

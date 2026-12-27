@@ -203,8 +203,11 @@ pub(super) fn load_machine(conn: &Connection, name: &str) -> CampaignResult<Opti
     match text {
         None => Ok(None),
         Some(text) => {
-            let value: Value = serde_json::from_str(&text)
+            let mut value: Value = serde_json::from_str(&text)
                 .map_err(|e| internal(format!("machine {name}: invalid stored JSON: {e}")))?;
+            if let Some(map) = value.as_object_mut() {
+                map.remove("quota_wait_until");
+            }
             Ok(Some(value))
         }
     }
@@ -417,8 +420,85 @@ pub(super) fn machine_excluded(data: &Value) -> bool {
         .unwrap_or(false)
 }
 
+pub(super) fn machine_stop(data: &Value) -> Option<&Value> {
+    data.get("stop").filter(|value| value.is_object())
+}
+
+pub(super) fn machine_stop_reason(data: &Value) -> Option<&'static str> {
+    let reason = machine_stop(data)?.get("reason")?.as_str()?;
+    match reason {
+        "model" => Some("model"),
+        "quota" => Some("quota"),
+        _ => None,
+    }
+}
+
+pub(super) fn machine_stop_value(data: &Value) -> Value {
+    match machine_stop(data) {
+        Some(stop) => json!({
+            "reason": stop.get("reason").cloned().unwrap_or(Value::Null),
+            "since": stop.get("since").cloned().unwrap_or(Value::Null),
+            "detail": stop.get("detail").cloned().unwrap_or(Value::Null),
+        }),
+        None => Value::Null,
+    }
+}
+
+pub(super) fn machine_stop_check_in_value(data: &Value, machine: &str) -> Option<Value> {
+    let stop = machine_stop(data)?;
+    let reason = machine_stop_reason(data)?;
+    Some(json!({
+        "scope": "machine",
+        "machine": machine,
+        "cause": reason,
+        "mode": "force",
+        "since": stop.get("since").cloned().unwrap_or(Value::Null),
+        "interrupt": true,
+    }))
+}
+
+pub(super) fn machine_ignored_error_id(data: &Value, error_id: &str) -> bool {
+    data.get("ignored_error_ids")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(error_id)))
+}
+
+fn remember_ignored_error_id(map: &mut Map<String, Value>, error_id: &str) {
+    let mut ids: Vec<String> = map
+        .get("ignored_error_ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !ids.iter().any(|id| id == error_id) {
+        ids.push(error_id.to_string());
+    }
+    if ids.len() > 64 {
+        let excess = ids.len() - 64;
+        ids.drain(0..excess);
+    }
+    map.insert("ignored_error_ids".to_string(), json!(ids));
+}
+
+pub(super) fn clear_machine_stop(data: &mut Value) {
+    let Some(map) = data.as_object_mut() else {
+        return;
+    };
+    if let Some(stop) = map.remove("stop") {
+        if let Some(error_id) = stop.get("error_id").and_then(Value::as_str) {
+            remember_ignored_error_id(map, error_id);
+        }
+    }
+    map.insert("stop".to_string(), Value::Null);
+}
+
 /// The one place that decides why a machine gets no new work, in priority
-/// order: unhealthy, excluded, then no subagent cap.
+/// order: unhealthy, excluded, model/quota stop, then no subagent cap.
 pub(super) fn machine_work_blocked(
     data: &Value,
     now: DateTime<Utc>,
@@ -429,6 +509,9 @@ pub(super) fn machine_work_blocked(
     }
     if machine_excluded(data) {
         return Some("excluded");
+    }
+    if let Some(reason) = machine_stop_reason(data) {
+        return Some(reason);
     }
     if !has_subagent_cap {
         return Some("no_subagent_cap");
@@ -479,6 +562,10 @@ fn machine_value(
         "excluded": machine_excluded(data),
         "subagent_cap": subagent_cap,
         "work_blocked": work_blocked,
+        "model": data.get("model").cloned().unwrap_or(Value::Null),
+        "current_model": data.get("current_model").cloned().unwrap_or(Value::Null),
+        "models": data.get("models").cloned().unwrap_or_else(|| json!([])),
+        "stop": machine_stop_value(data),
         "assignment": {"coordinator": coordinator, "orchestrator": orchestrator},
         "warnings": warnings,
     }))
@@ -819,6 +906,9 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                 if !machine_healthy(&data, now) {
                     return Err(conflict("coordinator machine is not healthy"));
                 }
+                if machine_stop_reason(&data).is_some() {
+                    return Err(conflict("coordinator machine is stopped"));
+                }
                 if settings.subagent_cap(&name).is_none() {
                     return Err(conflict("coordinator machine has no subagent cap"));
                 }
@@ -834,15 +924,31 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                     })
                     .map_err(|e| db_err("pick coordinator", e))?;
                 let mut picked: Option<String> = None;
+                let mut blocked: Option<&'static str> = None;
                 for candidate in rows {
                     let (name, text) = candidate.map_err(|e| db_err("pick coordinator", e))?;
                     let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                    if machine_gets_work(&data, now, settings.subagent_cap(&name).is_some()) {
-                        picked = Some(name);
-                        break;
+                    match machine_work_blocked(&data, now, settings.subagent_cap(&name).is_some()) {
+                        None => {
+                            picked = Some(name);
+                            break;
+                        }
+                        Some(reason) => {
+                            if blocked.is_none() {
+                                blocked = Some(reason);
+                            }
+                        }
                     }
                 }
-                picked.ok_or_else(|| conflict("no healthy machine"))?
+                match picked {
+                    Some(name) => name,
+                    None => {
+                        let Some(reason) = blocked else {
+                            return Err(conflict("no machine has checked in"));
+                        };
+                        return Err(conflict(format!("no machine can take work: {reason}")));
+                    }
+                }
             }
         };
         set_campaign_status(&mut row, "running");
@@ -1088,17 +1194,58 @@ pub fn set_machine_auto_accept(
     };
     let auto_accept = bool_field("auto_accept")?;
     let excluded = bool_field("excluded")?;
-    if auto_accept.is_none() && excluded.is_none() {
-        return Err(invalid("auto_accept or excluded must be true or false"));
+    let resume = bool_field("resume")?;
+    let model_present = obj.contains_key("model");
+    let model = match obj.get("model") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => Some(Some(ModelRef::parse(value)?)),
+    };
+    if auto_accept.is_none() && excluded.is_none() && !model_present && resume.is_none() {
+        return Err(invalid(
+            "auto_accept, excluded, model or resume must be set",
+        ));
     }
     with_tx(store, |tx| {
-        let mut data = load_machine(tx, name)?.unwrap_or_else(|| {
+        let existing = load_machine(tx, name)?;
+        if (model_present || resume.is_some()) && existing.is_none() {
+            return Err(not_found("machine not found"));
+        }
+        let mut data = existing.unwrap_or_else(|| {
             let mut map = Map::new();
             map.insert("name".to_string(), json!(name));
             map.insert("auto_accept".to_string(), json!(false));
             map.insert("excluded".to_string(), json!(false));
             Value::Object(map)
         });
+        if let Some(Some(chosen)) = &model {
+            let reported = data
+                .get("models")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| ModelRef::parse(item).ok())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !reported.iter().any(|item| item == chosen) {
+                return Err(invalid("model is not reported by the machine"));
+            }
+        }
+        let mut clear_stop = false;
+        if let Some(chosen) = &model {
+            let current = data
+                .get("model")
+                .filter(|value| !value.is_null())
+                .and_then(|value| ModelRef::parse(value).ok());
+            if current.as_ref() != chosen.as_ref() {
+                clear_stop = true;
+            }
+        }
+        if resume == Some(true) {
+            clear_stop = true;
+        }
         if let Some(map) = data.as_object_mut() {
             map.insert("name".to_string(), json!(name));
             if let Some(auto_accept) = auto_accept {
@@ -1113,6 +1260,18 @@ pub fn set_machine_auto_accept(
                 map.entry("excluded".to_string())
                     .or_insert_with(|| json!(false));
             }
+            if let Some(chosen) = &model {
+                map.insert(
+                    "model".to_string(),
+                    chosen
+                        .as_ref()
+                        .map(ModelRef::to_json)
+                        .unwrap_or(Value::Null),
+                );
+            }
+        }
+        if clear_stop {
+            clear_machine_stop(&mut data);
         }
         save_machine(tx, name, &data)?;
         let settings = load_settings(tx)?;

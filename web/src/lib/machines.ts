@@ -22,6 +22,8 @@ export interface Machine {
   excluded: boolean;
   assignment: Assignment;
   warnings: MachineWarning[];
+  subagent_cap: number | null;
+  work_blocked: string | null;
 }
 
 export const PROBLEM_WORDS: ReadonlyMap<string, string> = new Map([
@@ -89,6 +91,11 @@ export function parseMachines(body: unknown): Machine[] | null {
       warnings: Array.isArray(machine.warnings)
         ? machine.warnings.map(parseWarning).filter((warning): warning is MachineWarning => warning !== null)
         : [],
+      subagent_cap:
+        typeof machine.subagent_cap === "number" && Number.isFinite(machine.subagent_cap)
+          ? machine.subagent_cap
+          : null,
+      work_blocked: typeof machine.work_blocked === "string" && machine.work_blocked ? machine.work_blocked : null,
     });
   }
   return machines;
