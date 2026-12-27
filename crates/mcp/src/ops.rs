@@ -14,6 +14,7 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
     Positional,
+    PositionalMulti,
     Option(&'static str),
     Flag(&'static str),
     Multi(&'static str),
@@ -33,6 +34,15 @@ const fn str_pos(name: &'static str, required: bool) -> Field {
         kind: Kind::Str,
         required,
         mode: Mode::Positional,
+    }
+}
+
+const fn str_multi_pos(name: &'static str, required: bool) -> Field {
+    Field {
+        name,
+        kind: Kind::StrArray,
+        required,
+        mode: Mode::PositionalMulti,
     }
 }
 
@@ -244,7 +254,7 @@ pub(crate) static OPS: &[Op] = &[
     op(
         "finding_price",
         &["finding", "price"],
-        &[str_pos("ref", true)],
+        &[str_multi_pos("refs", true)],
         true,
     ),
     op(
@@ -548,6 +558,7 @@ pub(crate) static OPS: &[Op] = &[
             str_opt("finding", "--finding", false),
             str_opt("hunt", "--hunt", false),
             str_opt("source", "--source", false),
+            str_opt("extra", "--json", false),
         ],
         false,
     ),
@@ -823,7 +834,10 @@ pub(crate) fn validate_args(op: &Op, args: &Map<String, Value>) -> Result<(), ()
                 .unwrap_or_default(),
             _ => vec![],
         };
-        let positional_slot = matches!(field.mode, Mode::Positional | Mode::Kv);
+        let positional_slot = matches!(
+            field.mode,
+            Mode::Positional | Mode::PositionalMulti | Mode::Kv
+        );
         for token in tokens {
             if token == "--root" || token.starts_with("--root=") {
                 return Err(());
@@ -841,7 +855,7 @@ pub(crate) fn validate_args(op: &Op, args: &Map<String, Value>) -> Result<(), ()
 fn field_label(field: &Field) -> String {
     match field.mode {
         Mode::Option(flag) | Mode::Flag(flag) | Mode::Multi(flag) => flag.to_string(),
-        Mode::Positional | Mode::Kv => field.name.to_string(),
+        Mode::Positional | Mode::PositionalMulti | Mode::Kv => field.name.to_string(),
     }
 }
 
@@ -852,7 +866,16 @@ pub(crate) fn missing_required(op: &Op, args: &Map<String, Value>) -> Vec<String
     op.fields
         .iter()
         .filter(|field| field.required)
-        .filter(|field| args.get(field.name).map(Value::is_null).unwrap_or(true))
+        .filter(|field| {
+            let missing = args.get(field.name).map(Value::is_null).unwrap_or(true);
+            missing
+                || (field.kind == Kind::StrArray
+                    && args
+                        .get(field.name)
+                        .and_then(Value::as_array)
+                        .map(|items| items.is_empty())
+                        .unwrap_or(false))
+        })
         .map(field_label)
         .collect()
 }
@@ -878,6 +901,13 @@ pub(crate) fn build_argv(op: &Op, args: &Map<String, Value>, root: Option<&str>)
         }
         match field.mode {
             Mode::Positional => argv.push(scalar_string(field, value)),
+            Mode::PositionalMulti => {
+                if let Some(items) = value.as_array() {
+                    for item in items {
+                        argv.push(item.as_str().unwrap_or_default().to_string());
+                    }
+                }
+            }
             Mode::Option(flag) => {
                 argv.push(flag.to_string());
                 argv.push(scalar_string(field, value));

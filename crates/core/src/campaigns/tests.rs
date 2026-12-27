@@ -5380,6 +5380,62 @@ fn check_in_models_and_model_error_are_bounded() {
 }
 
 #[test]
+fn model_ref_trims_ids_and_variant() {
+    let parsed = ModelRef::parse(&json!({
+        "providerID": "  example-provider  ",
+        "id": "\texample-model-a\n",
+        "variant": "  fast  "
+    }))
+    .unwrap();
+    assert_eq!(parsed.provider_id, "example-provider");
+    assert_eq!(parsed.id, "example-model-a");
+    assert_eq!(parsed.variant.as_deref(), Some("fast"));
+    assert_eq!(
+        parsed.to_json(),
+        json!({"providerID": "example-provider", "id": "example-model-a", "variant": "fast"})
+    );
+
+    let blank_variant = ModelRef::parse(&json!({
+        "providerID": "example-provider",
+        "id": "example-model-a",
+        "variant": "   "
+    }))
+    .unwrap();
+    assert_eq!(blank_variant.variant, None);
+    assert_eq!(
+        blank_variant.to_json(),
+        json!({"providerID": "example-provider", "id": "example-model-a"})
+    );
+
+    for bad in [
+        json!({"providerID": "   ", "id": "example-model-a"}),
+        json!({"providerID": "example-provider", "id": " \t "}),
+    ] {
+        assert!(matches!(
+            ModelRef::parse(&bad),
+            Err(CampaignError::Invalid(_))
+        ));
+    }
+
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["models"] = json!([{"providerID": " example-provider ", "id": " example-model-a "}]);
+    body["current_model"] = json!({"providerID": "example-provider", "id": "example-model-a"});
+    plugin_check_in(store, &body, t0).unwrap();
+    let machine = &list_machines(store, 10, 0, t0).unwrap()["machines"][0];
+    assert_eq!(
+        machine["models"],
+        json!([{"providerID": "example-provider", "id": "example-model-a"}])
+    );
+    assert_eq!(
+        machine["current_model"],
+        json!({"providerID": "example-provider", "id": "example-model-a"})
+    );
+}
+
+#[test]
 fn chosen_model_disappearing_from_reported_models() {
     let tmp = TempStore::new();
     let store = &tmp.store;

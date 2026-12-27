@@ -10,7 +10,7 @@
 | `configs/systemd/` | Templates for `zb-gc.service`/`zb-gc.timer` and the `zubug-campaign-location.py` helper that `install.sh` (default boot service) uses to load a workspace into `opencode serve --service`. |
 | `crates/cli/` | Store CLI: a Rust crate (binary `zb`) in the root workspace. Build and test with `cargo test --workspace --manifest-path Cargo.toml`. |
 | `install.sh` | Installer: downloads (or takes `ZB_BINARY_PATH`) the `zb` binary, renders a release into the store, then runs `zb init`. |
-| `zb evidence package`/`check` (in `crates/cli/`) | Deterministic stored-entry evidence ZIP + sidecar for one finding. |
+| `package_evidence`/`check_finding` (in `crates/cli/`) | Deterministic stored-entry evidence ZIP + sidecar for one finding. |
 | `docs/` | Human docs. |
 | `AGENTS.md` | Dev rules for working on this repo (never installed). |
 

@@ -466,9 +466,9 @@ const JSON_SPEC: Spec = Spec {
 
 fn wiki_group_help() -> String {
     crate::help_text(
-        "wiki [-h] {status,init,pull,list,show,search,note} ...",
-        "wiki subcommands: status, init, pull, list, show, search, note",
-        "  status              clone presence and pin (JSON; absent clone exits 0)\n  init                clone the upstream wiki if absent (idempotent)\n  pull                fast-forward the clone (refuses dirty/diverged)\n  list                markdown files as {slug, path, category} JSON\n  show <slug-or-path> print one wiki file verbatim\n  search <query>      case-insensitive substring search (path:line:match)\n  note add|list|show|remove   own-words notes under <store>/wiki-notes/\n",
+        "wiki [-h] {status,init,pull,list,show,search} ...",
+        "wiki subcommands: status, init, pull, list, show, search",
+        "  status              clone presence and pin (JSON; absent clone exits 0)\n  init                clone the upstream wiki if absent (idempotent)\n  pull                fast-forward the clone (refuses dirty/diverged)\n  list                markdown files as {slug, path, category} JSON\n  show <slug-or-path> print one wiki file verbatim\n  search <query>      case-insensitive substring search (path:line:match)\n",
     )
 }
 

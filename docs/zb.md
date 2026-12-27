@@ -3,9 +3,14 @@
 `zb` owns writes, validation and path lookup for a bug-bounty data store.
 Records, events and the ledger live in one SQLite database (`store.db`, WAL
 mode); finding and hunt directories stay on disk for reports, forms, notes,
-evidence and git repos. Agents read record data through `zb` (`zb program
-show`, `zb finding list --json`, ...) or `sqlite3`; `zb` is the only writer
-of record rows.
+evidence and git repos. Agents read and write record data through the MCP
+tools (`get_record`, `list_findings`, `update_finding`, ...) or read with
+`sqlite3`; MCP is the only way to write records by hand. The CLI keeps the
+commands that are not record writes: `mcp`, `serve`, `auth`, `init`,
+`doctor`, `file`, `version`, `gc`, `video`, `import`, `finding remote`,
+`finding migrate`, `config set`, `workspace`, `schema`, `cvss`, `account`
+and `wiki` reads. A record command run by hand is refused and names the MCP
+tool to call instead.
 
 `crates/cli/` is a Rust crate whose binary is `zb` (see docs/dev/architecture.md). `zb` is POSIX-only
 (file locking via `flock`; Windows is not supported), shells out to `git`
@@ -49,8 +54,8 @@ With `history.track=documents` the store root also has a `.gitignore` and a
 `zb init` creates `store.db` (and its tables) beside the store marker;
 `zb doctor` checks the schema version and database integrity. Paths such as
 `programs/<platform>/<handle>/program.json` remain the record identity used
-by `zb path` and the CLI, but no such file exists: the row behind the path
-does.
+by MCP `get_path` and the CLI, but no such file exists: the row behind the
+path does.
 
 The store must live on a local filesystem on a single host. SQLite WAL mode
 needs shared memory and POSIX locks (`store.db-wal`, `store.db-shm`), and
@@ -186,153 +191,16 @@ path, `state` is the old state verbatim, and `date_source` is
 
 ## Commands
 
+Record commands are refused by hand and name the MCP tool to call instead.
+The CLI keeps the commands that are not record reads or writes:
+
 ```bash
 zb init                                   # create store marker and layout
-zb path                                   # print the store root
-zb path --program example                  # also --vendor, --platform, --hunt,
-                                          # --finding, --ledger; exits 1 only when
-                                          # the record or the store root is missing.
-                                          # --platform/--vendor/--ledger print store.db
-                                          # (their records are rows, not files).
-                                          # A record row whose artifact directory is
-                                          # absent on this host prints its identity
-                                          # path relative to the store root (join it
-                                          # with the root, no trailing newline). On
-                                          # the host that owns the store an existing
-                                          # directory prints absolute.
-
-zb platform add hackerone --name HackerOne --url https://hackerone.com
-zb platform show hackerone
-zb platform list
-
-zb vendor add example --name Example --domain example.com --domain example.net
-zb vendor show example
-zb vendor set example 'programs=["hackerone/example"]'
-zb vendor list
-
-zb program add hackerone/example --name Example --vendor example --state open
-zb program show example                    # pretty JSON
-zb program set example offers_bounties=true 'tags=["web"]' gate.state=pass
-zb program set example state=ineligible --reason "team rejects all reports"
-zb program list --platform hackerone --state open
-zb program list --state ineligible
-# Repo eligibility: scope rows (archived, excluded_assets,
-# submission) plus the GitHub archived/disabled/private flags.
-# Exit 0 eligible, 1 ineligible, 2 unknown.
-zb program repo-check github.com/example/tool --program example
-zb program repo-check https://github.com/example/tool --program example --offline
-
-zb hunt add lane1 --program example --asset api.example.com --pin abc123
-zb hunt add lane2 --program example --date 2000-01-01 --batch batch-a
-# a leading YYYY-MM-DD- in the slug is stripped once: zb hunt add
-# 2026-12-13-foo ... creates hunts/<date>-foo; a slug that is only a date
-# (or 2026-12) is left alone.
-zb hunt show lane2                       # or the full ref: 2000-01-01-lane2
-zb hunt set lane1 state=blocked summary="waiting on account"
-zb hunt link lane1 cache-poison
-zb hunt list --state open --program example --batch batch-a
-
-zb finding new hackerone/example/cache-poison --title "Cache poisoning" \
-  --hunt lane1 --state provisional
-zb finding show cache-poison
-zb finding artifact list cache-poison   # markdown artifacts: FORM.md, NOTES.md, video-review/critic rounds
-zb finding artifact list cache-poison --kind critic --json
-zb finding artifact show cache-poison NOTES.md   # verbatim; allowlist FORM.md, NOTES.md, .scratch/**/*.md
-zb finding git-init cache-poison         # git repo + whitelist .gitignore; safe to rerun
-zb finding commit cache-poison --kind form   # stage whitelist, commit with code-generated provenance body; prints short sha
-zb finding sync-setup cache-poison --url http://hunt-host:8765  # native git: clone or add /git remote + fetch
-zb finding remote cache-poison --url http://hunt-host:8765      # the git endpoint URL for this finding
-zb file pull --finding cache-poison      # server workspace: working copy of the record's files
-zb file push --finding cache-poison      # send what changed
-zb file status                           # "server: <url>" or "local store", and unpushed changes
-zb finding set cache-poison state=poc severity=medium cwe=CWE-349
-zb finding set cache-poison risk.level=medium \
-  'risk.reasons={"duplicate-likely":"same sink as #1234","custom-code":"agent-named factor"}' \
-  risk.note="Overall: likely paid at Medium."
-zb finding list --program example --state poc
-zb finding list --with-report-id       # only findings with a report_id
-zb finding list --without-report-id    # only findings without one (mutually exclusive)
-zb finding attach cache-poison .scratch/evidence/run.txt   # relative symlink into attachments/
-zb finding list --severity critical --asset acme --sort severity   # derived level, asset substring, sort
-zb finding list --ready                # reportable|verified|poc_verified and no report_id
-zb finding list --with-price           # price resolution object (see Finding queries)
-zb finding review [--query QUERY] [--limit N] [--json]  # read-only review picker candidates
-zb finding price cache-poison --json   # the same resolver for one or more refs
-zb finding stats --group-by program,severity
-zb finding stats --group-by severity --json
-zb finding search "cache poison"       # metadata; --in reports also scans NOTES.md and 10_HUNTER_REPORT.md
-zb finding search idor --in reports --max-hits 20 --json
-zb finding migrate                    # hidden: dry run of the legacy-severity migration (the default)
-zb finding migrate --apply            # back up the store root, then rewrite each record
-
-zb cvss score --vector "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"   # version from the prefix; --version must match
-
-zb ledger add --target example/api --verdict rejected --reason "known duplicate" \
-  --cwe CWE-79
-zb ledger add --target acme/web --verdict finding --json '{"impact": "XSS"}'
-#   ^ prints the created entry as JSON: {id, ts, record}. id is the store row id
-#   (SQLite seq), not the ledger.jsonl:N file ordinal printed by search/doctor;
-#   the two differ once rows are removed.
-zb ledger search "cache poisoning"        # case-insensitive, all fields
-zb ledger search CWE-79 --field cwe --json
-zb ledger search "cache poisoning" --findings --json
-#   ^ also searches finding titles/fingerprints and hunt summaries (record JSON
-#   only; .scratch/.git and binaries are never read). Hits carry kind, ref, path,
-#   matched fields and the full record. Records over 2MiB or unparseable are
-#   skipped with one stderr note naming the count.
-#   Receipt example: zb ledger search "cache poisoning" --findings --json
-
-zb policy show example                     # policy.md path, metadata and policy body
-zb policy fetch example                    # platform route when no --url (see Policy fetch)
-zb policy fetch example --url https://example.com/policy
-
-zb snapshot save --program example --kind scope --name scope --source https://example.com/scope --text "visible text" --html "<p>visible text</p>"
-zb snapshot save --program example --kind scope --name scope --source https://example.com/scope --payload-stdin   # {text, html} JSON on stdin
-zb snapshot save --program example --kind testing --name page --source https://example.com/testing --not-stated   # checked, page does not state this kind
-zb snapshot fetch --program example --kind scope --name scope --url https://example.com/scope
-zb snapshot fetch --program example --kind announcements --name page --url https://example.com/page --login   # render in the server's login browser
-zb snapshot fetch --platform hackerone --kind disclosure --name disclosure --url https://example.com/disclosure
-zb snapshot list --program example [--json]          # latest version, kept versions and sizes per kind and name
-zb snapshot gaps [--json]                            # programs missing required program snapshots or platform rules
-zb snapshot show --program example --kind scope --name scope [--version N] [--form text|html]
-#   ^ snapshot subject is --program REF or --platform ID; save/fetch/list/show map to the
-#   ^ MCP tools save_snapshot/fetch_snapshot (programs toolset) and list_snapshots/read_snapshot (default);
-#   ^ gaps is list_records(kind="snapshot_gaps")
-
-zb gate check example --asset-from finding <slug>      # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
-zb gate check example --asset-from hunt <ref> --json --max-age-days 7
-zb gate check example --asset-from finding <slug> --live   # submission day: also the live scope; 2 also means BY_HAND
-
-zb evidence package <finding>              # deterministic stored-entry zip of <finding>/.scratch/evidence/ + <slug>-evidence.zip.sha256 sidecar
-zb evidence check <finding>                # sidecar hash + SHA256SUMS vs evidence dir + rebuilt-bytes equality; stale fails
-#   ^ stored entries only: legacy deflate bundles fail check; remedy is
-#   `zb evidence package <finding>` (repackage), which changes recorded hashes.
-#   Links inside the evidence folder are skipped; a `.scratch` or evidence
-#   folder that is a link out of the finding is refused.
-
-zb import policies .scratch/policies --platform hackerone
-zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
-zb import records .scratch/old-workspace.jsonl --dry-run
-zb import records .scratch/old-workspace.jsonl --update
-zb import records .scratch/old-workspace.jsonl --json
-
-zb video record --check .scratch/video/video-commands.txt   # parse: panes, coverage, steps, line width; exit 1 on a bad plan
-zb video record --dry-run .scratch/video/video-commands.txt  # run every step, no capture; still-start/end.png
-zb video record .scratch/video/video-commands.txt            # record, trim, verify, delete raw.mp4; capture.log + takes.log
-zb video frames .scratch/video/final.mp4 .scratch/video/frames --sheet 6 1 5 10
-zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/video/patterns.txt --every 2 --scale 2
-#   ^ resumable: finished frames are kept; --scale 1 scans at native resolution
-zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
-#   video record: a failed `run` step, or a `run-fail` step that exits 0, stops the take
-
-zb agent status --agent NAME [--machine M] [--session S] [--project P] [--state busy|idle|paused] [--json]
-#   ^ upsert this agent's presence (last_seen stamped now, first_seen kept); the report_presence MCP tool runs it
-zb agent events --agent NAME [--cursor N] [--ack N] [--limit N] [--json]
-#   ^ poll this agent's addressed event channel
 zb doctor                                 # exit 1 on errors
 zb doctor --json
 zb schema                                 # JSON Schema for finding, program and price-resolution
 zb schema finding                         # one record type (also program, price-resolution)
+zb cvss score --vector "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"   # version from the prefix; --version must match
 zb mcp                                    # MCP server over stdio (see MCP server)
 zb mcp connect [--json] [--workspace PATH]  # register suffixed zb in the project config + verify (idempotent)
 zb mcp connect --remote <ssh-dest> --remote-store <path>  # register an ssh-wrapped zb against a store on another host
@@ -343,22 +211,154 @@ zb auth status [--url <origin>] [--json]                  # which origins have a
 zb auth logout [--url <origin>]                           # remove one or all saved credentials
 zb auth git-credential                                    # internal git credential helper (get; store/erase no-op)
 zb account reset-password <name>                          # set a web account password (prompt/stdin, never argv), end its sessions; run on the server
-
+zb config show                            # stored config
+zb config set snapshots.versions=5        # edit one config key
+zb workspace show                         # store, workspace and installed release
+zb workspace check                        # validate links and release
+zb workspace move <path>                  # re-render the active release with a new workspace path
+zb file pull --finding cache-poison      # server workspace: working copy of the record's files
+zb file push --finding cache-poison      # send what changed
+zb file status                           # "server: <url>" or "local store", and unpushed changes
+zb gc plan [--min-bytes N] [--retention-days N] [--finding REF] [--hunt REF] [--json]
+zb gc dedup [--min-bytes N] [--dry-run] [--json]
+zb gc sweep --category NAME [--category NAME ...] [--dry-run] [--retention-days N] [--finding REF] [--hunt REF] [--json]
+zb gc sweep --approved-only [--retention-days N] [--json]
+zb gc register --path REL --kind mirror|worktree --remote URL [--head SHA] [--owner-hunt REF] [--owner-program REF] [--pin] [--unpin] [--pin-reason TEXT] [--json]
+zb gc registry list [--json]
+zb import policies .scratch/policies --platform hackerone
+zb import records .scratch/old-workspace.jsonl --src-root .scratch/old-workspace
+zb import records .scratch/old-workspace.jsonl --dry-run
+zb import records .scratch/old-workspace.jsonl --update
+zb import records .scratch/old-workspace.jsonl --json
+zb video record --check .scratch/video/video-commands.txt   # parse: panes, coverage, steps, line width; exit 1 on a bad plan
+zb video record --dry-run .scratch/video/video-commands.txt  # run every step, no capture; still-start/end.png
+zb video record .scratch/video/video-commands.txt            # record, trim, verify, delete raw.mp4; capture.log + takes.log
+zb video frames .scratch/video/final.mp4 .scratch/video/frames --sheet 6 1 5 10
+zb video scan .scratch/video/final.mp4 .scratch/video/scan --patterns .scratch/video/patterns.txt --every 2 --scale 2
+#   ^ resumable: finished frames are kept; --scale 1 scans at native resolution
+zb video fillcheck .scratch/video/final.mp4 .scratch/video/fill --samples 5
+#   video record: a failed `run` step, or a `run-fail` step that exits 0, stops the take
+zb finding remote cache-poison --url http://hunt-host:8765      # the git endpoint URL for this finding
+zb finding migrate                    # hidden: dry run of the legacy-severity migration (the default)
+zb finding migrate --apply            # back up the store root, then rewrite each record
 zb wiki status                             # clone present? path, commit, remote, dirty, file count (JSON)
 zb wiki init                               # clone the upstream wiki into the cache if absent (idempotent)
 zb wiki pull                               # fast-forward the clone; refuses dirty/diverged, never forces
 zb wiki list                               # JSON array of {slug, path, category}
 zb wiki show insecure-direct-object-references   # or a clone-relative path; prints the file verbatim
 zb wiki search IDOR                        # path:line:match lines, cap 100 with total-count note
-zb wiki note add idor --text "own-words observation"
-zb wiki note list                          # JSON array of {slug, path}
-zb wiki note show idor                     # prints the note verbatim
-zb wiki note remove idor
+```
+
+Record reads and writes go through the MCP tools (see Tools, annotations,
+errors for the full table and argument shapes):
+
+```text
+get_path {program: "example"}              # also vendor, platform, hunt, finding, ledger;
+                                           # no selector prints the store root.
+                                           # platform/vendor/ledger print store.db.
+                                           # A record row whose artifact directory is
+                                           # absent on this host prints its identity
+                                           # path relative to the store root (join it
+                                           # with the root, no trailing newline). On
+                                           # the host that owns the store an existing
+                                           # directory prints absolute.
+get_record {kind: "program", ref: "example"}   # kind: program, hunt, finding, platform, vendor, policy, price, schema
+list_records {kind: "program", platform: "hackerone", state: "open"}   # kind: program, hunt, platform, vendor, gc, snapshot_gaps
+list_findings {program: "example", state: "poc"}
+list_findings {withReportId: true}         # only findings with a report_id
+list_findings {withoutReportId: true}      # only findings without one (mutually exclusive)
+list_findings {severity: "critical", asset: "acme", sort: "severity"}   # derived level, asset substring, sort
+list_findings {ready: true}                # reportable|verified|poc_verified and no report_id
+list_findings {withPrice: true}            # price resolution object (see Finding queries)
+search_records {query: "cache poison", scope: "prior"}   # scope: prior, ledger, findings, reports
+search_records {query: "idor", scope: "reports", limit: 20}
+get_status {since: "2026-01-01"}
+score_cvss {vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}
+check_repo {repo: "github.com/example/tool", program: "example"}   # offline: true skips GitHub
+#   ^ exit 0 eligible, 1 ineligible, 2 unknown.
+
+add_platform {id: "hackerone", name: "HackerOne", url: "https://hackerone.com"}
+add_vendor {id: "example", name: "Example", domain: ["example.com", "example.net"]}
+update_vendor {ref: "example", set: ['programs=["hackerone/example"]']}
+add_program {ref: "hackerone/example", name: "Example", vendor: "example", state: "open"}
+update_program {ref: "example", set: ["offers_bounties=true", 'tags=["web"]', "gate.state=pass"]}
+update_program {ref: "example", set: ["state=ineligible"], reason: "team rejects all reports"}
+
+add_hunt {slug: "lane1", program: "example", asset: "api.example.com", pin: "abc123"}
+add_hunt {slug: "lane2", program: "example", date: "2000-01-01", batch: "batch-a"}
+# a leading YYYY-MM-DD- in the slug is stripped once: add_hunt
+# {slug: "2026-12-13-foo", ...} creates hunts/<date>-foo; a slug that is only a
+# date (or 2026-12) is left alone.
+update_hunt {ref: "lane1", set: ["state=blocked", 'summary="waiting on account"']}
+update_hunt {ref: "lane1", finding: "cache-poison"}
+
+create_finding {path: "hackerone/example/cache-poison", title: "Cache poisoning", hunt: "lane1", state: "provisional"}
+update_finding {ref: "cache-poison", set: ["state=poc", "severity=medium", "cwe=CWE-349"]}
+update_finding {ref: "cache-poison", set: ["risk.level=medium", 'risk.reasons={"duplicate-likely":"same sink as #1234","custom-code":"agent-named factor"}', 'risk.note="Overall: likely paid at Medium."']}
+update_finding {ref: "cache-poison", attach: [".scratch/evidence/run.txt"]}   # relative symlink into attachments/
+attach_file {ref: "cache-poison", files: [".scratch/evidence/run.txt"]}       # same, changes no field
+commit_finding {ref: "cache-poison", kind: "form"}   # creates the repo if needed; stage whitelist, commit with code-generated provenance body
+read_artifact {ref: "cache-poison"}        # markdown artifacts: FORM.md, NOTES.md, video-review/critic rounds
+read_artifact {ref: "cache-poison", kind: "critic"}
+read_artifact {ref: "cache-poison", path: "NOTES.md"}   # verbatim; allowlist FORM.md, NOTES.md, .scratch/**/*.md
+review_findings {query: "cache", limit: 6}   # read-only review picker candidates
+get_record {kind: "price", ref: "cache-poison"}   # the same resolver for one or more refs (refs: [...])
+get_finding_stats {groupBy: "program,severity"}
+get_finding_stats {groupBy: "severity"}
+
+add_ledger_entry {target: "example/api", verdict: "rejected", reason: "known duplicate", cwe: "CWE-79"}
+add_ledger_entry {target: "acme/web", verdict: "finding", extra: '{"impact": "XSS"}'}
+#   ^ returns the created entry as JSON: {id, ts, record}. id is the store row id
+#   (SQLite seq), not the ledger.jsonl:N file ordinal printed by search/doctor;
+#   the two differ once rows are removed.
+search_records {query: "cache poisoning", scope: "ledger"}   # case-insensitive, all fields
+search_records {query: "CWE-79", scope: "ledger", field: "cwe"}
+search_records {query: "cache poisoning", scope: "prior"}
+#   ^ also searches finding titles/fingerprints and hunt summaries (record JSON
+#   only; .scratch/.git and binaries are never read). Hits carry kind, ref, path,
+#   matched fields and the full record. Records over 2MiB or unparseable are
+#   skipped with one stderr note naming the count.
+
+get_record {kind: "policy", ref: "example"}   # policy.md path, metadata and policy body
+fetch_policy {program: "example"}          # platform route when no url (see Policy fetch)
+fetch_policy {program: "example", url: "https://example.com/policy"}
+
+save_snapshot {program: "example", kind: "scope", name: "scope", source: "https://example.com/scope", file: ".scratch/scope.json"}   # {text, html} JSON capture file
+save_snapshot {program: "example", kind: "testing", name: "page", source: "https://example.com/testing", notStated: true}   # checked, page does not state this kind
+fetch_snapshot {program: "example", kind: "scope", name: "scope", url: "https://example.com/scope"}
+fetch_snapshot {program: "example", kind: "announcements", name: "page", url: "https://example.com/page", login: true}   # render in the server's login browser
+fetch_snapshot {platform: "hackerone", kind: "disclosure", name: "disclosure", url: "https://example.com/disclosure"}
+list_snapshots {program: "example"}        # latest version, kept versions and sizes per kind and name
+list_records {kind: "snapshot_gaps"}       # programs missing required program snapshots or platform rules
+read_snapshot {program: "example", kind: "scope", name: "scope", version: 1, form: "text"}
+#   ^ snapshot subject is program REF or platform ID; save_snapshot/fetch_snapshot
+#   ^ are in the programs toolset, list_snapshots/read_snapshot in default.
+
+run_gate {program: "example", assetFrom: "finding:<slug>"}   # bound mode: zb resolves finding.asset in code; exit 0 PASS, 2 BLOCKED, 3 RULED_OUT
+run_gate {program: "example", assetFrom: "hunt:<ref>", maxAgeDays: 7}
+run_gate {program: "example", assetFrom: "finding:<slug>", live: true}   # submission day: also the live scope; 2 also means BY_HAND
+
+package_evidence {ref: "<finding>"}        # deterministic stored-entry zip of <finding>/.scratch/evidence/ + <slug>-evidence.zip.sha256 sidecar
+check_finding {ref: "<finding>", check: "evidence"}   # sidecar hash + SHA256SUMS vs evidence dir + rebuilt-bytes equality; stale fails
+#   ^ stored entries only: legacy deflate bundles fail check; remedy is
+#   `package_evidence` (repackage), which changes recorded hashes.
+#   Links inside the evidence folder are skipped; a `.scratch` or evidence
+#   folder that is a link out of the finding is refused.
+
+report_presence {agent: "NAME", machine: "M", session: "S", project: "P", state: "busy"}   # upsert this agent's presence (last_seen stamped now, first_seen kept)
+poll_events {agent: "NAME", cursor: 0, ack: 0, limit: 50}   # poll this agent's addressed event channel
+
+read_wiki {page: "insecure-direct-object-references"}   # or a clone-relative path; prints the file verbatim
+read_wiki {query: "IDOR"}                  # path:line:match lines, cap 100 with total-count note
+read_wiki {note: "idor"}                   # prints the note verbatim
+read_wiki {}                               # status, pages and notes
+add_wiki_note {slug: "idor", text: "own-words observation"}
+delete_wiki_note {slug: "idor"}
 ```
 
 ### Policy fetch
 
-Without `--url`, `zb policy fetch` uses the platform route when one exists.
+Without `url`, `fetch_policy` uses the platform route when one exists.
 HackerOne uses GraphQL. Bugcrowd tries, in order:
 
 1. The official Hacker API, when a Bugcrowd credential resolves to a
@@ -377,7 +377,7 @@ HackerOne uses GraphQL. Bugcrowd tries, in order:
    from Bugcrowd's API-token dialog, including the `Token ` prefix
    (`Token <id>:<secret>`); the bare `<id>:<secret>` composite without
    the prefix is rejected (401, live-verified). No shell substitution is
-   needed: with the token file present, `zb policy fetch bugcrowd/<handle>`
+   needed: with the token file present, `fetch_policy` for `bugcrowd/<handle>`
    uses the official route directly. The token is never stored in
    records, policy snapshots, or logs, and the recorded source is the API URL
    fetched. `ZB_BUGCROWD_API_BASE` overrides the default base
@@ -389,9 +389,9 @@ HackerOne uses GraphQL. Bugcrowd tries, in order:
    browser user agent, the brief-version document path is read from its
    `data-api-endpoints` attribute, and that JSON is fetched unauthenticated.
    The brief lists in-scope target *groups*, not hostnames, so a hostname
-   gate check may find no scope row after a brief-only fetch (the fetch
+   `run_gate` may find no scope row after a brief-only fetch (the fetch
    warns); a Bugcrowd token gives target-level scope rows.
-3. The generic text fetch (`--url` or `policy_url`), unchanged. `--url` always
+3. The generic text fetch (`url` or `policy_url`), unchanged. `url` always
    uses the generic route.
 
 Every route also saves the fetched policy as the program snapshot
@@ -404,9 +404,9 @@ when the page returned raw HTML or only non-rendered `head`, `title`,
 `noscript`, `template`, `script`/`style` content), the fetch fails without
 writing or overwriting `policy.md`, its metadata or the snapshot, saying the
 page yielded no visible text and to render it with `fetch_snapshot` and
-`login: true` (`zb snapshot fetch --login`); if the page was checked and truly
-states nothing, save it as not stated with `save_snapshot` (`zb snapshot save
---not-stated`). An automatic fetch never marks a snapshot not stated.
+`login: true`; if the page was checked and truly
+states nothing, save it as not stated with `save_snapshot` `notStated: true`.
+An automatic fetch never marks a snapshot not stated.
 
 Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
 `scope` rows, and a derived `offers_bounties` (any non-null reward band end
@@ -438,14 +438,12 @@ subject must exist.
   page text, so a title-only or noscript-only shell yields no visible text. A
   save or fetch whose page yields no visible text fails closed without writing
   or overwriting a snapshot and says to render it with `fetch_snapshot` and
-  `login: true` (`zb snapshot fetch --login`). A public page that needs no
-  login or JavaScript is fetched with `fetch_snapshot` first (and `zb snapshot
-  fetch`): it fetches
+  `login: true`. A public page that needs no
+  login or JavaScript is fetched with `fetch_snapshot` first: it fetches
   over HTTP on the server, refuses a response over 8 MiB, saves its text and
   raw HTML when the page has visible text, and never logs in. A page that
   needs the server's login browser (JavaScript-rendered or login-gated) is
-  fetched with `fetch_snapshot` `login: true` (CLI `zb snapshot fetch
-  --login`): it renders in the login browser over CDP, allowlisted hosts only,
+  fetched with `fetch_snapshot` `login: true`: it renders in the login browser over CDP, allowlisted hosts only,
   and refuses login walls: a visible password input, a visible username-first
   login form or a login-wall redirect (see "Login browser capture" below).
   `huntbrowser` is for browsing only: never use it to capture a snapshot, and
@@ -454,13 +452,11 @@ subject must exist.
   page, and the user logs in through the remote view; never log in yourself.
   Credentials stay out of snapshots and records. If a version was already
   saved before the wall appeared, mark it with `save_snapshot` `loginWall:
-  true` (CLI `zb snapshot save --login-wall`). The login browser is opt-in and
+  true`. The login browser is opt-in and
   may not be running; if it is not configured, the agent reports `Needs:
   snapshot capture failed: login browser not configured (enable the login
   browser)`; if the server is too old for `login`/`loginWall`, `Needs:
   snapshot capture failed: login browser not configured (server upgrade
-  needed)`; if the binary is too old for `--login`/`--login-wall`, `Needs:
-  snapshot capture failed: login browser not configured (zb binary upgrade
   needed)`. Never fall back to inline page text, `notStated`, or `huntbrowser`.
   If the `huntbrowser_browser_*` tools are not listed, the agent reports
   `Needs: browser setup (huntbrowser MCP not configured)` and continues with
@@ -476,11 +472,10 @@ subject must exist.
   server decodes the payload and never reads a client path. A direct HTTP
   `save_snapshot` call with `file` is refused (use `zb mcp proxy`), and a
   stdio server reads the confined capture file itself. Capture files are
-  limited to 32 MiB; `zb snapshot fetch` and `fetch_snapshot` are the agent
-  capture path, and `zb snapshot save` keeps the CLI form (`--text`/`--html`,
-  `--payload-stdin`, `--not-stated`, `--login-wall`).
+  limited to 32 MiB; `fetch_snapshot` is the agent capture path, and
+  `save_snapshot` takes a capture file, `notStated` or `loginWall`.
 - A page checked with no statement of a required kind may be saved as checked,
-  not stated with `notStated: true` (CLI `--not-stated`): it stores no text or
+  not stated with `notStated: true`: it stores no text or
   HTML, requires `source`, hashes with a `not_stated\0` prefix, and appears in
   list output as `not_stated: true`. Never mark a kind `notStated` because
   capture or fetch failed (login browser not configured or not running, fetch
@@ -489,8 +484,8 @@ subject must exist.
   refuse empty or whitespace-only or invisible-only visible text even when HTML
   is present, and fetched HTML with only non-rendered content (for example a
   title-only shell) counts as no visible text.
-- A saved latest version that is a login wall is marked with `loginWall: true`
-  (CLI `--login-wall`): it takes `source` only, no `file`/`notStated`, marks
+- A saved latest version that is a login wall is marked with `loginWall: true`:
+  it takes `source` only, no `file`/`notStated`, marks
   the latest version of that `(subject, kind, name)` as `login_wall = 1`
   without adding a version or changing its content, and refuses when no
   version exists. `list_snapshots` exposes `login_wall`; `read_snapshot` still
@@ -506,20 +501,19 @@ subject must exist.
   `config.json` (default 5, at least 1; `zb config set snapshots.versions=N`).
   Retention counts only non-wall versions toward `snapshots.versions`, so a
   marked version never causes the newest good version to be dropped.
-- `zb snapshot save|fetch|list|show|gaps` are the CLI leaves behind
-  `save_snapshot` and `fetch_snapshot` (`programs` toolset) and
-  `list_snapshots` and `read_snapshot` (`default` toolset); `gaps` is
-  `list_records` with `kind: "snapshot_gaps"`. The subjects are `--program
-  REF` or `--platform ID`. `show` takes optional `--version N` and `--form
-  text|html` (default `text`). The tools return a list as `{total, items,
-  next_offset}` pages and a long `read_snapshot` body in character windows
-  continued from `offset`. `zb snapshot gaps [--json]` (and `list_records`
-  `kind=snapshot_gaps`) lists every program missing required snapshots or
+- `save_snapshot` and `fetch_snapshot` (`programs` toolset) and
+  `list_snapshots` and `read_snapshot` (`default` toolset) are the snapshot
+  tools; `list_records` with `kind: "snapshot_gaps"` lists gaps. The subjects
+  are `program` REF or `platform` ID. `read_snapshot` takes optional `version`
+  and `form` `text|html` (default `text`). The tools return a list as
+  `{total, items, next_offset}` pages and a long `read_snapshot` body in
+  character windows continued from `offset`. `list_records`
+  `kind=snapshot_gaps` lists every program missing required snapshots or
   platform rules, with `program`, `missing_program_snapshots`, `platform`,
   `platform_found`, `missing_platform_rules` and `platform_problem`; it is
   the cheap way to see what is left to capture before running the gate.
 
-`zb gate check` requires every program to have all seven program snapshot
+`run_gate` requires every program to have all seven program snapshot
 kinds and the platform record to exist with all four platform snapshot kinds.
 There is no legacy policy-only path: every program is blocked immediately,
 including existing programs that only have the old policy snapshot. Missing
@@ -528,27 +522,27 @@ for <platform>: ...` (or `platform rules missing for <platform>: platform
 record not found`, or `platform rules missing: program has no platform`).
 `zb doctor` reports the same gaps per program (`<program dir>: missing program
 snapshots: ...` and `<program dir>: missing platform rules ...`, skipped for
-ineligible programs), and `zb snapshot gaps` lists all programs without
-filtering. Upgrade effect: previously huntable policy-only programs fail the
-gate with BLOCKED until their pages and platform rules are captured;
-`rules/policy` saved by `zb policy fetch` counts only as the `rules` kind and
+ineligible programs), and `list_records` `kind=snapshot_gaps` lists all
+programs without filtering. Upgrade effect: previously huntable policy-only
+programs fail the gate with BLOCKED until their pages and platform rules are
+captured; `rules/policy` saved by `fetch_policy` counts only as the `rules` kind and
 does not cover the other kinds. The latest version of each `(kind, name)`
 snapshot counts for its kind only when it has visible text (not whitespace-only
 or invisible-only) or is a checked not-stated row; an older version with text
 does not cover a newer textless version. Versions marked `login_wall = 1` are
 ignored by the gate: an earlier good version still counts for the kind, and if
-there is none the kind is missing. `doctor` and `zb snapshot gaps` report
-that kind missing until a page with visible text or a checked not-stated row is
-saved.
+there is none the kind is missing. `doctor` and `list_records`
+`kind=snapshot_gaps` report that kind missing until a page with visible text or
+a checked not-stated row is saved.
 
-`fetch_snapshot` and the generic `fetch_policy --url` / `policy_url` route
+`fetch_snapshot` and the generic `fetch_policy` `url` / `policy_url` route
 fetch only `http`/`https` URLs, including after redirects (at most 10
 requests: the initial fetch plus up to 9 followed redirects; each hop
 revalidated and pinned to the checked address), and refuse a host
 resolving to loopback, private, link-local, unspecified, multicast or other
 local addresses. `ZB_HTTP_ALLOW_PRIVATE=1` overrides that private-address
 refusal for local test servers only.
-`snapshot fetch`/`fetch_snapshot` also refuses, writing nothing, when a
+`fetch_snapshot` also refuses, writing nothing, when a
 redirect lands on a login wall: the final URL has a whole path segment or host
 label matching a login-ish token (`login`, `signin`, `sign-in`, `sign_in`,
 `auth`, `authenticate`, `sso`, `oauth`, `authorize`, `session-expired`,
@@ -557,16 +551,16 @@ requested URL did not. Substrings such as `/authors` or
 `/authorization-testing-rules` do not match. This URL check is a heuristic;
 plain fetch has no content heuristics, while login capture adds the
 rendered-page checks below.
-`zb policy fetch`'s fixed HackerOne and Bugcrowd API routes are not
+`fetch_policy`'s fixed HackerOne and Bugcrowd API routes are not
 user-supplied URLs and also restrict curl to http/https. A non-2xx response
-fails the fetch before any snapshot or policy file is written; `policy fetch`
-records a `policy_fetch_failed` event, and `snapshot fetch`/`fetch_snapshot`
-write nothing. Bugcrowd's official 401 falls back to the public brief route,
+fails the fetch before any snapshot or policy file is written; `fetch_policy`
+records a `policy_fetch_failed` event, and `fetch_snapshot`
+writes nothing. Bugcrowd's official 401 falls back to the public brief route,
 and if that also fails nothing is saved.
 
 #### Login browser capture
 
-`fetch_snapshot` with `login: true` (CLI `zb snapshot fetch --login`) renders
+`fetch_snapshot` with `login: true` renders
 the page in the server's login browser over CDP and saves its visible text and
 HTML. The compose deployment runs it as the optional `login-browser` service
 (see [deploy/zb-serve/README.md](../deploy/zb-serve/README.md#the-login-browser)).
@@ -620,9 +614,7 @@ If `fetch_snapshot` returns "login browser not configured", report `Needs:
 snapshot capture failed: login browser not configured (enable the login
 browser)`. If an older zb server rejects `login` or `loginWall`, report
 `Needs: snapshot capture failed: login browser not configured (server upgrade
-needed)`; if an older `zb` binary rejects `--login` or `--login-wall` as an
-unknown flag, report `Needs: snapshot capture failed: login browser not
-configured (zb binary upgrade needed)`. Never fall back to inline page text,
+needed)`. Never fall back to inline page text,
 `notStated`, or `huntbrowser`. Never mark a login wall as `notStated`.
 
 #### Huntbrowser MCP setup
@@ -672,14 +664,14 @@ configured, agents report `Needs: snapshot capture failed: login browser not
 configured (enable the login browser)`, and when a page is a login wall they
 file a "needs you" request and the user logs in through the remote view.
 
-`finding new --hunt` takes the hunt's asset. An `--asset` that differs is
+`create_finding` with `hunt` takes the hunt's asset. An `asset` that differs is
 refused, unless the hunt asset is a wildcard or repository-owner scope row and
-`gate check` would pass the given asset on that row.
+`run_gate` would pass the given asset on that row.
 
 `set` takes `key=value` pairs. Dotted keys set nested fields
 (`gate.state=pass`). A value is parsed as JSON when it is valid JSON,
 otherwise it is a string. The resulting record is validated. Every program,
-`finding new` also makes the finding directory a git repo with a whitelist
+`create_finding` also makes the finding directory a git repo with a whitelist
 `.gitignore`: only `FORM.md`, `NOTES.md`, `.gitignore` and
 the `POC.mp4` symlink are tracked (`attachments/` symlinks stay gitignored).
 It commits the starting files (`.gitignore` and `NOTES.md`) as `create: new
@@ -691,76 +683,71 @@ and doctor warns on it as an unexpected entry).
 Git-init also sets `receive.denyCurrentBranch=updateInstead` on the repo.
 Without git
 it warns and still creates the finding;
-`finding git-init` adds the repo later. `finding commit <ref> --kind
-form|notes|video [--round N] [--title T] [--note T]` stages the whitelist
+`commit_finding` adds the repo later. `commit_finding {ref, kind:
+form|notes|video, round?, title?, note?}` stages the whitelist
 (`.gitignore`, `FORM.md`, `NOTES.md`, `POC.mp4`; fixed identity `zubug`,
 gpgsign off), refuses `FORM.vN.md` backups and
 empty commits, and writes a code-generated body (kind, finding ref,
 `form-pin` from the shared pin helper, staged files, round, optional
-`note:` line); without a `FORM.md`, `--kind notes|video` commits with no
-`form-pin` line; `--round` is valid only with `--kind video`. `--kind` only
+`note:` line); without a `FORM.md`, `kind` `notes|video` commits with no
+`form-pin` line; `round` is valid only with `kind` `video`. `kind` only
 labels the commit subject prefix and body: staging is always the whitelist,
 so the kind does not scope what is committed.
-`zb check finding` warns (B16) on uncommitted whitelist files or `FORM.vN`
+`check_finding` warns (B16) on uncommitted whitelist files or `FORM.vN`
 files when a git repo is present: the dirty warning fires only once
 `FORM.md`, `NOTES.md` or `POC.mp4` has a commit other than the creation one
 (drafts before that stay silent), while the `FORM.vN` warning fires regardless.
 Tracked finding files sync over the authenticated `/git/<ref>` smart-HTTP endpoint on `zb serve`:
-`finding sync-setup <ref> [--url URL]
-[--remote-name NAME]` clones or adds the remote from
-`<origin>/git/<platform>/<handle>/<slug>`, fetches, and, when attaching an
-existing repo, prints ahead/behind counts. The origin is `--url`, else
+`zb finding remote <ref> [--url URL]` prints the endpoint URL
+`<origin>/git/<platform>/<handle>/<slug>`. The origin is `--url`, else
 `server.origin` (http or https, optional path prefix), else
 `server.bind`/`server.port` (a wildcard bind prints loopback); ssh URLs and
-local paths are rejected. `sync-setup` requires a saved credential for the
-origin (`zb auth login --url <origin>`) and fails with that remedy when it
-is missing or wrong. It runs git non-interactively with the internal `zb
-auth git-credential` helper, then writes that helper idempotently into the
-repo-local git config as a multi-value `credential.helper`, so later plain
-`git fetch`/`pull`/`push` authenticate from the saved credential with no
-token in argv or config. An existing remote with a different URL is
-refused; remove it with `git remote remove` and rerun. `finding remote
-<ref> [--url URL]` prints the same endpoint URL. It is CLI-only.
+local paths are rejected. Clone or add that URL as a git remote and fetch or
+push with the saved credential (`zb auth login --url <origin>`): run git
+non-interactively with the internal `zb auth git-credential` helper
+(`GIT_TERMINAL_PROMPT=0`) and add it to the repo-local git config as a
+multi-value `credential.helper`, so later plain `git fetch`/`pull`/`push`
+authenticate from the saved credential with no token in argv or config.
+`finding remote` is CLI-only.
 Untracked blobs (video target, `.scratch/evidence/`, evidence zips) are
 not synced. This is for a local store: a server workspace moves files with
-`zb file` (see Record files) and refuses `git-init`, `commit`, `sync-setup` and
-`remote`.
+`zb file` (see Record files) and refuses `finding remote`.
 Breaking change: the old SSH sync flags, SSH fallback and the
 untracked-blob fetch command/tool are removed; tracked files sync through
 git.
 
-finding and hunt `set` appends an event to the owning program's event
+`update_finding` and `update_hunt` append an event to the owning program's event
 log (the `events` table in `store.db`); finding events carry
 `"finding": "<slug>"`. The `finding_reach` table keeps the earliest
 `finding_set` event per program, finding and state; triggers on `events`
 maintain it, and budget checks read only that table.
 
 `state=ineligible` marks a real team that was checked and ruled out.
-Changing to it requires `--reason TEXT` and appends a `ruled_out` event
-holding the reason. `program set` accepts `--reason TEXT` on any call (even
+Changing to it requires `reason` and appends a `ruled_out` event
+holding the reason. `update_program` accepts `reason` on any call (even
 one that changes nothing): the trimmed text is recorded as `reason` in the
-`program_set` event, and an empty reason is an error. `program add` does not
-accept `--reason`.
+`program_set` event, and an empty reason is an error. `add_program` does not
+accept `reason`.
 
-`list` prints one tab-separated line per record. `--json` prints the full
-records as a JSON array. `--with-report-id` / `--without-report-id` filter
-`finding list` on a non-empty `report_id` (either flag alone, never both);
-`state=submitted` marking never requires a `report_id`.
+`list_records` and `list_findings` return `{total, items, next_offset}` pages.
+`withReportId` / `withoutReportId` filter `list_findings` on a non-empty
+`report_id` (either alone, never both); `state=submitted` marking never
+requires a `report_id`.
 
-`finding attach <ref> <file>...` creates `attachments/` in the finding
-directory and links each file in as a relative symlink
+`update_finding` `attach` (or `attach_file` `files`) creates `attachments/` in
+the finding directory and links each file in as a relative symlink
 (`attachments/<basename>`). The basename is that of the path given: attaching
 the symlink `POC.mp4` makes `attachments/POC.mp4`, pointing at its target.
 Re-running with the same files is a no-op; a basename already linked
 elsewhere, a duplicate basename, or a missing source file is an error before
-anything is created. The symlinks are gitignored. `--own-files` also refuses a
-file that resolves outside the finding directory; the MCP tool `attach_file`
-always passes it, so an agent that has `attach_file` and not `update_finding`
-can attach the finding's own files and change no field.
+anything is created. The symlinks are gitignored. `ownFiles` also refuses a
+file that resolves outside the finding directory; `attach_file` always passes
+it, so an agent that has `attach_file` and not `update_finding` can attach the
+finding's own files and change no field.
 
-`zb cvss score --vector <string> [--version X]` scores CVSS 2.0, 3.0, 3.1
-and 4.0 vectors (version from the `CVSS:` prefix, or a bare 2.0 vector;
-an explicit `--version` must match). Output is JSON with `version`, the
+`zb cvss score --vector <string> [--version X]` (MCP `score_cvss`) scores CVSS
+2.0, 3.0, 3.1 and 4.0 vectors (version from the `CVSS:` prefix, or a bare 2.0
+vector; an explicit `--version` must match). Output is JSON with `version`, the
 canonical `vector`, the numeric `score` and the `severity` band. CVSS
 3.x uses the FIRST round-up; 4.0 uses the official macro-vector tables.
 Unknown or malformed metrics exit non-zero naming the metric.
@@ -775,9 +762,9 @@ free string:
 ```
 
 Scores are never stored. `score`, `min_score`, `max_score`, `level`,
-`min_vector` and `max_vector` are derived on read: `finding show` prints them
+`min_vector` and `max_vector` are derived on read: `get_record` prints them
 under `severity_derived` (and keeps the flat `severity_score`/`severity_band`
-keys), while `finding list` text rows append the computed score and band for
+keys), while `list_findings` rows carry the computed score and band for
 CVSS records. CVSS 3.1 and 4.0 are scored; 2.0 and 3.0 vectors are accepted
 after validation but derive `level: unknown` plus a warning. `uncertain` maps a
 metric to alternative values: the range enumerates the combinations (capped
@@ -787,13 +774,13 @@ bounds. Validation requires every vector to parse and share `version`,
 valid value; a vector value missing from its alternatives is a warning, not
 an error. `level` is `critical|high|medium|low|informational|none|unknown`,
 from score bands for `cvss`, label mapping for `vendor`, and `unknown` for
-`text`. `finding set severity.score=...` (and the other derived keys) is
+`text`. `update_finding` `severity.score=...` (and the other derived keys) is
 refused. Numeric-looking strings keep their JSON quotes, e.g.
 `severity.version='"3.1"'` (an unquoted `3.1` is a number and is refused).
 
 The legacy pair `severity_type`/`cvss_vector` still validates and derives
-for records without a typed severity, until `finding migrate` moves them;
-`finding set severity.*` clears the pair (a legacy string `severity` is kept
+for records without a typed severity, until `zb finding migrate` moves them;
+`update_finding` `severity.*` clears the pair (a legacy string `severity` is kept
 as `severity_raw`), and a record carrying both is refused. `zb doctor` reports a `severity_raw`
 value whose embedded CVSS vector does not parse.
 
@@ -825,34 +812,30 @@ overall prose. The documented default vocabulary is
 `complex-chain`, `needs-live-target`, `public-novelty-unknown`; it is
 not enforced, so an agent may add a slug. Unknown codes are listed by
 `zb doctor` as info, never as errors. `risk` rejects unknown keys
-(`level`, `reasons`, `note` only) and `finding set` round-trips it
+(`level`, `reasons`, `note` only) and `update_finding` round-trips it
 with dotted keys or a JSON value:
-`zb finding set <ref> risk.level=high 'risk.reasons={"archived-repo":"last commit 2019"}'`.
-`finding list --json` prints the stored risk object unchanged.
+`update_finding {ref, set: ["risk.level=high", 'risk.reasons={"archived-repo":"last commit 2019"}']}`.
+`list_findings` prints the stored risk object unchanged.
 
 ### Finding queries
 
-`finding list` filters compose: `--program`, `--state`, `--severity LEVEL`
-(the derived severity `level`, never a stored string), `--asset TEXT`
+`list_findings` filters compose: `program`, `state`, `severity` LEVEL
+(the derived severity `level`, never a stored string), `asset` TEXT
 (case-insensitive substring of the finding asset; an empty TEXT is no
-filter), `--ready` (state is one
+filter), `ready` (state is one
 of `reportable`, `verified`, `poc_verified` and `report_id` is empty),
-`--with-report-id` / `--without-report-id` (mutually exclusive) and
-`--json`. `--sort ref|severity|state|program` orders the rows; `severity`
+`withReportId` / `withoutReportId` (mutually exclusive). `sort`
+`ref|severity|state|program` orders the rows; `severity`
 is highest first (critical, high, medium, low, informational, none,
 unknown) and every sort breaks ties on the full ref, so output is
-deterministic. Without `--sort` the store path order is kept.
+deterministic. Without `sort` the store path order is kept.
 
-Text rows are tab-separated: `ref`, `state`, `title`, `severity level`,
-`asset`, `program`, then the CVSS `score` and `band` when one is derived
-(a row without a derived score keeps two empty placeholders when a price
-follows), then the price column with `--with-price`. `--json` prints the record
-array with `severity_score`, `severity_band` and (for a typed severity
-object) `severity_derived` added to each record, plus `price` with
-`--with-price`; the stored record on disk is never changed.
+Each record carries `severity_score`, `severity_band` and (for a typed severity
+object) `severity_derived`, plus `price` with `withPrice`; the stored record on
+disk is never changed.
 
-`--with-price` appends the price resolution (the same object
-`zb finding price <ref>... [--json]` prints):
+`withPrice` appends the price resolution (the same object
+`get_record` `kind: "price"` prints):
 
 ```json
 {"asset_match": "wildcard", "in_scope": true, "bounty_eligible": true,
@@ -865,10 +848,11 @@ object) `severity_derived` added to each record, plus `price` with
  "warnings": ["severity capped from critical to high"]}
 ```
 
-One resolver serves `list --with-price`, `finding price` and the submission
-snapshot; `gate check` and `check finding` (B9) share its scope-row matching.
+One resolver serves `list_findings` `withPrice`, `get_record` `kind: "price"`
+and the submission snapshot; `run_gate` and `check_finding` (B9) share its
+scope-row matching.
 B9 accepts a `FORM.md` `target` that is the finding's asset, in any form, or a
-scope row `gate check` passes that asset on; any other target warns, and so
+scope row `run_gate` passes that asset on; any other target warns, and so
 does a finding asset that a scope row excludes. The asset is matched against
 the program's scope rows in this order: exact asset, then a wildcard row (`*`
 glob, e.g. `*.example.com`, or a bare `github.com/<owner>` row, which means
@@ -880,9 +864,9 @@ contains another matching row is overridden by it. With `*.example.com` paying
 and `*.corp.example.com` `bounty: false`, `x.corp.example.com` is not
 eligible; with those two values swapped it is. Rows where neither contains the
 other, or that match the same assets (duplicate rows too), all decide, and
-`gate check` and `repo-check` need all of them to allow the asset. A row with
+`run_gate` and `check_repo` need all of them to allow the asset. A row with
 `bounty: false` or `submission: false` refuses it; so, for the gate and
-`repo-check`, does a row that does not say `bounty: true`. The price is read
+`check_repo`, does a row that does not say `bounty: true`. The price is read
 from a deciding row with `bounty` or `submission` false, else one with
 `bounty` null or missing, if there is one; otherwise from the row written like
 the tested asset (same host spelling and suffix), a glob before a bare owner
@@ -893,10 +877,10 @@ matter: `https://`, `http://` or no scheme, `www.`, `:443`, `git@github.com:`
 and `ssh://git@github.com/`. Nor do a trailing slash or a repository's `.git`;
 a glob row only ignores how the host is written. Other assets (domains, apps,
 other hosts) match as written. A row with `bounty` or `submission` false is
-not eligible (band 0); `null` counts as eligible with a warning. `gate check`
-and `check finding` apply the same exact -> wildcard -> org precedence.
+not eligible (band 0); `null` counts as eligible with a warning. `run_gate`
+and `check_finding` apply the same exact -> wildcard -> org precedence.
 Archived rows (`archived: true`) never match; they stay in the record only so
-`gate check` exclusions can see the asset is archived.
+`run_gate` exclusions can see the asset is archived.
 
 `effective_severity = min(derived severity level, row max_severity)`: the
 cap wins when it is less severe, with a warning. The band is
@@ -911,69 +895,58 @@ signal only, never converted into a price. `source` is
 row, `medium` for wildcard/org, `low` unresolved and `none` not
 eligible.
 
-`finding price` prints one JSON resolution for one ref and an array with
-`ref` added for several (`--json`), or `ref<TAB>amount|unresolved|0`
-per ref as text. `finding set <ref> submitted=<date>` stores the
-resolution on the finding as `price_resolution` (plus `resolved_at`) for
-audit; it is a snapshot and is never recomputed in place. Text list rows
-print `0`, `unresolved` or the amount in the last column: with
-`--with-price` the price is always the 9th field, so a row without a
-derived score carries two empty placeholder fields before it.
+`get_record` `kind: "price"` prints one JSON resolution for one ref and an
+array with `ref` added for several (`refs`). `update_finding` `submitted=<date>`
+stores the resolution on the finding as `price_resolution` (plus `resolved_at`)
+for audit; it is a snapshot and is never recomputed in place.
 
-`finding stats [--group-by severity|state|program|program,severity]`
+`get_finding_stats` (`groupBy` `severity|state|program|program,severity`)
 counts every finding into exactly one bucket (`severity` derived level by
 default). JSON is `{"group_by": "...", "total": N, "buckets": [{...,
-"count": N}]}`; the text form prints a header, the buckets and a `total`
-line. An unknown severity is its own bucket, so the counts always sum to
-`total`.
+"count": N}]}`. An unknown severity is its own bucket, so the counts always sum
+to `total`.
 
-`finding show <ref>` prints the record as JSON. When the record has a
+`get_record` `kind: "finding"` prints the record as JSON. When the record has a
 `report` block it also carries `report_body`: the rendered hunter report
 (the same renderer that writes `.scratch/stages/10_HUNTER_REPORT.md`), so an
 agent reads a prior finding's report text in one call. The record's `report`
 block and `FORM.md` are the source; the generated view is a cache of that
-render, and `finding show` renders on demand instead of reading the view
-back (`finding search --in reports` is the reader of the generated view).
+render, and `get_record` renders on demand instead of reading the view
+back (`search_records` `scope: "reports"` is the reader of the generated view).
 The body is returned whole, never truncated: it is the report, so budget
 for its token cost. Rendering hashes every file directly in the finding's
 `.scratch/evidence/` directory, not in subfolders (streamed with a fixed
 buffer, so memory stays constant), which costs time in proportion to the
 evidence size. A finding
-without a report block is unchanged, and `finding search` never adds
+without a report block is unchanged, and `search_records` never adds
 `report_body`.
 
-`finding search <text>` is a case-insensitive substring search over the
-finding metadata fields (`id`, `program`, `title`, `state`, `hunt`,
-`asset`, `cwe`, `severity`, `severity_raw`, `severity_type`, `cvss_vector`,
-`risk`, `report_id`, `duplicate_of`, `submitted`, `closed`, `payout`,
-`fingerprint`, `flags`). `--in reports` also scans `NOTES.md` and the
-generated `.scratch/stages/10_HUNTER_REPORT.md`, naming them in the hit's
-`fields`. Hits are sorted by ref. Text output prints one compact row per hit,
-`ref<TAB>state<TAB>title` (title collapsed to one line and capped), at most
-10 rows by default (`--max-hits N`, N >= 1); a truncated result ends with a
-`showing <n> of <total>` stats line. `--json` keeps the machine hit shape
-`[{kind, ref, path, fields, record}]`, the same as `ledger search
---findings`, capped at 100 by default with a truncation note on stderr; it
-carries the full record, so use it (or `finding show <ref>`) when a compact
-row is not enough.
+`search_records` `scope: "findings"` (or `"prior"`) is a case-insensitive
+substring search over the finding metadata fields (`id`, `program`, `title`,
+`state`, `hunt`, `asset`, `cwe`, `severity`, `severity_raw`, `severity_type`,
+`cvss_vector`, `risk`, `report_id`, `duplicate_of`, `submitted`, `closed`,
+`payout`, `fingerprint`, `flags`). `scope: "reports"` also scans `NOTES.md` and
+the generated `.scratch/stages/10_HUNTER_REPORT.md`, naming them in the hit's
+`fields`. Hits are sorted by ref. The machine hit shape is
+`[{kind, ref, path, fields, record}]`, the same as `search_records`
+`scope: "ledger"`, capped at 100 by default with a truncation note on stderr;
+it carries the full record, so use it (or `get_record` `kind: "finding"`) when
+a compact row is not enough.
 
-`finding artifact list <ref> [--kind all|form|notes|video-review|critic] [--json]`
-(MCP `read_artifact`) is the read-only inventory scoped to the
-finding directory: `form` is `FORM.md`, `notes` is `NOTES.md`,
+`read_artifact` is the read-only inventory scoped to the finding directory:
+`form` is `FORM.md`, `notes` is `NOTES.md`,
 `video-review` is `.scratch/video/review/<numeric-round>/REVIEW.md`, and
-`critic` is `.scratch/critic/<numeric-round>/CRITIQUE.md`. Default `--kind`
+`critic` is `.scratch/critic/<numeric-round>/CRITIQUE.md`. Default `kind`
 is `all`, missing items are omitted, and only numeric non-symlink round
 directories and regular non-symlink files are listed. Order is deterministic:
-form, notes, video-review, critic, with numeric rounds ascending. `--json`
-prints an array of `{kind, round, path, bytes}` with finding-relative
-forward-slash paths (`round` is null for form and notes); `read_artifact`
-returns that JSON, while human CLI output is one tab-separated
-`kind<TAB>round<TAB>path<TAB>bytes` row per entry (`-` when round is null).
+form, notes, video-review, critic, with numeric rounds ascending. It returns an
+array of `{kind, round, path, bytes}` with finding-relative
+forward-slash paths (`round` is null for form and notes).
 
-`finding artifact show <ref> <path>` (MCP `read_artifact` with `path`) prints one
+`read_artifact` with `path` prints one
 markdown artifact verbatim with no framing, using the same ref resolution as
-`finding show` (full ref or unique slug; not-found and ambiguous errors).
-`<path>` is finding-relative with forward slashes and must match the allowlist
+`get_record` (full ref or unique slug; not-found and ambiguous errors).
+`path` is finding-relative with forward slashes and must match the allowlist
 exactly: `FORM.md`, `NOTES.md`, or `.scratch/**/*.md`. Absolute paths,
 backslashes, empty/`.`/`..` segments, symlink targets and symlink escapes are
 refused, as are non-regular files; the finding directory and target are
@@ -985,22 +958,22 @@ binaries and arbitrary paths fail the allowlist.
 
 ### Finding review
 
-`finding review [--query QUERY] [--limit N] [--json]` is the read-only
-candidate list behind the MCP `review_findings` tool and the interactive
-review picker. It filters to ready findings (state `reportable`, `verified`
+`review_findings` (`query`, `limit`) is the read-only
+candidate list behind the interactive review picker. It filters to ready
+findings (state `reportable`, `verified`
 or `poc_verified` and no `report_id`) and excludes any record with
 `report_id`, truthy `submitted`, `closed` or `duplicate_of`, a `legacy`
 block, duplicate/closed/submitted flags, or a closed/submitted/duplicate
 state. Query tokens are space-separated and case-insensitive, matched
 against `id`, `title`, `program`, `state` and the derived severity label
 only. Ranking is deterministic: derived severity score descending, resolved
-price band high descending, then ref ascending. `--limit` defaults to 6 and
-is clamped to 1..20. `--json` prints
+price band high descending, then ref ascending. `limit` defaults to 6 and
+is clamped to 1..20. Its JSON is
 `{"query": "...", "total": N, "shown": N, "items": [{ref, title, program,
 state, severityLabel, severityScore, priceCurrency, priceLow, priceHigh,
 priceTier}]}`, where `total` is the filtered count before the limit and
-`shown` is `items.len()`; the default text form is a readable summary with
-one line per candidate. The command never writes to the store.
+`shown` is `items.len()`; the tool also returns a readable summary with
+one line per candidate. It never writes to the store.
 
 ### Record schemas (`zb schema`)
 
@@ -1132,7 +1105,10 @@ the real `zb` CLI as a child process and returns its output as the text
 content (stderr warnings follow in a second block headed `[stderr]`), so
 execution cannot drift; a unit test pins the operations behind the tools,
 plus the CLI-only list, to the CLI leaf list (`CLI_LEAVES` in
-`crates/mcp`).
+`crates/mcp`). Each tool call marks its child process as coming from the MCP
+server, which is how the CLI tells a tool call from a command typed by hand.
+That marker is a guard against use by hand, not a security boundary: anyone
+who can run `zb` can set it.
 
 A typical MCP client stdio server entry:
 
@@ -1153,7 +1129,7 @@ the server process's environment and working directory, as the CLI does.
 
 ### Finding review view (MCP Apps)
 
-`review_findings` (`zb finding review`, `ops` toolset) is the read-only
+`review_findings` (`ops` toolset) is the read-only
 review picker tool: it takes optional `query` and `limit` (default 6, clamped 1..20), always
 runs the CLI with `--json`, and returns both a readable text summary and
 additive `structuredContent` parsed from that JSON. Its tool entry carries
@@ -1265,15 +1241,26 @@ stdio server.
 
 A workspace is a server workspace when its `.opencode/opencode.json` or
 `.opencode/opencode.jsonc` has an enabled zb entry that reaches a server. Its
-records are there, so without `--root` the CLI refuses record commands, reads
-included, and exits 1:
+records are there, and `zb file` moves record files to and from that server.
+
+Record commands are refused everywhere, with or without `--root`, in a local
+store and in a server workspace, and exit 1:
 
 ```text
-zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "program add" would use the local store.
-Use the MCP tool add_program. --root DIR targets a local store on purpose.
+zb: "program add" is an internal command; Use the MCP tool add_program.
 ```
 
-`--root` does not change which server `zb file` uses (see Record files).
+The message names the MCP tool that does the same. A server workspace also
+refuses `finding remote` with the old message:
+
+```text
+zb: this workspace uses the server at http://127.0.0.1:8765/mcp; "finding remote" would use the local store.
+Use zb file pull and zb file push. --root DIR targets a local store on purpose.
+```
+
+`--root` only affects `finding remote`: it lets that command run against a
+local store. It does not get past the record-command refusal and does not
+change which server `zb file` uses (see Record files).
 
 A zb entry is one under `mcp.servers` (or `mcp`) named `zb`, `zb-<number>` or
 `zb-<8 hex>`. It reaches a server when, with arguments split at spaces:
@@ -1289,19 +1276,22 @@ The workspace counts when the current directory is in it (the nearest `.zubug`
 marker), or when the resolved store's `config.json` names it, so a command run
 from the cache folder counts too.
 
-zb refuses the same way when it cannot tell which store is meant: the store's
-`config.json` is unreadable, or one of the two project files is not strict JSON
-(zb reads no comments or trailing commas) and mentions `zb`.
+zb refuses `finding remote` the same way when it cannot tell which store is
+meant: the store's `config.json` is unreadable, or one of the two project files
+is not strict JSON (zb reads no comments or trailing commas) and mentions `zb`.
 
-| Still runs | Refused |
+| Still runs | Refused everywhere |
 |---|---|
-| `init`, `workspace`, `mcp`, `auth`, `account`, `serve`, `file`, `gc` | `platform`, `vendor`, `program`, `hunt`, `finding`, `ledger`, `policy`, `snapshot`, `gate` |
+| `init`, `workspace`, `mcp`, `auth`, `account`, `serve`, `file`, `gc`, `import`, `doctor` | `platform`, `vendor`, `program`, `hunt`, `finding` (except `remote`, `migrate`), `ledger`, `policy`, `snapshot`, `gate`, `path`, `status` |
 | `schema`, `cvss score`, `config show`/`set` | `report`, `compliance`, `poc`, `receipt`, `stages`, `check`, `video set` |
-| `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `import`, `evidence`, `agent` |
-| `wiki` except notes | `status`, `doctor`, `path` |
+| `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `evidence`, `agent` |
+| `wiki` except notes, `finding migrate` | |
+
+In a server workspace, `finding remote` is also refused; in a local store it
+runs.
 
 For `finding git-init` and `commit` the message names `commit_finding`; for
-`sync-setup` and `remote`, `zb file pull` and `zb file push`.
+`finding remote`, `zb file pull` and `zb file push`.
 
 `zb serve` and `zb mcp` pin their own store for the commands they run, so their
 tools are not affected.
@@ -1428,21 +1418,21 @@ workspace around the current folder, else from the workspace that the store's
 ### A finding's repository
 
 A finding's `.git` must be a directory in the finding, as `git init` makes it.
-When it is a symlink or a `gitdir:` file, `finding commit`, `finding
-git-init`, `finding sync-setup`, the web save and the `/git/` routes refuse,
-`check finding` warns (B16), and a FORM pin is the file's hash, not a commit.
-To fix it, put the repository itself at `.git`, or remove `.git` and run `zb
-finding git-init` to start a new history.
+When it is a symlink or a `gitdir:` file, `commit_finding`, the web save and
+the `/git/` routes refuse, `check_finding` warns (B16), and a FORM pin is the
+file's hash, not a commit.
+To fix it, put the repository itself at `.git`, or remove `.git` and run
+`commit_finding` to start a new history.
 
 ### History of the documents (`history.track`)
 
 `zb config set history.track=documents` makes git keep every document of the
-store, not only what `finding commit` records. It is meant for a store that
+store, not only what `commit_finding` records. It is meant for a store that
 `zb serve` owns. The default, `finding`, changes nothing.
 
 | Repository | Holds | Committed by |
 |---|---|---|
-| each finding | `FORM.md`, `NOTES.md`, `POC.mp4` | `finding new` once, then `finding commit` and the web save |
+| each finding | `FORM.md`, `NOTES.md`, `POC.mp4` | `create_finding` once, then `commit_finding` and the web save |
 | each finding | `.scratch/`, `attachments/`, `.gitignore` | `zb serve`, `zb init`, `zb gc sweep`; a web save commits an attached target and its original |
 | store root | `hunts/`, `programs/`, `archive/`, `wiki-notes/` | `zb serve`, `zb init`, `zb gc sweep` |
 
@@ -1491,9 +1481,9 @@ A record file that a report, a stage view or a check reads (`FORM.md`,
 `NOTES.md`, `policy.md`, review and capture files, evidence packages) is not
 read when links lead it out of its record folder; `zb doctor` names such a
 `FORM.md`, `NOTES.md`, `policy.md` or `notes.md`. The report view leaves out
-such a `FORM.md`. Entries in `attachments/` are the exception: `finding
-attach` without `--own-files` may link any file on the machine, and draft
-receipts read through those links. `check finding` does not: it warns (B8)
+such a `FORM.md`. Entries in `attachments/` are the exception: `update_finding`
+`attach` without `ownFiles` may link any file on the machine, and draft
+receipts read through those links. `check_finding` does not: it warns (B8)
 that such a file was not scanned.
 
 ### HTTP endpoint (zb serve)
@@ -1550,7 +1540,7 @@ answers `422`. A file `GET` and a stored `PUT` carry
 `ETag: "<sha256>"`. A transfer may take any length of time but stops after 30 s
 without data.
 
-Uploads and `evidence package` write a record's files one at a
+Uploads and `package_evidence` write a record's files one at a
 time, under a lock in `<store>/.locks/`.
 
 | Record | Upload | Download only |
@@ -1632,7 +1622,7 @@ presence `paused`; `resume` restores the
 pre-pause state unless a newer heartbeat changed it. The notice reaches the
 agent only through the plugin that injects it.
 
-Addressed agent events (`poll_events` MCP tool, `zb agent events`) are the
+Addressed agent events (`poll_events` MCP tool) are the
 durable server->agent channel a plugin polls: one agent polls with a cursor
 and gets only its own events, acks what it processed, and unacked events are
 redelivered (at-least-once). Events are
@@ -1750,7 +1740,7 @@ Five routes serve the review of one finding, all behind the web session:
 
 The finding is looked up in the database the other endpoints read, the live
 one or the snapshot, and is never written; a database that cannot be read is
-`500`. The check reads the same database (`zb check finding --read-db`). Files
+`500`. The check reads the same database read-only. Files
 and verdicts come from the live folders. A finding folder that
 is a link out of the store's record folders is `500` (see
 [Record folders and links](#record-folders-and-links)).
@@ -1778,10 +1768,10 @@ is a link out of the store's record folders is `500` (see
   `.scratch` or `.scratch/evidence/` is a link leading out of the finding (the
   rebuild route answers `409` for that state). Otherwise `path` is
   `.scratch/<slug>-evidence.zip` and `stale` is true when the zip or its
-  `.sha256` is missing, is a link, or differs from what `zb evidence package`
+  `.sha256` is missing, is a link, or differs from what `package_evidence`
   would write now. The comparison streams the evidence and the zip with bounded
   memory, and does not apply the 256 MiB rebuild cap: a valid zip that
-  `zb evidence package` wrote over that size is not stale. The server caches
+  `package_evidence` wrote over that size is not stale. The server caches
   the answer per finding by stat data only; files changed within the last two
   seconds are compared again and not cached.
 - File bytes carry an `ETag`, `nosniff` and `Content-Security-Policy: sandbox`,
@@ -1799,7 +1789,7 @@ is a link out of the store's record folders is `500` (see
   says something else; `at` is when that file last changed (UTC). A review is
   left out when its latest round has no readable verdict file, or when one of
   its round folders cannot be counted (a link, `00`, too large a number).
-  `checks` is what `zb check finding` says,
+  `checks` is what `check_finding` says,
   with `level` `unjustified` or `justified`; when it cannot run, one entry with
   `code` `CHECK` and `level` `error`. `code` `CRITIC`, `level` `warning`, says
   that `FORM.md` or `NOTES.md` changed after the latest critic round read it
@@ -1849,7 +1839,7 @@ Rebuilding the evidence zip:
 
 - `POST /api/findings/<platform>/<handle>/<slug>/evidence-zip` builds
   `.scratch/<slug>-evidence.zip` and `.scratch/<slug>-evidence.zip.sha256` from
-  `.scratch/evidence/` as `zb evidence package` does, under the record lock.
+  `.scratch/evidence/` as `package_evidence` does, under the record lock.
   It needs an admin session and an `Origin` header that matches `Host` (`401`,
   `403` without it); a reviewer session answers `403`.
 - It answers `200` with `{"path","size","sha256"}`; `404` when the finding
@@ -1862,7 +1852,7 @@ Rebuilding the evidence zip:
 
 Limits:
 
-- `zb check finding`, and so the page, does not read an attachment that leads
+- `check_finding`, and so the page, does not read an attachment that leads
   outside the finding; a B8 warning names it.
 - `/review` has no evidence zip check and no PoC verdict. It warns (`EVIDENCE`)
   when a PoC receipt evidence file changed, is missing or is unreadable.
@@ -1935,10 +1925,11 @@ stopped campaign goes back to running by itself.
 A campaign is `prepared`, `running`, `stopped` or `ended`. At most one is
 prepared and at most one is running or stopped. Starting the prepared one ends
 a stopped one; a fleet stop (any cause) sets `stopped`, a machine stop leaves
-the status alone. A `null` coordinator makes the server pick a healthy machine
-with a subagent cap at start and store it; no such machine is `409`. A named
-coordinator must be an existing machine (`400` at create or update if unknown),
-must be healthy at start and must have a subagent cap (`409` otherwise). The
+the status alone. A `null` coordinator makes the server pick a machine that is
+healthy, not excluded, not stopped and has a subagent cap at start and store
+it; no such machine is `409`. A named coordinator must be an existing machine
+(`400` at create or update if unknown), must be healthy, not excluded, not
+stopped and have a subagent cap at start (`409` otherwise). The
 campaign object is:
 
 ```json
@@ -2051,9 +2042,11 @@ the campaign `running`, is never picked as coordinator (a named stopped
 coordinator answers `409` at start), gets no new work (`campaign.assignment:
 null` if joined, otherwise `campaign: null`), and a slot request answers
 `{"granted": false, "reason": "stopped"}`. Held slots are neither released nor
-renewed; they expire on their own. The server remembers the error id that set a
-cleared stop and ignores later reports with that id, so a stale report cannot
-undo a resume or model change.
+renewed; they expire on their own. A stop wins over unhealthy: a machine that
+is both stopped and unhealthy keeps its held slots (they are not released) and
+does not renew them, so they run out on their own. The server remembers the
+error id that set a cleared stop and ignores later reports with that id, so a
+stale report cannot undo a resume or model change.
 
 An excluded machine is a standing setting kept across campaigns. It is never
 picked as coordinator and a named excluded coordinator answers `409` at start.
@@ -2330,7 +2323,7 @@ pair serves push. `<ref>` is a finding ref (slug or
 `platform/handle/slug`) resolved in the served store, and only a finding
 that already has a git repo is served. Before receive-pack the endpoint
 re-applies `receive.denyCurrentBranch=updateInstead`, so a push updates the
-finding's working tree exactly like `finding git-init` configured it, and
+finding's working tree exactly like `create_finding` configured it, and
 the `.gitignore` is unchanged. A push is refused while the server's working
 tree has a change that is not committed. A push can also add files that the
 ignore rules leave out.
@@ -2342,25 +2335,25 @@ anyone committing: pull, then push. The store repository is not served.
 A new finding has a creation commit, so two pushes can be refused before the
 first `commit_finding`:
 
-- `non-fast-forward`, when both machines ran `finding new` for the same finding:
+- `non-fast-forward`, when both machines ran `create_finding` for the same finding:
   each has its own creation commit. Run `git pull --rebase host main`, then push.
   If the titles differ, the pull stops on `NOTES.md`, and if `history.track`
   differs, on `.gitignore`: edit that file, `git add` it, `git rebase
   --continue`, then push.
 - `Working directory has unstaged changes`, when the server's `NOTES.md` was
-  edited since creation. On the server, run `commit_finding` (or `zb finding
-  commit <ref> --kind notes`). Then pull with `--rebase` and push again.
+  edited since creation. On the server, run `commit_finding` with `kind:
+  "notes"`. Then pull with `--rebase` and push again.
 
-`zb finding remote <ref>` and
-`zb finding sync-setup <ref>` build `<origin>/git/<platform>/<handle>/<slug>`:
+`zb finding remote <ref>` builds `<origin>/git/<platform>/<handle>/<slug>`:
 `--url` wins, then `server.origin` (http or https, optional path prefix),
-then `server.bind`/`server.port` (a wildcard bind prints loopback).
-`finding sync-setup` clones or adds the remote, fetches, and installs the
-repo-local `credential.helper` for the saved credential. Example:
+then `server.bind`/`server.port` (a wildcard bind prints loopback). Clone or
+add that URL as a git remote and fetch or push with the saved credential
+(`zb auth login --url <origin>`), adding the credential helper to the repo:
+`git config --local --add credential.helper '!zb auth git-credential'` (use
+the absolute path to `zb` if it is not on `PATH`). Example:
 
 ```bash
 zb finding remote cache-poison --url http://hunt-host:8765
-zb finding sync-setup cache-poison --url http://hunt-host:8765   # clone/add remote + install credential helper
 git clone http://hunt-host:8765/git/hackerone/acme/cache-poison   # manual: git asks; the token is the password
 # non-interactive without zb auth: keep the header in a 0600 file, never in argv
 # <config dir>/git-auth (~/.config/zubug/git-auth by default): [http] extraHeader = Authorization: Bearer <token>
@@ -2384,13 +2377,12 @@ readable.
 
 `zb auth git-credential` is the CLI-only git credential helper: `get`
 prints the saved token as the Basic password for a matching
-`protocol`/`host` origin; `store` and `erase` are no-ops. `sync-setup`
-runs git non-interactively with this helper (`GIT_TERMINAL_PROMPT=0`) and
-then adds it idempotently to the repo-local git config as a multi-value
-`credential.helper`, so later plain `git fetch`/`pull`/`push` use the saved
-credential without a token in argv or config. Direct git without zb auth
-can prompt with the token as the Basic password or use a `0600` include
-file carrying `Authorization: Bearer <token>` as shown above.
+`protocol`/`host` origin; `store` and `erase` are no-ops. Add it to a
+finding repo's local git config as a multi-value `credential.helper` (see
+above) so plain `git fetch`/`pull`/`push` use the saved credential without a
+token in argv or config. Direct git without zb auth can prompt with the token
+as the Basic password or use a `0600` include file carrying `Authorization:
+Bearer <token>` as shown above.
 
 `zb mcp connect --http http://127.0.0.1:8765` (or an `https://` URL; the
 default port is 443 and the certificate and host name are verified against
@@ -2451,7 +2443,7 @@ merges the ledger, every finding metadata field and hunt summaries, with the
 three kinds taking turns.
 
 These have no MCP tool: `file pull|push|status`, `gc dedup`, `gc sweep`, `finding migrate`,
-`finding remote`, `finding sync-setup`, `init`, `import policies`,
+`finding remote`, `init`, `import policies`,
 `import records`, `workspace move`, `mcp connect`, `serve`, `mcp proxy`,
 `auth login`, `auth logout`, `auth git-credential` and
 `video record|frames|scan|fillcheck`: operator setup, credentials,
@@ -2476,7 +2468,7 @@ Three behaviors deserve a second look:
 
 - `run_gate` **writes** despite reading like a check: it records the verdict
   on the program (`gate` state and `checked_at`) and appends a `gate_check`
-  event, exactly like `zb gate check`. It is annotated `readOnlyHint: false`,
+  event. It is annotated `readOnlyHint: false`,
   and `PASS`, `BLOCKED` and `RULED_OUT` are all results (a gate call that
   fails before any verdict, such as an unknown program, is a tool error).
 - `check_finding` is read-only. With `check: "form"` it lints `FORM.md`
@@ -2491,13 +2483,12 @@ Three behaviors deserve a second look:
   (`10_HUNTER_COMPLIANCE.md`, `10_HUNTER_REPORT.md`, `30_POC.md`,
   `30_POC_RECEIPT.md`, `40_VIDEO_SCRIPT.md`, `40_VIDEO_RECEIPT.md`, and
   `.scratch/video/video-commands.txt`). Write them only through
-  `zb compliance set`, `zb report set`, `zb poc set|section|checklist|verdict`,
-  `zb receipt set` and `zb video set` (MCP `set_compliance`, `set_report`,
-  `set_poc`, `set_receipt`, `set_video`); every write re-renders its view and updates the block's
-  `view_sha256`. `zb stages generate <ref>` (`render_stages`) re-renders
+  `set_compliance`, `set_report`, `set_poc`, `set_receipt` and `set_video`;
+  every write re-renders its view and updates the block's
+  `view_sha256`. `render_stages` re-renders
   all present views. PoC and report views saved by zb up to 0.6 stay valid while
   the record is unchanged: `zb doctor` accepts their `view_sha256`, and
-  `zb check finding` B12 and B14 accept the files. `zb stages generate` replaces
+  `check_finding` B12 and B14 accept the files. `render_stages` replaces
   them. Up to 0.6 the PoC view and receipt had the checklist inside Steps, and
   the report view listed the files of `<finding>/evidence` instead of
   `.scratch/evidence`. Files added to `.scratch/evidence` therefore do not make
@@ -2509,23 +2500,23 @@ Three behaviors deserve a second look:
   (`commit` when FORM is committed+clean, else `sha256`), title/body lengths,
   attachment hashes, gate state, scan outcome), so its view renders purely
   from the record and `view_sha256` is validator-checked like the other
-  blocks; `zb check finding` warns B18 only when the content of `FORM.md`
+  blocks; `check_finding` warns B18 only when the content of `FORM.md`
   differs from the pinned content, so committing unchanged text does not warn
   (the video FORM pin, B21, is compared the same way). The report view is the one D8 exception: it renders
   live finding-dir facts (FORM steps, evidence hashes), so
   `report.view_sha256` is enforced dir-aware (doctor errors, generic
-  `finding set` rejects an explicit forged hash, `zb check finding` warns
+  `update_finding` rejects an explicit forged hash, `check_finding` warns
   B14) instead of in the pure record validator.
-- The video block (`video` in the finding record, written via `zb video set` /
-  `set_video`) renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
+- The video block (`video` in the finding record, written via `set_video`)
+  renders `40_VIDEO_SCRIPT.md`, `.scratch/video/video-commands.txt`
   (`zb video record` directives; pane commands may contain `{rc}`) and
   `40_VIDEO_RECEIPT.md`. Run, run-fail and send commands are validated against
   FORM.md steps at write/generate time (scripted exceptions cover vendor
   entrypoints and every scripted-input form: interpreter invocations
   incl. basename paths, VAR=/env/sudo prefixes, and -c/-e/-m inline
-  forms all require an exception); `zb check finding` warns B21 on view drift or FORM-command
-  mismatch. `zb finding video-check` (`check_finding` `check: "video"`) is the B20
-  surface and is not duplicated in check finding: it asserts 1920x1080,
+  forms all require an exception); `check_finding` warns B21 on view drift or FORM-command
+  mismatch. `check_finding` `check: "video"` is the B20
+  surface and is not duplicated in `check_finding` `check: "form"`: it asserts 1920x1080,
   15 fps, h264, yuv420p, no audio, 20-60 s, size under 10000000 bytes, frame
   count == round(duration*15) within tolerance 1, a clean full ffmpeg
   decode, receipt duration/frame compares (tolerances 1 s / exact), and
@@ -2537,8 +2528,8 @@ Three behaviors deserve a second look:
   size bound, codec/pixel-format and decode checks stay exact.
   video-check also requires `.scratch/video/capture.log` (with a matching
   last `trim 0 <dur> take N` line) whenever `final.mp4` is present.
-- Notify gate (message sending stays outside zb): `zb finding notify-check <ref> [--round N]`
-  (`check_finding` `check: "notify"`, read-only) passes only when the finding state is
+- Notify gate (message sending stays outside zb): `check_finding` `check: "notify"`
+  (read-only) passes only when the finding state is
   post-PoC (`poc_verified`, `verified`, `draft` or `reportable`), the poc
   verdict is PASS, the latest video-review round (highest numeric dir under
   `.scratch/video/review/`; any `Verdict: ...` line in its `REVIEW.md`) is
@@ -2546,11 +2537,11 @@ Three behaviors deserve a second look:
   finding+round (exact-round matching only: roundless legacy events
   never block; when `data.finding` is present it must equal the full
   ref). Sequence:
-  notify-check -> send via the notify plugin -> `zb finding notify-record <ref>`
-  (`record_notify`), which re-runs the gate and appends exactly one
+  `check_finding` `check: "notify"` -> send via the notify plugin ->
+  `record_notify`, which re-runs the gate and appends exactly one
   dedup notify event; a second record for the same round refuses.
-  `--sent` records a notification that already left (skips the gate, takes
-  `--round N` or the latest video-review round) so an old ping is not resent;
+  `sent: true` records a notification that already left (skips the gate, takes
+  `round` or the latest video-review round) so an old ping is not resent;
   the duplicate check still applies.
 ### Permissions live in the client, not the server
 
@@ -2623,9 +2614,9 @@ hunter, poc, poc-video, video-review, drafter, critic and review-desk may run
 `zb file *`; scout, research-synthesis and environment only `pull` and
 `status`, and scout and research-synthesis deny `push`. environment may also run
 `zb gc register`. The capture agents keep their `zb video` rules. The shell
-denies (`zb init`, `zb config`, `zb import`, the `* set` commands) still
-close the CLI path, and the `zb*_*` deny closes every MCP tool the agent does
-not allow, so neither entry point widens what it may do.
+denies (`zb init`, `zb config`, `zb import`) still close the CLI path, and
+the `zb*_*` deny closes every MCP tool the agent does not allow, so neither
+entry point widens what it may do.
 
 The `zboard_*` tools come from the OpenCode plugin, not from the zb server, but
 `zb*_*` matches their names too (`*` stands for any text, here `oard`). So an
@@ -2985,15 +2976,15 @@ zb wiki pull      # git pull --ff-only; refuses absent/dirty/diverged, never for
 zb wiki list      # [{slug, path, category}]; root files have category "class"
 zb wiki show <slug-or-relpath>
 zb wiki search <query>
-zb wiki note add <slug> --text <text>
-zb wiki note list
-zb wiki note show <slug>
-zb wiki note remove <slug>
 ```
+
+Notes are records: read them with `read_wiki` (`note: "<slug>"` or no
+selector for status, pages and notes) and write them with `add_wiki_note`
+and `delete_wiki_note`.
 
 Slug rule: filename without `.md`, lowercased, spaces replaced with
 `-` (for example `Insecure Direct Object References.md` becomes
-`insecure-direct-object-references`). `zb wiki show` accepts a slug or
+`insecure-direct-object-references`). `read_wiki` accepts a slug or
 a clone-relative path; absolute paths, `..` segments, backslash
 separators, and symlink escapes out of the clone are refused. An
 ambiguous slug (same slug in two folders) is an error naming the
@@ -3013,8 +3004,8 @@ Absent-clone behavior per leaf:
   error.
 - `wiki list`: exit 0 with an empty JSON array; a hint to run
   `zb wiki init` goes to stderr.
-- `wiki note *`: independent of the clone; notes are store-side (see
-  below) and work with no clone present.
+- `read_wiki` notes, `add_wiki_note` and `delete_wiki_note`: independent of
+  the clone; notes are store-side (see below) and work with no clone present.
 
 `install.sh` runs `zb wiki init` best-effort after the MCP connect
 step: a network-less install still succeeds (it warns instead of
@@ -3030,11 +3021,11 @@ resolves `DISCORD_NOTIFY_SECRETS_FILE` first, otherwise
 user ID; mode 0600) — no path-ancestor search.
 
 Notes are an own-words overlay stored at `<store>/wiki-notes/<slug>.md`
-(store root by the usual resolution, including `--root`). `note add`
+(store root by the usual resolution, including `--root`). `add_wiki_note`
 creates the directory and file on demand and appends one timestamped
 bullet (`- <UTC timestamp> <text>`); slugs use the same charset rule
 as store components, and secret-looking text is refused like other
-store writes. `note remove` deletes the file; a missing note is an
+store writes. `delete_wiki_note` deletes the file; a missing note is an
 error. Notes never go into the clone, so `wiki pull` cannot clobber
 them.
 
@@ -3127,51 +3118,48 @@ edits it.
 
 The optional `server` block holds `zb serve` settings (`bind`, `port`,
 `token_file`) and `origin`: the public http or https origin (optional path
-prefix) that `zb finding remote` and `zb finding sync-setup` use when
-`--url` is absent. Without `server.origin` they fall back to
+prefix) that `zb finding remote` uses when `--url` is absent. Without
+`server.origin` it falls back to
 `server.bind`/`server.port` (a wildcard bind prints loopback).
 `server.origin` rejects userinfo, query, fragment, whitespace, ssh URLs and
 local paths.
 
-`zb status [--since DATE] [--json]` is read-only. It prints open and blocked
+`get_status` (`since` DATE) is read-only. It prints open and blocked
 hunts, findings grouped by state, findings submitted or resolved since
 `DATE`, programs whose last gate check is older than 30 days or `BLOCKED`,
 the payout gate, and a count of ineligible programs (never each one).
 
-`zb gate check` records the check on the program (`gate` state and
+`run_gate` records the check on the program (`gate` state and
 `checked_at`) and appends a `gate_check` event; that dated record is what
-staleness is measured from. It exits 0 on `PASS`, 2 on `BLOCKED` (or
-`BY_HAND`, live mode) and 3 on
-`RULED_OUT`. An ineligible program returns `RULED_OUT` with its recorded
+staleness is measured from. It returns `PASS` (exit 0), `BLOCKED` (exit 2,
+or `BY_HAND` in live mode) or `RULED_OUT` (exit 3). An ineligible program
+returns `RULED_OUT` with its recorded
 reason without checking policy. Every program is also checked for the required
 program snapshot kinds and platform rules (see Snapshots); there is no legacy
 policy-only exemption, so a program with only the old policy snapshot BLOCKS
 until its pages and platform rules are captured.
 
-Bound mode: `--asset-from finding|hunt <ref>` (also accepted as one token,
-`--asset-from finding:<ref>`) resolves the tested asset in code from the
-finding or hunt record, so no `jq` extraction is needed. Malformed use
-(empty kind or ref, a kind other than `finding`/`hunt`) is a parse
-error. In bound mode a missing ref, a record belonging to a different
-program than the `gate check` argument, or a record whose `asset` is
-empty, null, or omitted, fails nonzero before any gate event is written
-and before the program record is touched. When `--asset` is given
-alongside `--asset-from`, the two must agree; a disagreement fails before
-any event is written, naming both values. Without `--asset-from`,
-`--asset` alone (or no asset at all) keeps the previous behavior. The MCP
-`run_gate` tool mirrors this with its `assetFrom` argument
-(`finding:<ref>` or `hunt:<ref>`).
+Bound mode: `assetFrom` `finding:<ref>` or `hunt:<ref>` resolves the tested
+asset in code from the finding or hunt record, so no `jq` extraction is
+needed. Malformed use (empty kind or ref, a kind other than
+`finding`/`hunt`) is an error. In bound mode a missing ref, a record
+belonging to a different program than the `program` argument, or a record
+whose `asset` is empty, null, or omitted, fails before any gate event is
+written and before the program record is touched. When `asset` is given
+alongside `assetFrom`, the two must agree; a disagreement fails before any
+event is written, naming both values. Without `assetFrom`, `asset` alone
+(or no asset at all) keeps the previous behavior.
 
-Live mode: `--live` (`run_gate` with `live: true`) is the submission-day check
+Live mode: `live: true` is the submission-day check
 and needs an asset. It runs the checks above and also fetches the platform's
-scope as it is now, with the same requests as `policy fetch`: HackerOne's
+scope as it is now, with the same requests as `fetch_policy`: HackerOne's
 GraphQL API, or for Bugcrowd the official API when a token is set and else the
 public brief. It saves no scope rows, payout or policy. The asset must also
 pass on the live rows, matched like saved rows, carrying the `excluded_assets`
 and `exclude_archived` of the saved rows with the same asset, plus the saved
 `archived: true` rows. It also BLOCKs, on HackerOne, on a program that is not
 `open` or has `offers_bounties: false`. Because the saved checks still apply,
-a row added since the last `policy fetch` BLOCKs until the record has it.
+a row added since the last `fetch_policy` BLOCKs until the record has it.
 
 The `live` object of the output and the `gate_check` event is the dated
 evidence. It always has `status`, `fetched_at` and `tested_asset`. `source`
@@ -3186,9 +3174,9 @@ HackerOne scope that may be truncated (more pages, the 500-row cap reached, no
 `pageInfo`, or a row that cannot be read). A truncated list judges no row;
 program state and `offers_bounties` still BLOCK.
 
-Scope-row exclusions apply to asset-bound `gate check`, to price resolution
+Scope-row exclusions apply to asset-bound `run_gate`, to price resolution
 and the submission snapshot (not eligible, with the reason in `warnings`) and
-to `check finding` (a B9 warning), after precedence selects the row: an
+to `check_finding` (a B9 warning), after precedence selects the row: an
 `excluded_assets` entry on that row matching the tested asset
 (case-insensitive exact or `*` glob, in any form), or `exclude_archived: true`
 on that row when the tested asset, or the repository or owner it sits under,
@@ -3200,8 +3188,8 @@ one outranks, a row written in another form than the exact match, and the
 catch-all row, whatever kind of asset is tested. Rows without these fields
 behave as before; an unbound check likewise counts only live rows with
 `bounty: true` that do not say `submission: false`. Set the fields with
-`program set <ref> scope=[...]` (the `update_program` tool takes the same
-pairs in `set`); clear by omitting a field or setting it null. The exact
+`update_program` `set: ["scope=[...]"]`; clear by omitting a field or setting
+it null. The exact
 `archived: true` row supplies only the archived fact — alone it never blocks;
 `exclude_archived:` `true` itself must sit on the precedence-selected row
 (typically the org or wildcard row that matched) or on an overridden row that
@@ -3214,8 +3202,8 @@ of `offers_bounties` ignores them. Only the HackerOne fetch populates
 gain archived rows only on their next policy fetch — otherwise set `archived:
 true` rows manually or use `excluded_assets`.
 
-An asset-bound `gate check` also asks GitHub whether the tested repository is
-archived, with the same call as `program repo-check` (below). The lookup reads
+An asset-bound `run_gate` also asks GitHub whether the tested repository is
+archived, with the same call as `check_repo` (below). The lookup reads
 the host in the same forms as scope rows do. It and the live mode's scope
 fetch run before the program record is read for the verdict, so a change made
 while they wait is kept and judged. An archived repository is always listed in
@@ -3228,12 +3216,12 @@ checked: <why>`; that alone never blocks. Any other asset (a domain, an app,
 another host, an owner or a glob), an unbound check and a `RULED_OUT` program
 ask nothing.
 
-`zb program repo-check <repo> --program <ref>` is the same eligibility test
+`check_repo` (`repo`, `program`) is the same eligibility test
 for a GitHub repository before work starts on it. The repo reference may
 be `owner/repo`, `github.com/owner/repo` or a GitHub URL; it is judged by the
 gate's own verdict, so both pick the same rows and refuse for the same
-reasons. Unlike `gate check`, it also BLOCKs on an `archived: true` row for
-the repository or its owner, which alone never blocks `gate check`. Exit 0
+reasons. Unlike `run_gate`, it also BLOCKs on an `archived: true` row for
+the repository or its owner, which alone never blocks `run_gate`. Exit 0
 `eligible` (a scope row with `bounty: true` covers it and, online, GitHub
 reports it public and live), 1 `ineligible` (archived scope row or repo,
 `excluded_assets`, `submission: false`, a row without `bounty: true`, or a
@@ -3241,9 +3229,9 @@ private/disabled/missing repo), 2 `unknown` (no scope row matches, or GitHub
 was unreachable - read the printed policy mentions, never treat it as
 eligible). The GitHub call is `https://api.github.com/repos/<owner>/<repo>`;
 `GITHUB_TOKEN` or `GH_TOKEN` raises its rate limit, `ZB_GITHUB_API_BASE`
-overrides the base URL, and `--offline` skips it. Any line of the program's
+overrides the base URL, and `offline: true` skips it. Any line of the program's
 `policy.md` that mentions `owner/repo` is printed with its line number (the
-prose out-of-scope lists are not judged). `--json` prints the result object.
+prose out-of-scope lists are not judged). The result is a JSON object.
 
 ## Garbage collection (`zb gc`)
 
@@ -3320,7 +3308,7 @@ Eligibility needs a terminal record plus elapsed retention, never age
 alone. Finding terminal states are `submitted`, `duplicate`,
 `informative`, `not_applicable`, `resolved`, and `stale`; hunt terminal
 states are `closed-positive`, `closed-negative`, and
-`closed-duplicate`. `zb finding set` and `zb hunt set` stamp the
+`closed-duplicate`. `update_finding` and `update_hunt` stamp the
 record's `closed` date at the transition into a terminal state (and
 clear it on reopen); a terminal record with no measurable stamped date
 is plan-only. Retention is `gc.retention_days` in `config.json`
@@ -3479,9 +3467,9 @@ again, clear the approved categories first:
 ### Hooks
 
 Hooks run user-configured commands after a lifecycle event has been
-appended to a program's event log (the same append used by `finding
-set`, `program set`, `hunt set`/`link`, `gate check`, `policy fetch`,
-stage sets, `finding notify-record`, and policy imports — the `import`
+appended to a program's event log (the same append used by
+`update_finding`, `update_program`, `update_hunt`, `run_gate`, `fetch_policy`,
+stage sets, `record_notify`, and policy imports — the `import`
 event; record-import writes its events directly and does not dispatch
 hooks). Hooks are config-only:
 there is no `zb hooks` command and no MCP tool, so CLI/MCP coverage is
@@ -3815,32 +3803,30 @@ release it rolls back to, so the check stays green after a move.
 
 ## Agent recipes
 
-```bash
+```text
 # Scope and policy for one program
-zb program show example | jq '.scope[] | select(.bounty)'
-p=$(zb path --program example)
-rg -i 'out of scope' "$p/policy.md"
+get_record {kind: "program", ref: "example"}   # .scope[] | select(.bounty)
+get_path {program: "example"}                  # then rg -i 'out of scope' <path>/policy.md
 
 # Is the program open and paid before a PoC?
-zb gate check example --asset-from finding <slug> --json | jq -r '.result, (.reasons[]?)'
+run_gate {program: "example", assetFrom: "finding:<slug>"}   # .result, .reasons[]
 
 # Have I worked this before?
-zb ledger search 'cache poisoning'
-zb ledger search example --field target --json
+search_records {query: "cache poisoning", scope: "prior"}
+search_records {query: "example", scope: "ledger", field: "target"}
 
 # Resume a hunt
-zb hunt show lane1 | jq '.state, .findings'
+get_record {kind: "hunt", ref: "lane1"}        # .state, .findings
 
 # What changed on a program? (events are rows in store.db)
-db=$(zb path --platform hackerone)
+get_path {platform: "hackerone"}               # store.db path
 sqlite3 "$db" "SELECT data FROM events WHERE program = 'hackerone/example' ORDER BY seq DESC LIMIT 5" | jq -c '{ts, event, data}'
 ```
 
-Read records via `zb ... show` / `zb ... list --json`, finding markdown
-artifacts via `zb finding artifact list` / `zb finding artifact show` (MCP
-`read_artifact`), other artifacts via
-`zb path` plus `jq`/`rg`, and the database with `sqlite3`. Write only
-through `zb`.
+Read records via `get_record` / `list_records` / `list_findings` /
+`search_records`, finding markdown artifacts via `read_artifact`, other
+artifacts via `get_path` plus `jq`/`rg`, and the database with `sqlite3`.
+Write only through the MCP tools.
 
 ## Write rules
 
@@ -3873,7 +3859,7 @@ finding can exempt one file:
 ]
 ```
 
-Set it with `zb finding set <ref> 'scan_exempt=[...]'` or in the import record.
+Set it with `update_finding` `set: ["scan_exempt=[...]"]` or in the import record.
 
 - All three keys are required and non-empty. `path` is relative to the finding
   directory, must be under `.scratch/`, and appears once. No globs.
@@ -3912,7 +3898,7 @@ program policy snapshots `programs/*/*/policy.md` are not scanned), leftover
 missing or broken `configs/current`, writable release directories, broken
 workspace links or marker. A program snapshot whose frontmatter `sha256:`
 does not match its body is an error (stale hash; refresh with
-`zb policy fetch`), as is an unreadable or non-UTF-8 policy snapshot.
+`fetch_policy`), as is an unreadable or non-UTF-8 policy snapshot.
 
 Warnings: no workspace configured, policy snapshot older than 30 days, program
 without `policy.md` (ineligible programs are exempt), missing required program
@@ -3921,7 +3907,7 @@ platform rules (`<program dir>: missing platform rules ...` or `platform rules
 missing ...`) for every eligible program, an open bounty program with no payout
 band recorded
 (`payout.rows` empty and no `payout.fetched_at`; a fetched band-less
-`payout{rows: [], source, fetched_at}` counts as recorded; refresh with `zb policy fetch`), unexpected entries in a finding directory, unparsed
+`payout{rows: [], source, fetched_at}` counts as recorded; refresh with `fetch_policy`), unexpected entries in a finding directory, unparsed
 `.scratch/` JSON, and a `scan_exempt` entry that matches nothing to waive.
 
 Info (reported, never affecting the exit code): a finding `risk.reasons`

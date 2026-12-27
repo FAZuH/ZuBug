@@ -436,15 +436,16 @@ fn artifact_help_lists_nested_subcommands() {
     let t = T::new();
     let (code, out, _err) = t.run(&["finding", "-h"]);
     assert_eq!(code, 0);
+    assert!(out.contains("finding subcommands: remote"), "help: {}", out);
+    assert!(!out.contains("artifact"), "help: {}", out);
+    let (code, out, err) = t.run(&["finding", "artifact", "-h"]);
+    assert_eq!(code, 1);
+    assert!(out.is_empty(), "{}", out);
     assert!(
-        out.contains("subcommands: new, show, artifact,"),
-        "help: {}",
-        out
+        err.contains("\"finding artifact\" is an internal command"),
+        "{}",
+        err
     );
-    assert!(!out.contains("artifact, artifact"), "help dedup: {}", out);
-    let (code, out, _err) = t.run(&["finding", "artifact", "-h"]);
-    assert_eq!(code, 0);
-    assert!(out.contains("list") && out.contains("show"), "{}", out);
     let (code, out, _err) = t.run(&["finding", "artifact", "list", "-h"]);
     assert_eq!(code, 0);
     assert!(out.contains("--kind"), "{}", out);

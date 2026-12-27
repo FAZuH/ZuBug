@@ -30,9 +30,9 @@ Preconditions:
 {"team":{"handle":"acme","name":"Acme","submission_state":"open","offers_bounties":true,"policy":"Only test accounts you own."}}
 ```
 
-Run `scripts/control-zb zb "$RUN" -- import policies "$RUN/instance/import/policies" --platform hackerone`. Exit code `0`; stdout is `acme.json: created`. Read back with `scripts/control-zb zb "$RUN" -- program show hackerone/acme`: state `open`, name `Acme`, `offers_bounties: true`, `policy.source` is `import:acme.json`, and `programs/hackerone/acme/policy.md` exists with the policy text.
+Run `scripts/control-zb zb "$RUN" -- import policies "$RUN/instance/import/policies" --platform hackerone`. Exit code `0`; stdout is `acme.json: created`. Read back with `scripts/control-zb mcp "$RUN" -- get_record '{"kind":"program","ref":"hackerone/acme"}'`: state `open`, name `Acme`, `offers_bounties: true`, `policy.source` is `import:acme.json`, and `programs/hackerone/acme/policy.md` exists with the policy text.
 
-- **Policies idempotent and update.** Rerun the same command: exit `0`, stdout `acme.json: unchanged`. Change `name` to `Acme Two` and rerun: exit `0`, stdout `acme.json: updated`; `program show` reads `Acme Two`.
+- **Policies idempotent and update.** Rerun the same command: exit `0`, stdout `acme.json: unchanged`. Change `name` to `Acme Two` and rerun: exit `0`, stdout `acme.json: updated`; `get_record` reads `Acme Two`.
 
 - **Policies error.** In a separate directory `$RUN/instance/import/bad`, write `bad.json` with `{"data":{"team":null}}`. Run `scripts/control-zb zb "$RUN" -- import policies "$RUN/instance/import/bad"`. Exit code `1`; stdout has `bad.json: error:` and `no team object in data`. A directory with no `*.json` exits `1` with `no *.json files`.
 
@@ -52,17 +52,17 @@ Run `scripts/control-zb zb "$RUN" -- import policies "$RUN/instance/import/polic
 
 - **Records dry run.** Run `scripts/control-zb zb "$RUN" -- import records "$RUN/instance/import/records.jsonl" --src-root "$RUN/instance/import/src" --dry-run`. Exit code `0`; stdout has `platform: 1 created`, `vendor: 1 created`, `program: 1 created`, `hunt: 1 created`, `finding: 1 created`, `ledger: 1 created`, `files: 5 copied, 0 unchanged, 0 conflict`, `events: 2 appended, 0 unchanged` and `dry run: nothing written`. The store has no `platforms/`, `vendors/`, `hunts/` or `findings/` entries from this run.
 
-- **Records apply.** Run the same command without `--dry-run`. Exit code `0`; the same counts print without the dry-run line. Read back: `platform show hackerone` and `vendor show acme` (platforms and vendors live in `store.db`, not JSON files), `programs/hackerone/acme/program.json` and `policy.md`, `hunts/2025-01-02-lane1/hunt.json` with `findings: ["hackerone/acme/cache-poison"]`, `findings/hackerone/acme/cache-poison/` with `FORM.md`, `NOTES.md` and `.scratch/poc.txt`, `archive/old/report.md`, and one ledger row. `zb doctor --json` exits `0` with `errors: []`.
+- **Records apply.** Run the same command without `--dry-run`. Exit code `0`; the same counts print without the dry-run line. Read back: MCP `get_record` `kind: "platform"`, `ref: "hackerone"` and `kind: "vendor"`, `ref: "acme"` (platforms and vendors live in `store.db`, not JSON files), `programs/hackerone/acme/program.json` and `policy.md`, `hunts/2025-01-02-lane1/hunt.json` with `findings: ["hackerone/acme/cache-poison"]`, `findings/hackerone/acme/cache-poison/` with `FORM.md`, `NOTES.md` and `.scratch/poc.txt`, `archive/old/report.md`, and one ledger row. `zb doctor --json` exits `0` with `errors: []`.
 
 - **Records idempotent.** Rerun the apply command: exit `0`; stdout has `0 created`, `files: 0 copied`, `events: 0 appended, 1 unchanged` (the program's `import` event is unchanged; the finding's creation event is not re-appended).
 
-- **Records conflict and update.** Run `scripts/control-zb zb "$RUN" -- program set acme name=Changed`, then rerun the apply command. Exit code `1`; stdout has `1 conflict` and stderr says the record differs from the store and names `--update`; `program show` still reads `Changed`. Rerun with `--update`: exit `1`; stderr says local writes to `hackerone/acme` are newer and names `--force`; the store is unchanged. Rerun with `--update --force`: exit `0`; stdout has `program: 0 created, 1 updated`; `program show` reads `Acme`.
+- **Records conflict and update.** Run `scripts/control-zb mcp "$RUN" -- update_program '{"ref":"acme","set":["name=Changed"]}'`, then rerun the apply command. Exit code `1`; stdout has `1 conflict` and stderr says the record differs from the store and names `--update`; `get_record` still reads `Changed`. Rerun with `--update`: exit `1`; stderr says local writes to `hackerone/acme` are newer and names `--force`; the store is unchanged. Rerun with `--update --force`: exit `0`; stdout has `program: 0 created, 1 updated`; `get_record` reads `Acme`.
 
 - **Records invalid lines.** Write a JSONL file with a program missing `state`, a hunt with `state: "bogus"` and a line with `kind: "nope"`. Run `import records` on it: exit `1`; stderr reports every error with its line number and `nothing written`; the store is unchanged.
 
 - **Records JSON.** Run `scripts/control-zb zb "$RUN" -- import records "$RUN/instance/import/records.jsonl" --src-root "$RUN/instance/import/src" --json`. Exit code `0`; stdout parses as JSON with `dry_run: false`, `kinds` counts, `files` (`copied`, `unchanged`, `conflict`), `events` (`appended`, `unchanged`), `conflicts: []` and `warnings: []`.
 
-- **Proof.** Keep the `zb-NNN.log` files for every command, the fixture JSON/JSONL files, and the read-back `program show`, `hunt show`, `finding show` and `doctor --json` output.
+- **Proof.** Keep the `zb-NNN.log` files for every command, the fixture JSON/JSONL files, and the read-back `get_record` and `doctor --json` output.
 
 ## Gotchas
 

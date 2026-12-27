@@ -106,20 +106,6 @@ fn git_init_does_not_make_a_repository_through_a_dangling_symlink() {
 }
 
 #[test]
-fn sync_setup_changes_no_config() {
-    let m = Moved::new(GitAt::Symlink);
-    let before = m.outside();
-    assert_refused(m.t.run(&[
-        "finding",
-        "sync-setup",
-        FINDING,
-        "--url",
-        "http://127.0.0.1:9",
-    ]));
-    assert_eq!(m.outside(), before);
-}
-
-#[test]
 fn check_reports_it_and_runs_no_git() {
     let m = Moved::new(GitAt::Symlink);
     let before = m.outside();

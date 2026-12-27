@@ -23,6 +23,7 @@ const ENV_SCRUB_EXACT: &[&str] = &[
     "ZB_SKIP_MCP_CONNECT",
     "ZB_SKIP_DISCORD_SECRETS",
     "ZB_SKIP_WIKI_INIT",
+    "ZB_MCP_INTERNAL",
     "FAZUH_AGENT_HOME",
 ];
 
@@ -51,7 +52,8 @@ fn isolate_zb_env(cmd: &mut Command, home: &Path) {
         .env("ZUBUG_CACHE", "")
         .env("USER", "tester")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null");
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("ZB_MCP_INTERNAL", "1");
 }
 
 fn zb_binary() -> Option<PathBuf> {

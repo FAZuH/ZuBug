@@ -227,7 +227,7 @@ fn test_finding_commit_non_repo_refuses() {
     fs::remove_dir_all(dir.join(".git")).unwrap();
     let (code, _out, err) = commit(&t, &["--kind", "form"]);
     assert_eq!(code, 1, "{}", err);
-    assert!(err.contains("git-init"), "{}", err);
+    assert!(err.contains("commit_finding"), "{}", err);
 }
 
 #[test]

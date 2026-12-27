@@ -70,12 +70,13 @@ impl Live {
         fs::write(self.web.join(format!("{name}.code")), status.to_string()).unwrap();
     }
 
-    /// Change the program with `zb program set` while the request for `url`
+    /// Change the program with `update_program` while the request for `url`
     /// is still unanswered.
     fn change_during(&self, url: &str, changes: &[&str]) {
         let quoted: Vec<String> = changes.iter().map(|c| format!("'{c}'")).collect();
         let script = format!(
-            "'{}' --root '{}' program set {} {}\n",
+            "{}='1' '{}' --root '{}' program set {} {}\n",
+            INTERNAL_ENV,
             zb_bin(),
             self.t.root.display(),
             self.program,

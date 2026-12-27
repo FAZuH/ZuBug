@@ -137,6 +137,7 @@ fn run_with_stdin(t: &T, args: &[&str], input: &str) -> (i32, String, String) {
     let mut cmd = Command::new(zb_bin());
     cmd.arg("--root").arg(&t.root).args(args);
     isolate_zb_env(&mut cmd, &t.home);
+    internal_marker(&mut cmd);
     let mut child = cmd
         .current_dir(&t.tmp)
         .stdin(Stdio::piped())

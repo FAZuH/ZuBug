@@ -317,7 +317,7 @@ fn check_finding_video_drift_b21_and_generate_clears() {
         out
     );
     assert!(
-        out.contains("zb stages generate"),
+        out.contains("render_stages"),
         "remedy names generate: {}",
         out
     );

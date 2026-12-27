@@ -17,7 +17,7 @@ Two optional services are off unless their profile is enabled: `optmem`
 `/memory/` through the same proxy, see
 [OptMem memory service](#optmem-memory-service); `login-browser`
 (`docker compose --profile login-browser up -d`) is the operator's headed
-Chromium for `zb snapshot fetch --login` and the remote view at
+Chromium for `fetch_snapshot` with `login: true` and the remote view at
 `/login-browser/`, see [The login browser](#the-login-browser).
 
 The `zb-serve` image alone still works without the others. It then has no
@@ -429,9 +429,9 @@ The full walk-through, with each screen's labels, is
 
 ## Add a platform or program
 
-On the hunting machine, `zb platform add` and `zb program add` are refused once
-its workspace uses this server. Register the admin toolset and use the
-`add_platform` and `add_program` tools from a session:
+On the hunting machine, `zb platform add` and `zb program add` are always
+refused. Register the admin toolset and use the `add_platform` and
+`add_program` tools from a session:
 
 ```bash
 zb mcp connect --http 'http://HOST:PORT/mcp?toolsets=default,stages,wiki,ops,admin'
@@ -708,7 +708,7 @@ is needed. If `huntbrowser-relay` is down, `/huntbrowser/` answers `502`; if
 ## The login browser
 
 `login-browser` is a headed Chromium on Xvfb with a noVNC view, used by
-`zb snapshot fetch --login` (MCP `fetch_snapshot` with `login: true`) to
+`fetch_snapshot` with `login: true` to
 capture pages that need the operator's logged-in session. It is off unless
 the `login-browser` profile is enabled, and the default compose render has no
 `login-browser` service. It builds from `deploy/zb-serve/login-browser/` into

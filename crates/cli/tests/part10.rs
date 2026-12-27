@@ -845,8 +845,9 @@ fn mcp_zb_check_finding_lists_and_calls_clean_and_dirty() {
 fn check_finding_help_lists_subcommand() {
     let t = T::new();
     let (code, out, err) = t.run(&["check", "--help"]);
-    assert_eq!(code, 0, "{}", err);
-    assert!(out.contains("finding"), "{}", out);
+    assert_eq!(code, 1);
+    assert!(out.is_empty(), "{}", out);
+    assert!(err.contains("\"check\" is an internal command"), "{}", err);
     let (code, out, _err) = t.run(&["check", "finding", "--help"]);
     assert_eq!(code, 0, "{}", out);
     assert!(out.contains("check finding"), "{}", out);

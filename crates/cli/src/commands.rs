@@ -619,7 +619,7 @@ pub fn cmd_hunt(
     Ok(0)
 }
 
-/// `zb agent status`: upsert the caller's presence row. `last_seen` is
+/// `report_presence`: upsert the caller's presence row. `last_seen` is
 /// stamped here; the store keeps `first_seen` and merges over the previous
 /// row, so a report only updates the fields it carries. `--machine` defaults
 /// to this host's name only when the agent has no stored machine yet: a
@@ -687,7 +687,7 @@ pub struct AgentEventsOpts {
     pub as_json: bool,
 }
 
-/// `zb agent events`: poll the addressed event channel for one agent.
+/// `poll_events`: poll the addressed event channel for one agent.
 /// `--ack N` acknowledges events up to seq N before the poll.
 pub fn cmd_agent_events(store: &Store, opts: AgentEventsOpts) -> Res<i32> {
     let agent = opts.agent.trim().to_string();

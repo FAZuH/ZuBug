@@ -1,6 +1,9 @@
-//! A workspace whose zb MCP entry reaches a server keeps its records there, so
-//! record commands are refused instead of using the local store. `--root` is
-//! the way to target a local store on purpose.
+//! Record commands are refused everywhere, with or without `--root`, and name
+//! the MCP tool instead. A workspace whose zb MCP entry reaches a server also
+//! refuses `finding remote`; `--root` only affects that command.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use crate::mcp_connect::workspace_server;
 use crate::mcp_connect::WorkspaceServer;
@@ -8,6 +11,23 @@ use crate::mcp_connect::REGISTERED_TOOLSETS;
 use crate::store::Store;
 use crate::util::*;
 use crate::CLI_LEAVES;
+
+/// Set on the child process an MCP tool call spawns. It is consumed and
+/// removed at startup so it never reaches other children of `zb serve` or
+/// `zb mcp`.
+pub(crate) const INTERNAL_ENV: &str = "ZB_MCP_INTERNAL";
+static INTERNAL: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn take_internal_marker() {
+    if std::env::var(INTERNAL_ENV).ok().as_deref() == Some("1") {
+        INTERNAL.store(true, Ordering::SeqCst);
+    }
+    std::env::remove_var(INTERNAL_ENV);
+}
+
+fn is_internal() -> bool {
+    INTERNAL.load(Ordering::SeqCst)
+}
 
 /// The top-level commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +178,9 @@ impl Verb {
             | Verb::Schema
             | Verb::Config
             | Verb::Cvss
-            | Verb::File => Allowed,
+            | Verb::File
+            | Verb::Import
+            | Verb::Doctor => Allowed,
             Verb::Video => match sub {
                 "record" | "frames" | "scan" | "fillcheck" => Allowed,
                 "set" => Records(Some("set_video")),
@@ -171,22 +193,25 @@ impl Verb {
                 ("note", _) => Records(None),
                 _ => Allowed,
             },
-            Verb::Finding => Records(match sub {
-                "sync-setup" | "remote" => return Replaced("zb file pull and zb file push"),
-                "git-init" | "commit" => Some("commit_finding"),
-                "new" => Some("create_finding"),
-                "show" | "price" => Some("get_record"),
-                "artifact" => Some("read_artifact"),
-                "set" => Some("update_finding"),
-                "attach" => Some("attach_file"),
-                "list" => Some("list_findings"),
-                "review" => Some("review_findings"),
-                "stats" => Some("get_finding_stats"),
-                "search" => Some("search_records"),
-                "video-check" | "notify-check" => Some("check_finding"),
-                "notify-record" => Some("record_notify"),
-                _ => None,
-            }),
+            Verb::Finding => match sub {
+                "remote" => Replaced("zb file pull and zb file push"),
+                "migrate" => Allowed,
+                _ => Records(match sub {
+                    "git-init" | "commit" => Some("commit_finding"),
+                    "new" => Some("create_finding"),
+                    "show" | "price" => Some("get_record"),
+                    "artifact" => Some("read_artifact"),
+                    "set" => Some("update_finding"),
+                    "attach" => Some("attach_file"),
+                    "list" => Some("list_findings"),
+                    "review" => Some("review_findings"),
+                    "stats" => Some("get_finding_stats"),
+                    "search" => Some("search_records"),
+                    "video-check" | "notify-check" => Some("check_finding"),
+                    "notify-record" => Some("record_notify"),
+                    _ => None,
+                }),
+            },
             Verb::Platform => Records(match sub {
                 "add" => Some("add_platform"),
                 "show" => Some("get_record"),
@@ -246,9 +271,12 @@ impl Verb {
             Verb::Stages => Records(Some("render_stages")),
             Verb::Gate => Records(Some("run_gate")),
             Verb::Check => Records(Some("check_finding")),
-            Verb::Doctor => Records(Some("run_doctor")),
             Verb::Status => Records(Some("get_status")),
-            Verb::Import | Verb::Agent => Records(None),
+            Verb::Agent => Records(match sub {
+                "status" => Some("report_presence"),
+                "events" => Some("poll_events"),
+                _ => None,
+            }),
         }
     }
 }
@@ -282,39 +310,181 @@ pub(crate) fn server_of(store: &Store) -> Res<Option<WorkspaceServer>> {
     }
 }
 
-/// Refuse a record command in a server workspace. `words` is the command line
-/// without `--root`, which the caller has found absent.
-pub(crate) fn check(store: &Store, verb: Verb, words: &[String]) -> Res<()> {
-    // Anything that is not a known command is left to the parser to reject.
-    let Some(leaf) = CLI_LEAVES.iter().find(|leaf| {
-        words.len() >= leaf.len() && leaf.iter().zip(words).all(|(name, word)| name == word)
-    }) else {
-        return Ok(());
+/// Whether a leaf reads or writes records, so it is hidden from help and
+/// refused unless an MCP tool call is running it.
+pub(crate) fn is_record_leaf(leaf: &[&str]) -> bool {
+    let Some(verb) = Verb::parse(leaf[0]) else {
+        return false;
     };
-    let word = |i: usize| leaf.get(i).copied().unwrap_or("");
-    let access = verb.access(word(1), word(2));
-    if access == Access::Allowed {
-        return Ok(());
+    matches!(
+        verb.access(
+            leaf.get(1).copied().unwrap_or(""),
+            leaf.get(2).copied().unwrap_or("")
+        ),
+        Access::Records(_)
+    )
+}
+
+fn leading_words(words: &[String]) -> Vec<&str> {
+    words
+        .iter()
+        .take_while(|word| !word.starts_with('-'))
+        .map(|word| word.as_str())
+        .collect()
+}
+
+fn matching_leaf<'a>(leading: &[&str]) -> Option<&'a [&'a str]> {
+    CLI_LEAVES.iter().copied().find(|leaf| {
+        leading.len() >= leaf.len() && leaf.iter().zip(leading).all(|(name, word)| *name == *word)
+    })
+}
+
+fn group_prefix(leading: &[&str]) -> Option<Vec<&'static str>> {
+    let mut best: Option<Vec<&'static str>> = None;
+    for len in 1..=leading.len() {
+        let prefix = &leading[..len];
+        let found = CLI_LEAVES.iter().find(|leaf| {
+            leaf.len() > len && leaf.iter().zip(prefix).all(|(name, word)| *name == *word)
+        });
+        if let Some(leaf) = found {
+            best = Some(leaf[..len].to_vec());
+        }
     }
-    if asks_for_help(words) {
-        return Ok(());
+    best
+}
+
+fn group_is_record_only(prefix: &[&str]) -> bool {
+    let mut any = false;
+    for leaf in CLI_LEAVES {
+        if leaf.len() > prefix.len() && leaf.iter().zip(prefix).all(|(name, word)| *name == *word) {
+            any = true;
+            if !is_record_leaf(leaf) {
+                return false;
+            }
+        }
     }
-    let server = server_of(store).map_err(|e| {
-        format!("cannot tell whether this workspace uses a server: {e}\nRepair the file, or pass --root DIR to target a local store on purpose.")
-    })?;
-    let Some(server) = server else {
-        return Ok(());
-    };
+    any
+}
+
+fn group_tools(prefix: &[&str]) -> Vec<&'static str> {
+    let mut tools = vec![];
+    for leaf in CLI_LEAVES {
+        if leaf.len() > prefix.len() && leaf.iter().zip(prefix).all(|(name, word)| *name == *word) {
+            if let Some(verb) = Verb::parse(leaf[0]) {
+                if let Access::Records(Some(tool)) = verb.access(
+                    leaf.get(1).copied().unwrap_or(""),
+                    leaf.get(2).copied().unwrap_or(""),
+                ) {
+                    if !tools.contains(&tool) {
+                        tools.push(tool);
+                    }
+                }
+            }
+        }
+    }
+    tools
+}
+
+/// The MCP tool that replaces a CLI leaf, for messages that point a reader at it.
+pub(crate) fn tool_for(leaf: &[&str]) -> &'static str {
+    let verb = Verb::parse(leaf[0]).expect("known CLI verb");
+    match verb.access(
+        leaf.get(1).copied().unwrap_or(""),
+        leaf.get(2).copied().unwrap_or(""),
+    ) {
+        Access::Records(Some(tool)) => tool,
+        _ => panic!("{} has no MCP tool", leaf.join(" ")),
+    }
+}
+
+fn tool_advice(tool: &str) -> String {
+    if is_registered(tool) {
+        format!("Use the MCP tool {tool}.")
+    } else {
+        format!("Use the MCP tool {tool} (admin toolset).")
+    }
+}
+
+fn tools_advice(tools: &[&str]) -> String {
+    let listed: Vec<String> = tools
+        .iter()
+        .map(|tool| {
+            if is_registered(tool) {
+                tool.to_string()
+            } else {
+                format!("{tool} (admin toolset)")
+            }
+        })
+        .collect();
+    if listed.len() == 1 {
+        format!("Use the MCP tool {}.", listed[0])
+    } else {
+        format!("Use the MCP tools {}.", listed.join(", "))
+    }
+}
+
+fn record_refusal(leaf: &[&str], access: &Access) -> String {
     let advice = match access {
-        Access::Records(Some(tool)) if is_registered(tool) => format!("Use the MCP tool {tool}."),
-        Access::Records(Some(tool)) => format!("Use the MCP tool {tool} (admin toolset)."),
-        Access::Replaced(commands) => format!("Use {commands}."),
-        _ => "No MCP tool does this: run it on the server.".to_string(),
+        Access::Records(Some(tool)) => tool_advice(tool),
+        Access::Records(None) => "No MCP tool does this.".to_string(),
+        _ => unreachable!(),
     };
-    zb_err(format!(
-        "this workspace uses the server at {server}; \"{}\" would use the local store.\n{advice} --root DIR targets a local store on purpose.",
-        leaf.join(" ")
-    ))
+    format!("\"{}\" is an internal command; {advice}", leaf.join(" "))
+}
+
+fn group_refusal(prefix: &[&str]) -> String {
+    let tools = group_tools(prefix);
+    let advice = if tools.is_empty() {
+        "No MCP tool does this.".to_string()
+    } else {
+        tools_advice(&tools)
+    };
+    format!("\"{}\" is an internal command; {advice}", prefix.join(" "))
+}
+
+/// Refuse a record command unless an MCP tool call is running it, and refuse
+/// `finding remote` in a server workspace. `root_override` is true when
+/// `--root` was passed; it only affects `finding remote`, which then targets a
+/// local store on purpose.
+pub(crate) fn check(store: &Store, verb: Verb, words: &[String], root_override: bool) -> Res<()> {
+    let leading = leading_words(words);
+    if leading.is_empty() {
+        return Ok(());
+    }
+    if let Some(leaf) = matching_leaf(&leading) {
+        let word = |i: usize| leaf.get(i).copied().unwrap_or("");
+        let access = verb.access(word(1), word(2));
+        match access {
+            Access::Allowed => return Ok(()),
+            Access::Records(_) => {
+                if is_internal() {
+                    return Ok(());
+                }
+                return zb_err(record_refusal(leaf, &access));
+            }
+            Access::Replaced(commands) => {
+                if asks_for_help(words) || root_override {
+                    return Ok(());
+                }
+                let server = server_of(store).map_err(|e| {
+                    format!("cannot tell whether this workspace uses a server: {e}\nRepair the file, or pass --root DIR to target a local store on purpose.")
+                })?;
+                let Some(server) = server else {
+                    return Ok(());
+                };
+                return zb_err(format!(
+                    "this workspace uses the server at {server}; \"{}\" would use the local store.\nUse {commands}. --root DIR targets a local store on purpose.",
+                    leaf.join(" ")
+                ));
+            }
+        }
+    }
+    if let Some(prefix) = group_prefix(&leading) {
+        if group_is_record_only(&prefix) {
+            return zb_err(group_refusal(&prefix));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `zb mcp connect` offers the tool.

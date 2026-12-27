@@ -314,7 +314,7 @@ fn gate_text_output_prints_the_warning() {
 }
 
 /// A GitHub stand-in for a live repository that changes the program, with
-/// `zb program set`, before it answers.
+/// `update_program`, before it answers.
 fn changing_program(t: &T, changes: &[&str]) -> String {
     let (root, home) = (t.root.clone(), t.home.clone());
     let mut args = vec!["program", "set", "org-alpha"];
@@ -324,6 +324,7 @@ fn changing_program(t: &T, changes: &[&str]) -> String {
         let mut command = std::process::Command::new(zb_bin());
         command.arg("--root").arg(&root).args(&args);
         isolate_zb_env(&mut command, &home);
+        internal_marker(&mut command);
         assert!(command.status().unwrap().success());
     })
 }

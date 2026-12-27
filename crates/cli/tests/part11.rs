@@ -601,7 +601,7 @@ fn check_finding_detects_hand_edited_generated_views() {
             out
         );
         assert!(
-            hits.iter().any(|l| l.contains("zb stages generate")),
+            hits.iter().any(|l| l.contains("render_stages")),
             "{} remedy names generate: {}",
             view_name,
             out

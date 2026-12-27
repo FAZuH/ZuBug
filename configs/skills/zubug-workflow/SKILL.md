@@ -93,7 +93,7 @@ folder); nothing finding-related is created in the ZuBug repo's scratch or
 anywhere outside the finding. The human reviewer opens only `FORM.md`,
 `NOTES.md` and `POC.mp4`.
 
-Keep parallel tasks disk-light through the zb gc tools, never by hand. The
+Keep parallel tasks disk-light through `plan_gc` and `zb gc`, never by hand. The
 foreman owns cleanup: no agent deletes store paths with `rm`, an
 editor or `git` (the one deletion exception is @zubug-data: `gc`
 and `zb video record`'s raw rule). At a stage finish the foreman runs
@@ -111,28 +111,21 @@ tracked, unless the server's store has `history.track=documents`: then the
 server commits them on its own.
 
 In a server workspace (@zubug-data "Server workspace") the server copy is
-canonical: move files with `zb file pull` and `zb file push`, never
-`sync-setup`. The working copy has no `.git/`, so the `git -C "$d"` commands
-apply to a local store only.
+canonical: move files with `zb file pull` and `zb file push`. The working
+copy has no `.git/`, so the `git -C "$d"` commands apply to a local store
+only.
 
-In a local store the hunting-host copy is canonical: another machine syncs
-tracked files over the authenticated `/git/` endpoint:
-`zb finding sync-setup <ref>` (optional `--url`, defaults to
-`server.origin`, then `server.bind`/`server.port`; http(s) only) clones or
-adds the remote, fetches, and installs the repo-local git credential helper
-for the saved `zb auth login --url <origin>` credential. Day-to-day sync is
-plain git fetch/pull/push (divergence shows as ahead/behind and normal merge
-conflicts). Untracked blobs (video target, `.scratch/evidence/`, evidence
-zips) are not synced. The record itself is not in the repo
-(`zb` keeps it only as a `store.db` row; a leftover pre-SQLite
-`finding.json` there is never read): reviewers and clones read it from the shared store (the same
-store directory, or the `zb serve` / MCP endpoint), and no exported
-record mirror exists.
+In a local store the hunting-host copy is canonical: the finding directory is
+a git repo, and `commit_finding` records each change. Untracked blobs (video
+target, `.scratch/evidence/`, evidence zips) are not synced. The record itself
+is not in the repo (`zb` keeps it only as a `store.db` row; a leftover
+pre-SQLite `finding.json` there is never read): reviewers and clones read it
+from the shared store (the same store directory, or the `zb serve` / MCP
+endpoint), and no exported record mirror exists.
 
 - `create_finding` creates the repo and commits the starting files. That
   commit does not count for `check_finding` B16. A finding without `.git/`
-  gets it from `commit_finding`, or in a local store from
-  `zb finding git-init <ref>` (safe to rerun).
+  gets it from `commit_finding` (it creates the repo if needed).
 - Commit per completed change, by the agent that closes it: whenever a
   change to `FORM.md`, `NOTES.md` or `POC.mp4` is finished and reported
   (the foreman after a stage, review-desk during a user review round),
@@ -225,8 +218,7 @@ claimed:
 ## Repo-based hunts
 
 Before a hunter is spawned on a repository, run
-`check_repo(repo: <owner/repo or GitHub URL>, program: <platform/handle>)`
-(or `zb program repo-check` in a shell):
+`check_repo(repo: <owner/repo or GitHub URL>, program: <platform/handle>)`:
 
 - `eligible` - a scope row covers the repo and, online, GitHub reports it
   public and live. Spawn.

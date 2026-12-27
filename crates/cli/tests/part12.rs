@@ -344,7 +344,7 @@ fn test_evidence_check_legacy_deflate_zip_guidance() {
     let (code, _out, err) = check(&t);
     assert_eq!(code, 1, "legacy deflate bundle must fail: {}", err);
     assert!(
-        err.contains("repackage with: zb evidence package hackerone/org-alpha/x"),
+        err.contains("repackage with the MCP tool package_evidence for hackerone/org-alpha/x"),
         "{}",
         err
     );

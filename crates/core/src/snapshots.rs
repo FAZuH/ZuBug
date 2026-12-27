@@ -237,7 +237,7 @@ fn validate_snapshot(
         }
     } else if !has_visible_text(&normalize_snapshot_content(text)) {
         return zb_err(
-            "snapshot text is empty: the page yielded no visible text (whitespace-only and invisible-only text count as empty); render it with fetch_snapshot and login: true (CLI zb snapshot fetch --login), or check the page and save it as not stated with save_snapshot/--not-stated if it truly states nothing",
+            "snapshot text is empty: the page yielded no visible text (whitespace-only and invisible-only text count as empty); render it with fetch_snapshot and login: true, or check the page and save it as not stated with save_snapshot (notStated: true) if it truly states nothing",
         );
     }
     Ok(())

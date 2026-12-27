@@ -287,8 +287,9 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
             payout,
         ) {
             warnings.push(format!(
-                "{}: payout band not recorded; refresh the snapshot (zb policy fetch)",
-                rel(&root, &program_path)
+                "{}: payout band not recorded; refresh the snapshot (use the MCP tool {})",
+                rel(&root, &program_path),
+                crate::server_guard::tool_for(&["policy", "fetch"])
             ));
         }
     }
@@ -305,7 +306,11 @@ pub fn cmd_doctor(store: &Store, as_json: bool) -> Res<i32> {
                 label
             ));
         } else if front_sha.is_some() && front_sha != body_sha {
-            errors.push(format!("{}: frontmatter sha256 does not match the policy body; refresh the snapshot (zb policy fetch)", rel(&root, &policy_path)));
+            errors.push(format!(
+                "{}: frontmatter sha256 does not match the policy body; refresh the snapshot (use the MCP tool {})",
+                rel(&root, &policy_path),
+                crate::server_guard::tool_for(&["policy", "fetch"])
+            ));
         }
     }
     for path in walk_all(&root) {

@@ -87,6 +87,7 @@ scripts/control-zb build   # once
 WS=$(scripts/control-zb ws-create <name>)
 eval "$(scripts/control-zb ws-env <name>)"
 scripts/control-zb zb "$WS" -- <args...>   # or drive the binary with the eval'd env
+scripts/control-zb mcp "$WS" -- <tool> [json]
 scripts/control-zb ws-remove <name>        # your own name only, when done
 ```
 
@@ -134,10 +135,11 @@ full transcript is saved to `<run>/evidence/doctor.log`.
 
 ## Drive
 
-Drive the CLI only through the pinned passthrough:
+Drive the CLI only through the pinned passthrough, and record writes and reads through the MCP passthrough:
 
 ```bash
-scripts/control-zb zb "$RUN" -- program show acme
+scripts/control-zb zb "$RUN" -- doctor --json
+scripts/control-zb mcp "$RUN" -- get_record '{"kind":"program","ref":"acme"}'
 ```
 
 Every call runs the resolved binary with `--root <run>/instance/store <args>`,
@@ -168,18 +170,18 @@ feature map uses):
 RUN=$(scripts/control-zb new-run)
 scripts/control-zb doctor "$RUN"
 scripts/control-zb zb "$RUN" -- init
-scripts/control-zb zb "$RUN" -- program add hackerone/acme --name Acme --state open
-scripts/control-zb zb "$RUN" -- program set acme offers_bounties=true 'scope=[{"asset":"api.acme.com","bounty":true}]'
-scripts/control-zb zb "$RUN" -- hunt add lane1 --program acme --asset api.acme.com
-scripts/control-zb zb "$RUN" -- finding new hackerone/acme/cache-poison --title "Cache poisoning" --hunt lane1
-scripts/control-zb zb "$RUN" -- gate check acme --asset api.acme.com --json
+scripts/control-zb mcp "$RUN" -- add_program '{"ref":"hackerone/acme","name":"Acme","state":"open"}'
+scripts/control-zb mcp "$RUN" -- update_program '{"ref":"acme","set":["offers_bounties=true","scope=[{\"asset\":\"api.acme.com\",\"bounty\":true}]"]}'
+scripts/control-zb mcp "$RUN" -- add_hunt '{"slug":"lane1","program":"acme","asset":"api.acme.com"}'
+scripts/control-zb mcp "$RUN" -- create_finding '{"path":"hackerone/acme/cache-poison","title":"Cache poisoning","hunt":"lane1"}'
+scripts/control-zb mcp "$RUN" -- run_gate '{"program":"acme","asset":"api.acme.com"}'
 ```
 
-The last line exits 2 with result `BLOCKED` (`no policy snapshot`,
+The last line exits 0 with result `BLOCKED` (`no policy snapshot`,
 `missing program snapshots: scope, program, rules, rewards, excluded,
 safe_harbor, testing`, `platform rules missing for hackerone: platform
-record not found`). On a pure-CLI seed that is the honest outcome, not a
-failure: capturing exit 2 plus the JSON is the proof for feature 03. A `PASS`
+record not found`). On a bare seed that is the honest outcome, not a
+failure: capturing the JSON is the proof for feature 03. A `PASS`
 needs the legacy policy snapshot plus the seven required program snapshots
 and the `hackerone` platform record with its four required rules snapshots
 seeded (see features/03-gate-check.md).
@@ -207,7 +209,7 @@ scripts/control-zb serve-probe "$RUN"
 `serve-probe` asserts a 401 with an empty body on `/mcp` for a missing and
 a wrong token (the MCP realm only), `initialize`, the required default tools, a `get_path` call,
 one `notifications/zb_event`
-SSE message for a program change made through the CLI, and a clean SIGTERM
+SSE message for a program change made through MCP `update_program`, and a clean SIGTERM
 exit 0; the assertions land in `<run>/evidence/serve-assertions.txt`.
 
 ## Evidence
@@ -257,7 +259,7 @@ Everything the helper drives lands in `<run>/evidence/`:
 
 Proof standard: capture the action and the resulting state, not just the
 final screen. After a mutation, read the record back through a second user
-view (`program show`, `hunt show`, `finding show`, `doctor --json`) and
+view (MCP `get_record`/`list_records`, `doctor --json`) and
 keep both transcripts. Exit codes are part of the evidence. Report an
 unreachable path with the attempted command and the unmet precondition;
 never report a skipped entry point as verified through a different path.
@@ -297,6 +299,9 @@ throughout). `--help` prints the same list.
 - `scripts/control-zb zb <run> -- <args...>`: pinned passthrough to the
   run store; output and exit code are teed into `evidence/`, and the real
   exit code propagates.
+- `scripts/control-zb mcp <run> -- <tool> [json]`: call one MCP tool through
+  `scripts/zb_mcp.py` pinned to the run store; output and exit code are teed
+  into `evidence/`, and the real exit code propagates.
 - `scripts/control-zb mcp-probe <run>`: drive the verbatim MCP batch,
   save the transcript to `evidence/`, assert the required default tools and
   protocol `2025-11-25`; exit nonzero on any failed assertion.
@@ -423,22 +428,22 @@ and `WebSocket`, `npm`, `cargo` and a headless Chromium
   needs all seven required program page snapshots (`scope`, `program`,
   `rules`, `rewards`, `excluded`, `safe_harbor`, `testing`) and a platform
   record with its four required snapshots (`code_of_conduct`, `disclosure`,
-  `severity`, `excluded`). A pure CLI seed has none, so `gate check` honestly
-  returns `BLOCKED`, exit 2, with reasons `no policy snapshot`,
+  `severity`, `excluded`). A bare seed has none, so `run_gate` honestly
+  returns `BLOCKED` with reasons `no policy snapshot`,
   `missing program snapshots: scope, program, rules, rewards, excluded,
   safe_harbor, testing` and `platform rules missing for hackerone: platform
   record not found`. A required snapshot counts only when the latest version of
   its `(kind, name)` has visible text (not whitespace-only or invisible-only)
-  or was saved checked `--not-stated`; an older text version does not cover a
+  or was saved checked `notStated: true`; an older text version does not cover a
   newer textless one, and an automatic fetch with no visible text (including
   title-only/noscript-only HTML) fails and leaves the kind missing. `policy.source` is recorded metadata the gate
   never reads (it gates on `fetched_at` age and the `sha256` match alone;
   seeding `source` matches `tests/part1.rs` but is not load-bearing).
-  `gate check` also mutates the program record (gate
+  `run_gate` also mutates the program record (gate
   state, `checked_at`, a `gate_check` event) even when blocked, once
   bound-asset resolution succeeds; a bound-mode refusal errors before any
   record is written (feature 03).
-- Live network paths are excluded offline: live `zb policy fetch` (its offline
+- Live network paths are excluded offline: live MCP `fetch_policy` (its offline
   stand-in is the stubbed fake-`curl` journey in feature 02) and the
   `install.sh` binary download. For install, pass a locally built binary via
   `ZB_BINARY_PATH` (feature 05).

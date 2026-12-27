@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Seed a disposable zb store with deterministic synthetic data.
 
-Every record is written through the ``zb`` CLI (zb is the only store writer);
-the script only creates finding artifacts (FORM.md) and asks zb to fetch a
-local policy snapshot. All names, hosts, programs and payouts are fictional
-and use the reserved ``example.invalid`` domain.
+Every record is written through the zb MCP tools (``zb mcp``); ``zb init`` and
+``zb doctor`` stay CLI. The script only creates finding artifacts (FORM.md)
+and asks zb to fetch a local policy snapshot. All names, hosts, programs and
+payouts are fictional and use the reserved ``example.invalid`` domain.
 
 The store must be disposable: a root under the checkout's ``target/`` or
 ``.scratch/``, or an already-initialized store carrying a ``.zubug`` marker.
@@ -28,6 +28,9 @@ import threading
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from zb_mcp import Client, McpError  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -291,6 +294,21 @@ class Zb:
         self.root = root
         self.bin = find_zb()
         self.calls = 0
+        self._client: Client | None = None
+
+    def client(self) -> Client:
+        if self._client is None:
+            env = dict(os.environ)
+            # The policy server this script starts listens on loopback.
+            env["ZB_HTTP_ALLOW_PRIVATE"] = "1"
+            self._client = Client(self.bin, self.root, "all", env=env)
+            self._client.start()
+        return self._client
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def run(self, *args: object, check: bool = True) -> subprocess.CompletedProcess:
         cmd = [self.bin, "--root", str(self.root)] + [str(a) for a in args]
@@ -307,9 +325,24 @@ class Zb:
             )
         return proc
 
-    def json(self, *args: object):
-        out = self.run(*args).stdout.strip()
-        return json.loads(out) if out else None
+    def mcp_try(self, tool: str, arguments: dict | None = None) -> str:
+        self.calls += 1
+        return self.client().text(tool, arguments)
+
+    def mcp(self, tool: str, arguments: dict | None = None) -> str:
+        try:
+            return self.mcp_try(tool, arguments)
+        except McpError as exc:
+            fail(f"MCP tool {tool} failed: {exc}")
+            raise AssertionError("unreachable")
+
+    def mcp_json(self, tool: str, arguments: dict | None = None):
+        text = self.mcp(tool, arguments)
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            fail(f"MCP tool {tool} returned invalid JSON: {exc}\n{text[-2000:]}")
+            raise AssertionError("unreachable")
 
 
 def today() -> date:
@@ -396,18 +429,13 @@ def seed(scale: str, root: Path) -> dict:
 
     platforms = [PLATFORMS[i] for i in range(cfg["platforms"])]
     for pid, name in platforms:
-        zb.run("platform", "add", pid, "--name", name)
+        zb.mcp("add_platform", {"id": pid, "name": name})
 
     vendors = [VENDORS[i] for i in range(cfg["vendors"])]
     for vid, name in vendors:
-        zb.run(
-            "vendor",
-            "add",
-            vid,
-            "--name",
-            name,
-            "--domain",
-            f"{vid}.example.invalid",
+        zb.mcp(
+            "add_vendor",
+            {"id": vid, "name": name, "domain": [f"{vid}.example.invalid"]},
         )
 
     programs: list[dict] = []
@@ -418,20 +446,16 @@ def seed(scale: str, root: Path) -> dict:
         vendor = vendors[i % len(vendors)][0]
         state = PROGRAM_STATES[i % len(PROGRAM_STATES)]
         ref = f"{platform}/{handle}"
-        zb.run(
-            "program",
-            "add",
-            ref,
-            "--name",
-            name,
-            "--vendor",
-            vendor,
-            "--url",
-            f"https://{handle}.example.invalid",
-            "--policy-url",
-            f"https://{handle}.example.invalid/security",
-            "--state",
-            state,
+        zb.mcp(
+            "add_program",
+            {
+                "ref": ref,
+                "name": name,
+                "vendor": vendor,
+                "url": f"https://{handle}.example.invalid",
+                "policyUrl": f"https://{handle}.example.invalid/security",
+                "state": state,
+            },
         )
         offers = True if state == "open" else [True, False, None][i % 3]
         tags = [] if i == cfg["programs"] - 2 else TAGS[: (i % 3) + 1]
@@ -494,15 +518,15 @@ def seed(scale: str, root: Path) -> dict:
                 "fetched_at": offset_date(0) + "T00:00:00Z",
             }
             fields.append("payout=" + json.dumps(payout, separators=(",", ":")))
-        zb.run("program", "set", ref, *fields)
+        zb.mcp("update_program", {"ref": ref, "set": fields})
         if state == "ineligible":
-            zb.run(
-                "program",
-                "set",
-                ref,
-                "state=ineligible",
-                "--reason",
-                "Synthetic program declines all reports",
+            zb.mcp(
+                "update_program",
+                {
+                    "ref": ref,
+                    "set": ["state=ineligible"],
+                    "reason": "Synthetic program declines all reports",
+                },
             )
         programs.append(
             {
@@ -523,16 +547,44 @@ def seed(scale: str, root: Path) -> dict:
         for program in programs:
             if program["state"] == "ineligible":
                 continue
-            zb.run(
-                "policy",
-                "fetch",
-                program["ref"],
-                "--url",
-                f"{base_url}/{program['handle']}/policy.txt",
+            zb.mcp(
+                "fetch_policy",
+                {
+                    "program": program["ref"],
+                    "url": f"{base_url}/{program['handle']}/policy.txt",
+                },
             )
     finally:
         server.shutdown()
         server.server_close()
+
+    # ---- snapshots: platform rules and program pages the gate requires ----
+    for pid, _name in platforms:
+        for kind in ("code_of_conduct", "disclosure", "severity", "excluded"):
+            zb.mcp(
+                "save_snapshot",
+                {
+                    "platform": pid,
+                    "kind": kind,
+                    "name": "page",
+                    "source": f"https://{pid}.example.invalid/{kind}",
+                    "notStated": True,
+                },
+            )
+    for program in programs:
+        if program["state"] == "ineligible":
+            continue
+        for kind in ("scope", "program", "rewards", "excluded", "safe_harbor", "testing"):
+            zb.mcp(
+                "save_snapshot",
+                {
+                    "program": program["ref"],
+                    "kind": kind,
+                    "name": "page",
+                    "source": f"https://{program['handle']}.example.invalid/{kind}",
+                    "notStated": True,
+                },
+            )
 
     # ---- hunts: every state, dates spread over ~90 days ----
     hunts: list[dict] = []
@@ -544,32 +596,27 @@ def seed(scale: str, root: Path) -> dict:
         hunt_date = offset_date(days_ago)
         slug = f"wave-{j + 1:02d}"
         asset = program["assets"][j % 2]
-        args: list[object] = [
-            "hunt",
-            "add",
-            slug,
-            "--program",
-            program["ref"],
-            "--date",
-            hunt_date,
-            "--batch",
-            f"batch-{(j % 3) + 1}",
-            "--state",
-            state,
-        ]
+        hunt_args: dict[str, object] = {
+            "slug": slug,
+            "program": program["ref"],
+            "date": hunt_date,
+            "batch": f"batch-{(j % 3) + 1}",
+            "state": state,
+        }
         if j % 4 != 3:
-            args += ["--asset", asset]
-        zb.run(*args)
+            hunt_args["asset"] = asset
+        zb.mcp("add_hunt", hunt_args)
         full = f"{hunt_date}-{slug}"
         if state.startswith("closed"):
             closed = offset_date(max(days_ago - 5, 0))
-            zb.run("hunt", "set", full, f"closed={closed}")
+            zb.mcp("update_hunt", {"ref": full, "set": [f"closed={closed}"]})
         if j % 5 == 0:
-            zb.run(
-                "hunt",
-                "set",
-                full,
-                "summary=A synthetic hunt summary used by the local UI seed",
+            zb.mcp(
+                "update_hunt",
+                {
+                    "ref": full,
+                    "set": ["summary=A synthetic hunt summary used by the local UI seed"],
+                },
             )
         hunts.append(
             {
@@ -595,18 +642,14 @@ def seed(scale: str, root: Path) -> dict:
         program_hunts = [h for h in hunts if h["program"] == program["ref"]]
         hunt = program_hunts[k % len(program_hunts)] if program_hunts and k % 4 != 0 else None
         ref = f"{program['ref']}/{slug}"
-        args = [
-            "finding",
-            "new",
-            ref,
-            "--title",
-            title,
-            "--state",
-            state,
-        ]
+        finding_args: dict[str, object] = {
+            "path": ref,
+            "title": title,
+            "state": state,
+        }
         if hunt:
-            args += ["--hunt", hunt["full"]]
-        zb.run(*args)
+            finding_args["hunt"] = hunt["full"]
+        zb.mcp("create_finding", finding_args)
 
         spec = SEVERITY_SPECS[k % len(SEVERITY_SPECS)]
         inherited_asset = hunt["asset"] if hunt else None
@@ -635,7 +678,7 @@ def seed(scale: str, root: Path) -> dict:
                     separators=(",", ":"),
                 )
             )
-        zb.run("finding", "set", ref, *fields)
+        zb.mcp("update_finding", {"ref": ref, "set": fields})
 
         finding = {
             "ref": ref,
@@ -655,59 +698,52 @@ def seed(scale: str, root: Path) -> dict:
         if finding["form_band"]:
             form_path = root / "findings" / program["platform"] / program["handle"] / slug / "FORM.md"
             form_path.write_text(form_markdown(finding))
-            check = zb.run("check", "finding", ref, check=False)
-            if check.returncode != 0:
+            try:
+                check_text = zb.mcp_try("check_finding", {"ref": ref})
+            except McpError as exc:
                 print(
-                    f"seed-store: warning: zb check finding {ref} reported:\n{check.stdout}{check.stderr}",
+                    f"seed-store: warning: check_finding {ref} reported:\n{exc}",
                     file=sys.stderr,
                 )
+            else:
+                if "unjustified" in check_text:
+                    print(
+                        f"seed-store: warning: check_finding {ref} reported:\n{check_text}",
+                        file=sys.stderr,
+                    )
 
     # ---- ledger: every verdict ----
     for n in range(cfg["ledger"]):
         program = programs[n % len(programs)]
         verdict = LEDGER_VERDICTS[n % len(LEDGER_VERDICTS)]
-        args: list[object] = [
-            "ledger",
-            "add",
-            "--target",
-            f"{program['handle']}/api",
-            "--verdict",
-            verdict,
-            "--reason",
-            f"Synthetic {verdict} ledger note",
-            "--cwe",
-            CWES[n % len(CWES)],
-        ]
+        ledger_args: dict[str, object] = {
+            "target": f"{program['handle']}/api",
+            "verdict": verdict,
+            "reason": f"Synthetic {verdict} ledger note",
+            "cwe": CWES[n % len(CWES)],
+        }
         if n % 2 == 1:
-            args += [
-                "--json",
-                json.dumps(
-                    {
-                        "program": program["ref"],
-                        "impact": f"Synthetic impact note {n + 1}",
-                    }
-                ),
-            ]
-        zb.run(*args)
+            ledger_args["extra"] = json.dumps(
+                {
+                    "program": program["ref"],
+                    "impact": f"Synthetic impact note {n + 1}",
+                }
+            )
+        zb.mcp("add_ledger_entry", ledger_args)
 
     # ---- agent presence ----
     for n in range(cfg["agents"]):
         state = ["idle", "busy", "paused"][n % 3]
-        args = [
-            "agent",
-            "status",
-            "--agent",
-            f"seed-agent-{chr(ord('a') + n)}",
-            "--machine",
-            f"seedbox-{n + 1}",
-            "--session",
-            f"seed-session-{n + 1}",
-            "--project",
-            "synthetic-demo",
-            "--state",
-            state,
-        ]
-        zb.run(*args)
+        zb.mcp(
+            "report_presence",
+            {
+                "agent": f"seed-agent-{chr(ord('a') + n)}",
+                "machine": f"seedbox-{n + 1}",
+                "session": f"seed-session-{n + 1}",
+                "project": "synthetic-demo",
+                "state": state,
+            },
+        )
 
     # ---- gate checks: a subset must pass, a non-open program must block ----
     gate_pass = 0
@@ -715,34 +751,29 @@ def seed(scale: str, root: Path) -> dict:
     gate_ruled_out = 0
     for program in programs:
         if program["state"] == "open" and program["offers"] is True:
-            proc = zb.run(
-                "gate",
-                "check",
-                program["ref"],
-                "--asset",
-                program["assets"][0],
-                "--json",
-                check=False,
+            text = zb.mcp(
+                "run_gate",
+                {"program": program["ref"], "asset": program["assets"][0]},
             )
-            result = json.loads(proc.stdout or "{}").get("result")
-            if result == "PASS" and proc.returncode == 0:
+            result = json.loads(text or "{}").get("result")
+            if result == "PASS":
                 gate_pass += 1
             else:
                 gate_blocked += 1
                 print(
-                    f"seed-store: warning: gate did not pass for {program['ref']}: {proc.stdout.strip()}",
+                    f"seed-store: warning: gate did not pass for {program['ref']}: {text.strip()}",
                     file=sys.stderr,
                 )
     for program in programs:
         if program["state"] == "paused":
-            proc = zb.run("gate", "check", program["ref"], check=False)
-            if proc.returncode == 2:
+            text = zb.mcp("run_gate", {"program": program["ref"]})
+            if json.loads(text or "{}").get("result") == "BLOCKED":
                 gate_blocked += 1
             break
     for program in programs:
         if program["state"] == "ineligible":
-            proc = zb.run("gate", "check", program["ref"], check=False)
-            if proc.returncode == 3:
+            text = zb.mcp("run_gate", {"program": program["ref"]})
+            if json.loads(text or "{}").get("result") == "RULED_OUT":
                 gate_ruled_out += 1
             break
     if gate_pass == 0:
@@ -824,7 +855,7 @@ def summarize(root: Path, state: dict) -> None:
         )
     )
 
-    # The CLI list commands and the DB must agree: the printed counts are the
+    # The MCP list tools and the DB must agree: the printed counts are the
     # DB's, so a mismatch means a record was not indexed.
     zb = state["zb"]
     for kind, table in (
@@ -832,12 +863,20 @@ def summarize(root: Path, state: dict) -> None:
         ("vendor", "vendors"),
         ("program", "programs"),
         ("hunt", "hunts"),
-        ("finding", "findings"),
     ):
-        listed = len(zb.json(kind, "list", "--json") or [])
+        listed = zb.mcp_json("list_records", {"kind": kind, "limit": 1})["total"]
         if listed != counts[table]:
-            fail(f"count mismatch: zb {kind} list has {listed}, {table} table has {counts[table]}")
-    print(f"record counts match zb list queries ({state['zb'].calls} zb calls)")
+            fail(
+                f"count mismatch: list_records kind={kind} has {listed}, "
+                f"{table} table has {counts[table]}"
+            )
+    listed = zb.mcp_json("list_findings", {"limit": 1})["total"]
+    if listed != counts["findings"]:
+        fail(
+            f"count mismatch: list_findings has {listed}, "
+            f"findings table has {counts['findings']}"
+        )
+    print(f"record counts match MCP list queries ({state['zb'].calls} calls)")
 
 
 def filter_seeds(root: Path, state: dict) -> None:
@@ -905,14 +944,17 @@ def main() -> int:
     root.mkdir(parents=True, exist_ok=True)
 
     state = seed(args.scale, root)
-    summarize(root, state)
-    filter_seeds(root, state)
+    try:
+        summarize(root, state)
+        filter_seeds(root, state)
 
-    doctor = state["zb"].run("doctor", check=False)
-    print(doctor.stdout.strip())
-    if doctor.stderr.strip():
-        print(doctor.stderr.strip(), file=sys.stderr)
-    return doctor.returncode
+        doctor = state["zb"].run("doctor", check=False)
+        print(doctor.stdout.strip())
+        if doctor.stderr.strip():
+            print(doctor.stderr.strip(), file=sys.stderr)
+        return doctor.returncode
+    finally:
+        state["zb"].close()
 
 
 if __name__ == "__main__":

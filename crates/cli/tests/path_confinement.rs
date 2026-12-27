@@ -822,24 +822,6 @@ fn new_records_are_not_made_below_a_linked_folder() {
 }
 
 #[test]
-fn sync_setup_does_not_clone_below_a_linked_folder() {
-    let (t, _) = fixture();
-    let outside = t.tmp.join("outside-platform");
-    fs::create_dir_all(&outside).unwrap();
-    symlink(&outside, t.root.join("findings/bugcrowd")).unwrap();
-    assert_refused(
-        t.run(&[
-            "finding",
-            "sync-setup",
-            "bugcrowd/acme/x",
-            "--url",
-            "http://127.0.0.1:9",
-        ]),
-        BAD_FOLDER,
-    );
-}
-
-#[test]
 fn hunt_add_does_not_make_a_folder_in_a_linked_tree_entry() {
     let (t, hunt) = fixture();
     let outside = t.tmp.join("outside-hunt");

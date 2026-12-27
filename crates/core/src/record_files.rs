@@ -112,8 +112,8 @@ fn below_tree(store: &Store, kind: RecordKind, reached: &Path) -> Option<PathBuf
 
 /// What [`require_own_git_dir`] refuses, without the server's paths.
 pub const GIT_DIR_NOT_OWN: &str = ".git is a symlink or a file, not a directory, so zb does not \
-     run git here. Put the repository itself at .git, or remove .git and run \
-     `zb finding git-init` to start a new history";
+     run git here. Put the repository itself at .git, or remove .git and use \
+     the MCP tool commit_finding to start a new history";
 
 /// git may write to a finding only when its `.git` is a directory of its own,
 /// or is not there yet: a symlink or a `gitdir:` file sends git elsewhere.

@@ -729,7 +729,7 @@ fn test_finding_new_without_git_still_creates_the_finding() {
     assert_eq!(code, 0, "{}", err);
     assert!(err.contains("git is not installed"), "{}", err);
     assert!(
-        err.contains("zb finding git-init hackerone/acme/x"),
+        err.contains("use the MCP tool commit_finding for hackerone/acme/x"),
         "{}",
         err
     );
