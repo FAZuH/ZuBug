@@ -580,7 +580,7 @@ fn web_campaign_routes_follow_the_contract_and_are_admin_only() {
     assert_eq!(detail["campaign"]["id"], json!(id));
     assert_eq!(detail["usage"]["fleet"]["tokens"], json!(0));
     assert_eq!(detail["stops"], json!([]));
-    assert_eq!(detail["waiting"], Value::Null);
+    assert!(detail.get("waiting").is_none());
     assert_eq!(detail["findings"], json!([]));
     assert_eq!(detail["grants"], json!([]));
     assert_eq!(detail["limits"][0]["scope"], json!("fleet"));
@@ -1750,9 +1750,11 @@ fn excluded_machine_web_and_plugin_routes_follow_the_contract() {
     assert!(response["limits"].is_array());
     let slots: i64 = t
         .db()
-        .query_row("SELECT COUNT(*) FROM campaign_slots WHERE slot = 's-1'", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(slots, 1, "an excluded machine keeps its held slot");
 
@@ -1762,7 +1764,10 @@ fn excluded_machine_web_and_plugin_routes_follow_the_contract() {
         Some(&json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"})),
     );
     assert_eq!(fresh.status, 200, "{}", fresh.text());
-    assert_eq!(fresh.json(), json!({"granted": false, "reason": "excluded"}));
+    assert_eq!(
+        fresh.json(),
+        json!({"granted": false, "reason": "excluded"})
+    );
 
     // Excluded wins over unhealthy for held slots and for the new-slot reason.
     let mut excluded_unhealthy = checkin_body(Some(&id));
@@ -1776,9 +1781,11 @@ fn excluded_machine_web_and_plugin_routes_follow_the_contract() {
     assert_eq!(response["gone_slots"], json!([]));
     let held: i64 = t
         .db()
-        .query_row("SELECT COUNT(*) FROM campaign_slots WHERE slot = 's-1'", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(held, 1, "excluded keeps a held slot even when unhealthy");
     let repeated = web.plugin("PUT", "/plugin/slots/s-1", Some(&slot_body));
@@ -1854,13 +1861,20 @@ fn excluded_machine_web_and_plugin_routes_follow_the_contract() {
         .iter()
         .find(|m| m["name"] == json!("hunt-box-1"))
         .unwrap();
-    assert_eq!(machine["excluded"], json!(true), "setting survives campaigns");
+    assert_eq!(
+        machine["excluded"],
+        json!(true),
+        "setting survives campaigns"
+    );
     let fresh_next = web.plugin(
         "PUT",
         "/plugin/slots/s-4",
         Some(&json!({"campaign": next_id, "machine": "hunt-box-1", "session": "ses_a4"})),
     );
-    assert_eq!(fresh_next.json(), json!({"granted": false, "reason": "excluded"}));
+    assert_eq!(
+        fresh_next.json(),
+        json!({"granted": false, "reason": "excluded"})
+    );
 
     let stopped_next = web.admin(
         "POST",
@@ -2073,4 +2087,153 @@ fn plugin_check_in_rejects_overlong_campaign_and_id_lists() {
         let response = web.plugin("POST", "/plugin/check-in", Some(&body));
         assert_eq!(response.status, 400, "{key} list: {}", response.text());
     }
+}
+
+#[test]
+fn machine_model_and_stop_routes_follow_the_contract() {
+    let t = T::new();
+    let web = Web::start(&t);
+    let model_a = json!({"providerID": "example-provider", "id": "example-model-a"});
+    let model_b = json!({"providerID": "example-provider", "id": "example-model-b"});
+    let mut body = checkin_body(None);
+    body["models"] = json!([model_a, model_b]);
+    body["current_model"] = model_a.clone();
+    let response = web.plugin("POST", "/plugin/check-in", Some(&body));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["model"], Value::Null);
+    assert_eq!(response["stop"], Value::Null);
+
+    let machines = web.admin("GET", "/api/machines", None).json();
+    let machine = &machines["machines"][0];
+    assert_eq!(machine["model"], Value::Null);
+    assert_eq!(machine["current_model"], model_a);
+    assert_eq!(machine["models"], json!([model_a, model_b]));
+    assert_eq!(machine["stop"], Value::Null);
+    assert!(machine.get("model_error").is_none());
+
+    // Unknown machine is 404 for model/resume.
+    let unknown = web.admin(
+        "POST",
+        "/api/machines/ghost",
+        Some(&json!({"model": model_a})),
+    );
+    assert_eq!(unknown.status, 404, "{}", unknown.text());
+    let unknown = web.admin(
+        "POST",
+        "/api/machines/ghost",
+        Some(&json!({"resume": true})),
+    );
+    assert_eq!(unknown.status, 404, "{}", unknown.text());
+    // Unknown model is 400.
+    let bad = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"model": {"providerID": "example-provider", "id": "nope"}})),
+    );
+    assert_eq!(bad.status, 400, "{}", bad.text());
+    // Set model.
+    let chosen = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"model": model_b})),
+    );
+    assert_eq!(chosen.status, 200, "{}", chosen.text());
+    assert_eq!(chosen.json()["model"], model_b);
+
+    // model_error sets a machine stop; check-in returns the machine stop and chosen model.
+    let mut error = body.clone();
+    error["current_model"] = model_b.clone();
+    error["model_error"] = json!({"id": "err-1", "reason": "model", "detail": "switch failed"});
+    let response = web.plugin("POST", "/plugin/check-in", Some(&error));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let response = response.json();
+    assert_eq!(response["model"], model_b);
+    assert_eq!(response["stop"]["scope"], json!("machine"));
+    assert_eq!(response["stop"]["machine"], json!("hunt-box-1"));
+    assert_eq!(response["stop"]["cause"], json!("model"));
+    assert_eq!(response["stop"]["mode"], json!("force"));
+    assert_eq!(response["stop"]["interrupt"], json!(true));
+    assert!(response["stop"].get("budget").is_none());
+    let machines = web.admin("GET", "/api/machines", None).json();
+    let machine = &machines["machines"][0];
+    assert_eq!(machine["stop"]["reason"], json!("model"));
+    assert_eq!(machine["stop"]["detail"], json!("switch failed"));
+    assert_eq!(machine["work_blocked"], json!("model"));
+
+    // Setting the same model keeps the stop; a different one clears it.
+    let same = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"model": model_b})),
+    );
+    assert_eq!(same.status, 200, "{}", same.text());
+    assert_eq!(same.json()["stop"]["reason"], json!("model"));
+    let different = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"model": model_a})),
+    );
+    assert_eq!(different.status, 200, "{}", different.text());
+    assert_eq!(different.json()["stop"], Value::Null);
+
+    // A stale error id is ignored after the stop was cleared.
+    let response = web.plugin("POST", "/plugin/check-in", Some(&error));
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["stop"], Value::Null);
+
+    // Quota stop and resume.
+    let mut quota = body.clone();
+    quota["current_model"] = model_a.clone();
+    quota["model_error"] =
+        json!({"id": "err-2", "reason": "quota", "detail": "provider quota exhausted"});
+    let response = web.plugin("POST", "/plugin/check-in", Some(&quota));
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.json()["stop"]["cause"], json!("quota"));
+    let resumed = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"resume": true})),
+    );
+    assert_eq!(resumed.status, 200, "{}", resumed.text());
+    assert_eq!(resumed.json()["stop"], Value::Null);
+    let resumed_again = web.admin(
+        "POST",
+        "/api/machines/hunt-box-1",
+        Some(&json!({"resume": true})),
+    );
+    assert_eq!(resumed_again.status, 200, "{}", resumed_again.text());
+
+    // Campaign detail has no waiting field.
+    let created = web.admin(
+        "POST",
+        "/api/campaigns",
+        Some(&json!({
+            "programs": ["example-platform/example-program"],
+            "instruction": "Look at the export features.",
+            "coordinator_machine": "hunt-box-1"
+        })),
+    );
+    assert_eq!(created.status, 201, "{}", created.text());
+    let id = created.json()["id"].as_str().unwrap().to_string();
+    let detail = web
+        .admin("GET", &format!("/api/campaigns/{id}"), None)
+        .json();
+    assert!(detail.get("waiting").is_none());
+
+    // Over-limit model fields are 400.
+    let big = "x".repeat(1025);
+    let mut over = body.clone();
+    over["models"] = json!([{"providerID": "example-provider", "id": big}]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&over));
+    assert_eq!(response.status, 400, "{}", response.text());
+    let mut over = body.clone();
+    over["model_error"] = json!({"id": big, "reason": "model", "detail": "x"});
+    let response = web.plugin("POST", "/plugin/check-in", Some(&over));
+    assert_eq!(response.status, 400, "{}", response.text());
+    let mut over = body.clone();
+    over["model_error"] =
+        json!({"id": "err-3", "reason": "model", "detail": "x".repeat(16 * 1024 + 1)});
+    let response = web.plugin("POST", "/plugin/check-in", Some(&over));
+    assert_eq!(response.status, 400, "{}", response.text());
 }

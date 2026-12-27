@@ -1067,7 +1067,9 @@ fn machine_budget_entries_without_subagents_roundtrip_and_clear_cap() {
         replaced["machines"],
         json!({"hunt-box-3": {"tokens": {"limit": 500, "mode": "warn"}}})
     );
-    assert!(replaced["machines"]["hunt-box-3"].get("subagents").is_none());
+    assert!(replaced["machines"]["hunt-box-3"]
+        .get("subagents")
+        .is_none());
     let settings = BudgetSettings::from_json(&replaced).unwrap();
     assert_eq!(settings.subagent_cap("hunt-box-3"), None);
 }
@@ -1171,7 +1173,10 @@ fn no_cap_machine_is_not_picked_as_coordinator() {
     healthy_checkin(store2, "hunt-box-1", t0);
     let only = create_campaign(store2, &campaign_body(Value::Null), t0).unwrap();
     let error = start_campaign(store2, only["id"].as_str().unwrap(), t0).unwrap_err();
-    assert!(matches!(error, CampaignError::Conflict(_)));
+    assert!(
+        matches!(&error, CampaignError::Conflict(msg) if msg.contains("no_subagent_cap")),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -1742,7 +1747,7 @@ fn resume_removes_admin_and_under_limit_budget_stops_and_reports_reason() {
 }
 
 #[test]
-fn machines_report_health_auto_accept_warnings_and_quota_waiting() {
+fn machines_report_health_auto_accept_warnings_and_ignore_quota_waiting() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
@@ -1783,17 +1788,14 @@ fn machines_report_health_auto_accept_warnings_and_quota_waiting() {
         json!(["no_check_in", "workspace", "context_watch"])
     );
 
-    // Quota waiting shows on the campaign detail until the time passes.
+    // quota_wait_until is accepted and ignored; campaign detail has no waiting.
     set_budget(store, &settings(json!({}), json!({})), t0);
     let id = start_one(store, t0);
     plugin_check_in(store, &body, t0).unwrap();
     let detail = get_campaign(store, &id, at("2026-01-05T10:00:01Z")).unwrap();
-    assert_eq!(
-        detail["waiting"],
-        json!({"reason": "quota", "until": "2026-01-05T15:00:00Z"})
-    );
+    assert!(detail.get("waiting").is_none());
     let detail = get_campaign(store, &id, at("2026-01-05T15:00:01Z")).unwrap();
-    assert_eq!(detail["waiting"], Value::Null);
+    assert!(detail.get("waiting").is_none());
 
     // An unknown warning kind is refused.
     let mut invalid = checkin("hunt-box-1", None, vec![], vec![]);
@@ -3579,7 +3581,8 @@ fn excluded_machine_never_joined_gets_no_work_and_keeps_the_setting() {
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
     let id = start_one(store, t0);
-    let machine = set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": true}), t0).unwrap();
+    let machine =
+        set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": true}), t0).unwrap();
     assert_eq!(machine["excluded"], json!(true));
     let machines = list_machines(store, 10, 0, t0).unwrap();
     let row = machines["machines"]
@@ -3607,7 +3610,8 @@ fn excluded_machine_never_joined_gets_no_work_and_keeps_the_setting() {
         .unwrap();
     assert_eq!(joined, 0, "an excluded machine never joins");
 
-    let updated = set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": false}), t0).unwrap();
+    let updated =
+        set_machine_auto_accept(store, "hunt-box-9", &json!({"excluded": false}), t0).unwrap();
     assert_eq!(updated["excluded"], json!(false));
     assert_eq!(updated["auto_accept"], json!(false));
     let both = set_machine_auto_accept(
@@ -3681,12 +3685,7 @@ fn excluded_joined_machine_keeps_slots_gets_no_assignment_refuses_new_and_gets_s
     let tokens = checkin(
         "hunt-box-1",
         Some(&id),
-        vec![session(
-            "ses_a1",
-            "hunter",
-            true,
-            tokens(2000, 0, 0, 0, 0),
-        )],
+        vec![session("ses_a1", "hunter", true, tokens(2000, 0, 0, 0, 0))],
         vec![],
     );
     let response = plugin_check_in(store, &tokens, t1 + chrono::Duration::seconds(1)).unwrap();
@@ -3705,8 +3704,7 @@ fn excluded_joined_machine_keeps_slots_gets_no_assignment_refuses_new_and_gets_s
     .unwrap();
     let mut stopped = checkin("hunt-box-1", Some(&id), vec![], vec![]);
     stopped["slots"] = json!(["s-1"]);
-    let response =
-        plugin_check_in(store, &stopped, t1 + chrono::Duration::seconds(3)).unwrap();
+    let response = plugin_check_in(store, &stopped, t1 + chrono::Duration::seconds(3)).unwrap();
     assert_eq!(response["campaign"]["status"], json!("stopped"));
     assert_eq!(response["campaign"]["assignment"], Value::Null);
     assert_eq!(response["stop"]["cause"], json!("admin"));
@@ -3758,8 +3756,7 @@ fn excluded_machine_is_never_coordinator_and_the_setting_survives_campaigns() {
         start_campaign(store, next_id, t0),
         Err(CampaignError::Conflict(msg)) if msg.contains("excluded")
     ));
-    let updated = update_campaign(store, next_id, &json!({"coordinator_machine": null}))
-        .unwrap();
+    let updated = update_campaign(store, next_id, &json!({"coordinator_machine": null})).unwrap();
     assert_eq!(updated["coordinator_machine"], Value::Null);
     let next_start = start_campaign(store, next_id, t0).unwrap();
     assert_eq!(next_start["coordinator_machine"], json!("hunt-box-2"));
@@ -3779,7 +3776,10 @@ fn excluded_machine_is_never_coordinator_and_the_setting_survives_campaigns() {
         .find(|m| m["name"] == json!("hunt-box-1"))
         .unwrap();
     assert_eq!(row["excluded"], json!(true));
-    assert_eq!(row["assignment"], json!({"coordinator": false, "orchestrator": false}));
+    assert_eq!(
+        row["assignment"],
+        json!({"coordinator": false, "orchestrator": false})
+    );
     let fresh = plugin_slot_put(
         store,
         "s-1",
@@ -3888,9 +3888,27 @@ fn request_and_decision_fields_have_length_and_list_caps_and_tool_is_redacted() 
         assert!(matches!(bad, Err(CampaignError::Invalid(_))), "{bad:?}");
     }
     for body in [
-        request_body(&big(id_limit + 1), "hunt-box-1", "ses_a1", "permission", permission_fields("shell", "echo hi", "")),
-        request_body(&id, &big(id_limit + 1), "ses_a1", "permission", permission_fields("shell", "echo hi", "")),
-        request_body(&id, "hunt-box-1", &big(id_limit + 1), "permission", permission_fields("shell", "echo hi", "")),
+        request_body(
+            &big(id_limit + 1),
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo hi", ""),
+        ),
+        request_body(
+            &id,
+            &big(id_limit + 1),
+            "ses_a1",
+            "permission",
+            permission_fields("shell", "echo hi", ""),
+        ),
+        request_body(
+            &id,
+            "hunt-box-1",
+            &big(id_limit + 1),
+            "permission",
+            permission_fields("shell", "echo hi", ""),
+        ),
     ] {
         let mut value = body;
         value["boot_id"] = json!("b-1");
@@ -3922,7 +3940,10 @@ fn request_and_decision_fields_have_length_and_list_caps_and_tool_is_redacted() 
         )
     };
     assert!(matches!(needs("", None), Err(CampaignError::Invalid(_))));
-    assert!(matches!(needs("   \t", None), Err(CampaignError::Invalid(_))));
+    assert!(matches!(
+        needs("   \t", None),
+        Err(CampaignError::Invalid(_))
+    ));
     assert!(matches!(
         needs("Needs an account.", Some(big(text_limit + 1))),
         Err(CampaignError::Invalid(_))
@@ -3965,13 +3986,19 @@ fn request_and_decision_fields_have_length_and_list_caps_and_tool_is_redacted() 
             "Which?",
             json!([{"label": "a", "description": big(text_limit + 1)}]),
         )),
-        question(json!(vec![json!({
-            "header": "A", "question": "Q?", "options": [], "multiple": false, "custom": true
-        }); max_questions + 1])),
+        question(json!(vec![
+            json!({
+                "header": "A", "question": "Q?", "options": [], "multiple": false, "custom": true
+            });
+            max_questions + 1
+        ])),
         question(one_question(
             "Account",
             "Which?",
-            json!(vec![json!({"label": "a", "description": ""}); max_options + 1]),
+            json!(vec![
+                json!({"label": "a", "description": ""});
+                max_options + 1
+            ]),
         )),
     ] {
         assert!(matches!(bad, Err(CampaignError::Invalid(_))), "{bad:?}");
@@ -4055,7 +4082,12 @@ fn request_and_decision_fields_have_length_and_list_caps_and_tool_is_redacted() 
         Err(CampaignError::Invalid(_))
     ));
     assert!(matches!(
-        decide_request(store, &big(id_limit + 1), &json!({"decision": "refuse"}), t0),
+        decide_request(
+            store,
+            &big(id_limit + 1),
+            &json!({"decision": "refuse"}),
+            t0
+        ),
         Err(CampaignError::Invalid(_))
     ));
 }
@@ -4075,7 +4107,10 @@ fn check_in_campaign_and_id_lists_are_bounded() {
         &checkin("hunt-box-1", Some(&big), vec![], vec![]),
         t0,
     );
-    assert!(matches!(response, Err(CampaignError::Invalid(_))), "{response:?}");
+    assert!(
+        matches!(response, Err(CampaignError::Invalid(_))),
+        "{response:?}"
+    );
 
     for key in ["slots", "findings", "applied"] {
         let mut body = checkin("hunt-box-1", Some(&id), vec![], vec![]);
@@ -4097,7 +4132,12 @@ fn check_in_campaign_and_id_lists_are_bounded() {
 
     let mut boundary = checkin("hunt-box-1", Some(&id), vec![], vec![]);
     boundary["slots"] = json!(vec!["s".to_string(); list_limit]);
-    boundary["findings"] = json!(vec![format!("example-platform/example-program/f-{list_limit}"); list_limit]);
+    boundary["findings"] = json!(vec![
+        format!(
+            "example-platform/example-program/f-{list_limit}"
+        );
+        list_limit
+    ]);
     let response = plugin_check_in(store, &boundary, t0);
     assert!(response.is_ok(), "{response:?}");
 }
@@ -4132,7 +4172,10 @@ fn check_in_sessions_list_and_fields_are_bounded() {
         bad[key] = json!(format!("{multibyte}x"));
         body["sessions"] = json!([bad]);
         assert!(
-            matches!(plugin_check_in(store, &body, t0), Err(CampaignError::Invalid(_))),
+            matches!(
+                plugin_check_in(store, &body, t0),
+                Err(CampaignError::Invalid(_))
+            ),
             "{key} multibyte over limit"
         );
 
@@ -4140,7 +4183,10 @@ fn check_in_sessions_list_and_fields_are_bounded() {
         bad[key] = json!("x".repeat(id_limit + 1));
         body["sessions"] = json!([bad]);
         assert!(
-            matches!(plugin_check_in(store, &body, t0), Err(CampaignError::Invalid(_))),
+            matches!(
+                plugin_check_in(store, &body, t0),
+                Err(CampaignError::Invalid(_))
+            ),
             "{key} over limit"
         );
     }
@@ -4195,7 +4241,7 @@ fn check_in_warnings_are_bounded() {
 }
 
 #[test]
-fn check_in_version_and_quota_wait_until_are_bounded() {
+fn check_in_version_is_bounded_and_quota_wait_until_is_ignored() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
@@ -4232,27 +4278,14 @@ fn check_in_version_and_quota_wait_until_are_bounded() {
         Err(CampaignError::Invalid(_))
     ));
 
-    let stamp = "2026-01-05T15:00:00Z";
-    let padded = format!("{}{stamp}", " ".repeat(id_limit - stamp.len()));
-    assert_eq!(padded.len(), id_limit);
+    // quota_wait_until is accepted and ignored, whatever its shape or length.
     let mut body = checkin("hunt-box-1", None, vec![], vec![]);
-    body["quota_wait_until"] = json!(padded);
+    body["quota_wait_until"] = json!("2026-01-05T15:00:00Z");
     assert!(plugin_check_in(store, &body, t0).is_ok());
-
-    let over = format!("{}{stamp}", " ".repeat(id_limit - stamp.len() + 1));
-    body["quota_wait_until"] = json!(over);
-    let response = plugin_check_in(store, &body, t0);
-    assert!(
-        matches!(&response, Err(CampaignError::Invalid(message)) if message.contains("quota_wait_until is too long")),
-        "{response:?}"
-    );
-
-    body["quota_wait_until"] = json!("é".repeat(id_limit / 2 + 1));
-    let response = plugin_check_in(store, &body, t0);
-    assert!(
-        matches!(&response, Err(CampaignError::Invalid(message)) if message.contains("quota_wait_until is too long")),
-        "{response:?}"
-    );
+    body["quota_wait_until"] = json!("x".repeat(id_limit + 1));
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+    body["quota_wait_until"] = json!(12345);
+    assert!(plugin_check_in(store, &body, t0).is_ok());
 }
 
 fn downgrade_to_v8(store: &Store) {
@@ -4271,47 +4304,150 @@ fn downgrade_to_v8(store: &Store) {
 fn mixed_events() -> Vec<(&'static str, String)> {
     let a = "example-platform/example-program";
     let b = "example-platform/other-program";
-    let event = |program: &'static str, value: Value| (program, serde_json::to_string(&value).unwrap());
+    let event =
+        |program: &'static str, value: Value| (program, serde_json::to_string(&value).unwrap());
     vec![
-        event(a, json!({"ts":"2026-01-05T10:01:00Z","event":"finding_set","actor":"tester","finding":"slug-1","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:02:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc"}})),
-        event(a, json!({"event":"finding_set","actor":"tester","finding":"slug-2","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:03:00Z","event":"finding_set","actor":"tester","finding":"slug-2","data":{"state_from":"poc","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:04:00Z","event":"finding_set","actor":"tester","data":{"finding":"slug-3","state_from":"provisional","state_to":"poc_verified"}})),
-        event(a, json!({"ts":"2026-01-05T09:00:00Z","event":"finding_set","actor":"tester","finding":"slug-4","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:05:00Z","event":"finding_set","actor":"tester","finding":"slug-4","data":{"state_from":"poc","state_to":"poc_verified"}})),
-        event(a, json!({"ts":"not-a-timestamp","event":"finding_set","actor":"tester","finding":"slug-5","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":123,"event":"finding_set","actor":"tester","finding":"slug-6","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:06:00Z","event":"finding_set","actor":"tester","finding":123,"data":{"finding":"slug-7","state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:07:00Z","event":"finding_set","actor":"tester","finding":"slug-8","data":{"state_from":"provisional","state_to":123}})),
-        event(a, json!({"ts":"2026-01-05T10:08:00Z","event":"other","actor":"tester","finding":"slug-9","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:01:00Z","event":"finding_set","actor":"tester","finding":"slug-1","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:02:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"event":"finding_set","actor":"tester","finding":"slug-2","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:03:00Z","event":"finding_set","actor":"tester","finding":"slug-2","data":{"state_from":"poc","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:04:00Z","event":"finding_set","actor":"tester","data":{"finding":"slug-3","state_from":"provisional","state_to":"poc_verified"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T09:00:00Z","event":"finding_set","actor":"tester","finding":"slug-4","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:05:00Z","event":"finding_set","actor":"tester","finding":"slug-4","data":{"state_from":"poc","state_to":"poc_verified"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"not-a-timestamp","event":"finding_set","actor":"tester","finding":"slug-5","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":123,"event":"finding_set","actor":"tester","finding":"slug-6","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:06:00Z","event":"finding_set","actor":"tester","finding":123,"data":{"finding":"slug-7","state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:07:00Z","event":"finding_set","actor":"tester","finding":"slug-8","data":{"state_from":"provisional","state_to":123}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:08:00Z","event":"other","actor":"tester","finding":"slug-9","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
         (a, "not json".to_string()),
         (a, "[]".to_string()),
         (a, "null".to_string()),
         (a, "123".to_string()),
         (a, "\"finding_set\"".to_string()),
-        event(a, json!({"ts":"2026-01-05T10:09:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:10:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"poc","state_to":"poc_verified"}})),
-        event(a, json!({"ts":"2026-01-05T10:11:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"poc_verified","state_to":"poc"}})),
-        event(b, json!({"ts":"2026-01-05T10:12:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc_verified"}})),
-        event(b, json!({"ts":"2026-01-05T10:13:00Z","event":"finding_set","actor":"tester","finding":"slug-b","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(b, json!({"ts":"2026-01-05T10:14:00Z","event":"finding_set","actor":"tester","finding":"slug-b","data":{"state_from":"poc","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:15:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:16:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"poc","state_to":"poc_verified"}})),
-        event(a, json!({"ts":"2026-01-05T10:17:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"poc_verified","state_to":"verified"}})),
-        event(a, json!({"ts":"2026-01-05T10:18:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:19:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"poc","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:20:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"poc","state_to":"poc_verified"}})),
-        event(a, json!({"ts":"2026-01-05T10:21:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:22:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"poc","state_to":"poc_verified"}})),
-        event(a, json!({"ts":"2026-01-05T10:23:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"poc_verified","state_to":"verified"}})),
-        event("", json!({"ts":"2026-01-05T10:24:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc"}})),
-        event("", json!({"ts":"2026-01-05T10:25:00Z","event":"finding_set","actor":"tester","finding":"slug-empty","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:26:00Z","event":"finding_set","actor":"tester","finding":"","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:27:00Z","event":"finding_set","actor":"tester","finding":"weird/ref","data":{"state_from":"provisional","state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:28:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"poc"}})),
-        event(a, json!({"ts":"2026-01-05T10:29:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"poc_verified"}})),
-        event(a, json!({"ts":"2026-01-05T10:30:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"verified"}})),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:09:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:10:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"poc","state_to":"poc_verified"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:11:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"poc_verified","state_to":"poc"}}),
+        ),
+        event(
+            b,
+            json!({"ts":"2026-01-05T10:12:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc_verified"}}),
+        ),
+        event(
+            b,
+            json!({"ts":"2026-01-05T10:13:00Z","event":"finding_set","actor":"tester","finding":"slug-b","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            b,
+            json!({"ts":"2026-01-05T10:14:00Z","event":"finding_set","actor":"tester","finding":"slug-b","data":{"state_from":"poc","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:15:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:16:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"poc","state_to":"poc_verified"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:17:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"poc_verified","state_to":"verified"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:18:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:19:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"poc","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:20:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"poc","state_to":"poc_verified"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:21:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:22:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"poc","state_to":"poc_verified"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:23:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"poc_verified","state_to":"verified"}}),
+        ),
+        event(
+            "",
+            json!({"ts":"2026-01-05T10:24:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc"}}),
+        ),
+        event(
+            "",
+            json!({"ts":"2026-01-05T10:25:00Z","event":"finding_set","actor":"tester","finding":"slug-empty","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:26:00Z","event":"finding_set","actor":"tester","finding":"","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:27:00Z","event":"finding_set","actor":"tester","finding":"weird/ref","data":{"state_from":"provisional","state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:28:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"poc"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:29:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"poc_verified"}}),
+        ),
+        event(
+            a,
+            json!({"ts":"2026-01-05T10:30:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"verified"}}),
+        ),
     ]
 }
 
@@ -4534,7 +4670,10 @@ fn failed_finding_reach_migration_rolls_back() {
     .unwrap();
     drop(conn);
     let err = store.bootstrap_schema().unwrap_err();
-    assert!(err.contains("boom") || err.contains("migration to 9"), "{err}");
+    assert!(
+        err.contains("boom") || err.contains("migration to 9"),
+        "{err}"
+    );
     let conn = store.open_db().unwrap();
     let version: i64 = conn
         .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
@@ -4567,16 +4706,30 @@ fn finding_reach_triggers_follow_direct_sql_insert_update_delete() {
         )
         .unwrap();
     };
-    insert(r#"{"ts":"2026-01-05T10:01:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc"}}"#);
-    insert(r#"{"ts":"2026-01-05T10:02:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc"}}"#);
-    insert(r#"{"ts":"2026-01-05T10:03:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc_verified"}}"#);
+    insert(
+        r#"{"ts":"2026-01-05T10:01:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc"}}"#,
+    );
+    insert(
+        r#"{"ts":"2026-01-05T10:02:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc"}}"#,
+    );
+    insert(
+        r#"{"ts":"2026-01-05T10:03:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc_verified"}}"#,
+    );
     let rows = table_reach_rows(&conn);
     assert_eq!(
-        rows.get(&(program.to_string(), format!("{program}/slug"), "poc".to_string())),
+        rows.get(&(
+            program.to_string(),
+            format!("{program}/slug"),
+            "poc".to_string()
+        )),
         Some(&(1, Some("2026-01-05T10:01:00Z".to_string())))
     );
     assert_eq!(
-        rows.get(&(program.to_string(), format!("{program}/slug"), "poc_verified".to_string())),
+        rows.get(&(
+            program.to_string(),
+            format!("{program}/slug"),
+            "poc_verified".to_string()
+        )),
         Some(&(3, Some("2026-01-05T10:03:00Z".to_string())))
     );
     conn.execute(
@@ -4586,16 +4739,29 @@ fn finding_reach_triggers_follow_direct_sql_insert_update_delete() {
     .unwrap();
     let rows = table_reach_rows(&conn);
     assert_eq!(
-        rows.get(&(program.to_string(), format!("{program}/slug"), "poc".to_string())),
+        rows.get(&(
+            program.to_string(),
+            format!("{program}/slug"),
+            "poc".to_string()
+        )),
         Some(&(2, Some("2026-01-05T10:02:00Z".to_string())))
     );
     assert_eq!(
-        rows.get(&(program.to_string(), format!("{program}/slug"), "verified".to_string())),
+        rows.get(&(
+            program.to_string(),
+            format!("{program}/slug"),
+            "verified".to_string()
+        )),
         Some(&(1, Some("2026-01-05T10:04:00Z".to_string())))
     );
-    conn.execute("DELETE FROM events WHERE seq = 2", []).unwrap();
+    conn.execute("DELETE FROM events WHERE seq = 2", [])
+        .unwrap();
     let rows = table_reach_rows(&conn);
-    assert!(!rows.contains_key(&(program.to_string(), format!("{program}/slug"), "poc".to_string())));
+    assert!(!rows.contains_key(&(
+        program.to_string(),
+        format!("{program}/slug"),
+        "poc".to_string()
+    )));
     drop(conn);
     let mut conn = store.open_db().unwrap();
     let tx = conn
@@ -4608,9 +4774,17 @@ fn finding_reach_triggers_follow_direct_sql_insert_update_delete() {
     .unwrap();
     tx.rollback().unwrap();
     let rows = table_reach_rows(&conn);
-    assert!(!rows.contains_key(&(program.to_string(), format!("{program}/rollback"), "poc".to_string())));
+    assert!(!rows.contains_key(&(
+        program.to_string(),
+        format!("{program}/rollback"),
+        "poc".to_string()
+    )));
     let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM events WHERE data LIKE '%rollback%'", [], |row| row.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE data LIKE '%rollback%'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(count, 0);
 }
@@ -4621,7 +4795,13 @@ fn budget_checks_read_only_finding_reach_with_large_event_history() {
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
     let program = "example-platform/example-program";
-    add_program(store, "example-platform", "example-program", json!([]), json!([]));
+    add_program(
+        store,
+        "example-platform",
+        "example-program",
+        json!([]),
+        json!([]),
+    );
     set_budget(
         store,
         &settings(
@@ -4639,16 +4819,29 @@ fn budget_checks_read_only_finding_reach_with_large_event_history() {
     add_finding(
         store,
         &reference,
-        finding_record(program, "finding-0", "provisional", vendor("high"), "app.example.com"),
+        finding_record(
+            program,
+            "finding-0",
+            "provisional",
+            vendor("high"),
+            "app.example.com",
+        ),
     );
-    add_state_event(store, program, "2026-01-05T10:01:00Z", "finding-0", "poc_verified");
+    add_state_event(
+        store,
+        program,
+        "2026-01-05T10:01:00Z",
+        "finding-0",
+        "poc_verified",
+    );
     let conn = store.open_db().unwrap();
     let tx = conn.unchecked_transaction().unwrap();
     {
         let mut stmt = tx
             .prepare("INSERT INTO events (program, data) VALUES (?1, ?2)")
             .unwrap();
-        let data = r#"{"ts":"2026-01-05T10:01:30Z","event":"gate_check","actor":"tester","data":{}}"#;
+        let data =
+            r#"{"ts":"2026-01-05T10:01:30Z","event":"gate_check","actor":"tester","data":{}}"#;
         for _ in 0..100_000 {
             stmt.execute(params![program, data]).unwrap();
         }
@@ -4676,7 +4869,13 @@ fn stale_plan_rejects_new_finding_set_event() {
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
     let program = "example-platform/example-program";
-    add_program(store, "example-platform", "example-program", json!([]), json!([]));
+    add_program(
+        store,
+        "example-platform",
+        "example-program",
+        json!([]),
+        json!([]),
+    );
     set_budget(
         store,
         &settings(
@@ -4690,22 +4889,40 @@ fn stale_plan_rejects_new_finding_set_event() {
     add_finding(
         store,
         &reference,
-        finding_record(program, "finding-0", "provisional", vendor("high"), "app.example.com"),
+        finding_record(
+            program,
+            "finding-0",
+            "provisional",
+            vendor("high"),
+            "app.example.com",
+        ),
     );
     let body = checkin("hunt-box-1", Some(&id), vec![], vec![reference.as_str()]);
     plugin_check_in(store, &body, t0 + chrono::Duration::seconds(1)).unwrap();
     let read_now = t0 + chrono::Duration::seconds(2);
     let empty = std::collections::BTreeSet::new();
     let state = budget::read_budget_state_db(store, &id, read_now, &empty).unwrap();
-    assert!(state.plan.is_empty(), "no finding has reached poc_verified yet");
-    add_state_event(store, program, "2026-01-05T10:00:03Z", "finding-0", "poc_verified");
+    assert!(
+        state.plan.is_empty(),
+        "no finding has reached poc_verified yet"
+    );
+    add_state_event(
+        store,
+        program,
+        "2026-01-05T10:00:03Z",
+        "finding-0",
+        "poc_verified",
+    );
     let mut conn = store.open_db().unwrap();
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
     let applied =
         budget::validate_and_apply_plan_tx(&tx, &id, &state.snapshot, read_now, &empty).unwrap();
-    assert!(applied.is_none(), "a new finding_set event invalidates the snapshot");
+    assert!(
+        applied.is_none(),
+        "a new finding_set event invalidates the snapshot"
+    );
     tx.commit().unwrap();
     drop(conn);
     let evaluated = budget::evaluate_campaign(store, &id, read_now, &empty).unwrap();
@@ -4714,3 +4931,514 @@ fn stale_plan_rejects_new_finding_set_event() {
     assert_eq!(evaluated.stops[0].budget, "findings");
 }
 
+#[test]
+fn machine_model_fields_and_admin_model_writes() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 2}}}),
+        ),
+        t0,
+    );
+    let model_a = json!({"providerID": "example-provider", "id": "example-model-a"});
+    let model_b =
+        json!({"providerID": "example-provider", "id": "example-model-b", "variant": "fast"});
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["models"] = json!([model_a, model_b]);
+    body["current_model"] = model_a.clone();
+    plugin_check_in(store, &body, t0).unwrap();
+
+    let machine = &list_machines(store, 10, 0, t0).unwrap()["machines"][0];
+    assert_eq!(machine["model"], Value::Null);
+    assert_eq!(machine["current_model"], model_a);
+    assert_eq!(machine["models"], json!([model_a, model_b]));
+    assert_eq!(machine["stop"], Value::Null);
+    assert_eq!(machine["work_blocked"], Value::Null);
+    assert!(machine.get("model_error").is_none());
+
+    // Unknown machine answers 404 for model/resume.
+    assert!(matches!(
+        set_machine_auto_accept(store, "ghost", &json!({"model": model_a}), t0),
+        Err(CampaignError::NotFound(_))
+    ));
+    assert!(matches!(
+        set_machine_auto_accept(store, "ghost", &json!({"resume": true}), t0),
+        Err(CampaignError::NotFound(_))
+    ));
+    // Unknown model answers 400.
+    assert!(matches!(
+        set_machine_auto_accept(
+            store,
+            "hunt-box-1",
+            &json!({"model": {"providerID": "example-provider", "id": "nope"}}),
+            t0
+        ),
+        Err(CampaignError::Invalid(_))
+    ));
+    // Empty body answers 400.
+    assert!(matches!(
+        set_machine_auto_accept(store, "hunt-box-1", &json!({}), t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    let chosen =
+        set_machine_auto_accept(store, "hunt-box-1", &json!({"model": model_b}), t0).unwrap();
+    assert_eq!(chosen["model"], model_b);
+    assert_eq!(chosen["stop"], Value::Null);
+
+    // Setting the same model does not clear a stop; a different one does.
+    let mut error = checkin("hunt-box-1", None, vec![], vec![]);
+    error["models"] = json!([model_a, model_b]);
+    error["current_model"] = model_b.clone();
+    error["model_error"] = json!({"id": "err-1", "reason": "model", "detail": "switch failed"});
+    let t1 = t0 + chrono::Duration::seconds(1);
+    let response = plugin_check_in(store, &error, t1).unwrap();
+    assert_eq!(response["model"], model_b);
+    assert_eq!(
+        response["stop"],
+        json!({
+            "scope": "machine",
+            "machine": "hunt-box-1",
+            "cause": "model",
+            "mode": "force",
+            "since": stamp(t1),
+            "interrupt": true,
+        })
+    );
+    assert!(response["stop"].get("budget").is_none());
+    let machine = &list_machines(store, 10, 0, t1).unwrap()["machines"][0];
+    assert_eq!(
+        machine["stop"],
+        json!({
+            "reason": "model",
+            "since": stamp(t1),
+            "detail": "switch failed",
+        })
+    );
+    assert_eq!(machine["work_blocked"], json!("model"));
+
+    let same = set_machine_auto_accept(
+        store,
+        "hunt-box-1",
+        &json!({"model": model_b}),
+        t0 + chrono::Duration::seconds(2),
+    )
+    .unwrap();
+    assert_eq!(same["stop"]["reason"], json!("model"));
+    let different = set_machine_auto_accept(
+        store,
+        "hunt-box-1",
+        &json!({"model": model_a}),
+        t0 + chrono::Duration::seconds(3),
+    )
+    .unwrap();
+    assert_eq!(different["model"], model_a);
+    assert_eq!(different["stop"], Value::Null);
+    assert_eq!(different["work_blocked"], Value::Null);
+
+    // A stale report with the cleared error id is ignored.
+    let mut stale = checkin("hunt-box-1", None, vec![], vec![]);
+    stale["models"] = json!([model_a, model_b]);
+    stale["current_model"] = model_a.clone();
+    stale["model_error"] = json!({"id": "err-1", "reason": "model", "detail": "switch failed"});
+    let response = plugin_check_in(store, &stale, t0 + chrono::Duration::seconds(4)).unwrap();
+    assert_eq!(response["stop"], Value::Null);
+    let machine = &list_machines(store, 10, 0, t0 + chrono::Duration::seconds(4)).unwrap()
+        ["machines"][0]
+        .clone();
+    assert_eq!(machine["stop"], Value::Null);
+
+    // A new error id sets a quota stop; resume clears it and ignores the id.
+    let mut quota = checkin("hunt-box-1", None, vec![], vec![]);
+    quota["models"] = json!([model_a, model_b]);
+    quota["current_model"] = model_a.clone();
+    quota["model_error"] =
+        json!({"id": "err-2", "reason": "quota", "detail": "provider quota exhausted"});
+    let response = plugin_check_in(store, &quota, t0 + chrono::Duration::seconds(5)).unwrap();
+    assert_eq!(response["stop"]["cause"], json!("quota"));
+    let machine = &list_machines(store, 10, 0, t0 + chrono::Duration::seconds(5)).unwrap()
+        ["machines"][0]
+        .clone();
+    assert_eq!(machine["work_blocked"], json!("quota"));
+    assert_eq!(machine["stop"]["reason"], json!("quota"));
+
+    // model_error null does not clear the stop.
+    let mut cleared = checkin("hunt-box-1", None, vec![], vec![]);
+    cleared["models"] = json!([model_a, model_b]);
+    cleared["current_model"] = model_a.clone();
+    cleared["model_error"] = Value::Null;
+    let response = plugin_check_in(store, &cleared, t0 + chrono::Duration::seconds(6)).unwrap();
+    assert_eq!(response["stop"]["cause"], json!("quota"));
+
+    let resumed = set_machine_auto_accept(
+        store,
+        "hunt-box-1",
+        &json!({"resume": true}),
+        t0 + chrono::Duration::seconds(7),
+    )
+    .unwrap();
+    assert_eq!(resumed["stop"], Value::Null);
+    assert_eq!(resumed["work_blocked"], Value::Null);
+    let again = set_machine_auto_accept(
+        store,
+        "hunt-box-1",
+        &json!({"resume": true}),
+        t0 + chrono::Duration::seconds(8),
+    )
+    .unwrap();
+    assert_eq!(again["stop"], Value::Null);
+
+    let mut stale_quota = checkin("hunt-box-1", None, vec![], vec![]);
+    stale_quota["models"] = json!([model_a, model_b]);
+    stale_quota["current_model"] = model_a.clone();
+    stale_quota["model_error"] =
+        json!({"id": "err-2", "reason": "quota", "detail": "provider quota exhausted"});
+    let response = plugin_check_in(store, &stale_quota, t0 + chrono::Duration::seconds(9)).unwrap();
+    assert_eq!(response["stop"], Value::Null);
+
+    // model null clears the chosen model.
+    let cleared_model = set_machine_auto_accept(
+        store,
+        "hunt-box-1",
+        &json!({"model": null}),
+        t0 + chrono::Duration::seconds(10),
+    )
+    .unwrap();
+    assert_eq!(cleared_model["model"], Value::Null);
+}
+
+#[test]
+fn machine_stop_blocks_work_slots_and_coordinator() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({
+                "hunt-box-1": {"subagents": {"limit": 2}},
+                "hunt-box-2": {"subagents": {"limit": 2}},
+            }),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    assert_eq!(
+        plugin_slot_put(store, "s-1", &slot_body, t0).unwrap()["granted"],
+        json!(true)
+    );
+    let expiry_before: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    let model = json!({"providerID": "example-provider", "id": "example-model-a"});
+    let mut error = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    error["models"] = json!([model]);
+    error["current_model"] = model.clone();
+    error["model_error"] = json!({"id": "err-1", "reason": "model", "detail": "switch failed"});
+    error["slots"] = json!(["s-1"]);
+    let t1 = t0 + chrono::Duration::seconds(10);
+    let response = plugin_check_in(store, &error, t1).unwrap();
+    assert_eq!(response["campaign"]["id"], json!(id));
+    assert_eq!(response["campaign"]["status"], json!("running"));
+    assert_eq!(response["campaign"]["assignment"], Value::Null);
+    assert_eq!(response["stop"]["scope"], json!("machine"));
+    assert_eq!(response["stop"]["cause"], json!("model"));
+    assert_eq!(response["gone_slots"], json!([]));
+    // Held slot is neither released nor renewed.
+    let expiry_after: String = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM campaign_slots WHERE slot = 's-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expiry_after, expiry_before);
+    // New and repeated slot requests are refused with stopped.
+    let new_slot = plugin_slot_put(
+        store,
+        "s-2",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a2"}),
+        t1,
+    )
+    .unwrap();
+    assert_eq!(new_slot, json!({"granted": false, "reason": "stopped"}));
+    let repeat = plugin_slot_put(store, "s-1", &slot_body, t1).unwrap();
+    assert_eq!(repeat, json!({"granted": false, "reason": "stopped"}));
+    // Campaign stays running.
+    let detail = get_campaign(store, &id, t1).unwrap();
+    assert_eq!(detail["campaign"]["status"], json!("running"));
+    assert_eq!(detail["stops"], json!([]));
+
+    // Resume restores work and slots.
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"resume": true}), t1).unwrap();
+    let mut after = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    after["models"] = json!([model]);
+    after["current_model"] = model.clone();
+    let t2 = t1 + chrono::Duration::seconds(1);
+    let response = plugin_check_in(store, &after, t2).unwrap();
+    assert_eq!(response["stop"], Value::Null);
+    assert_eq!(
+        response["campaign"]["assignment"],
+        json!({"coordinator": true, "orchestrator": true})
+    );
+    let granted = plugin_slot_put(
+        store,
+        "s-3",
+        &json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a3"}),
+        t2,
+    )
+    .unwrap();
+    assert_eq!(granted["granted"], json!(true));
+
+    // Stop again, then check coordinator selection.
+    let mut error2 = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    error2["models"] = json!([model]);
+    error2["current_model"] = model.clone();
+    error2["model_error"] =
+        json!({"id": "err-2", "reason": "quota", "detail": "provider quota exhausted"});
+    plugin_check_in(store, &error2, t2 + chrono::Duration::seconds(1)).unwrap();
+    stop_campaign(store, &id, &json!({}), t2 + chrono::Duration::seconds(1)).unwrap();
+    healthy_checkin(store, "hunt-box-2", t2 + chrono::Duration::seconds(1));
+    let created = create_campaign(
+        store,
+        &campaign_body(Value::Null),
+        t2 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    let started = start_campaign(
+        store,
+        created["id"].as_str().unwrap(),
+        t2 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    assert_eq!(started["coordinator_machine"], json!("hunt-box-2"));
+    stop_campaign(
+        store,
+        created["id"].as_str().unwrap(),
+        &json!({}),
+        t2 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    let named = create_campaign(
+        store,
+        &campaign_body(json!("hunt-box-1")),
+        t2 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    let error = start_campaign(
+        store,
+        named["id"].as_str().unwrap(),
+        t2 + chrono::Duration::seconds(1),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, CampaignError::Conflict(msg) if msg.contains("stopped")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn machine_stop_without_campaign_and_restart_persistence() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 2}}}),
+        ),
+        t0,
+    );
+    let model = json!({"providerID": "example-provider", "id": "example-model-a"});
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["models"] = json!([model]);
+    body["current_model"] = model.clone();
+    plugin_check_in(store, &body, t0).unwrap();
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"model": model}), t0).unwrap();
+    let mut error = checkin("hunt-box-1", None, vec![], vec![]);
+    error["models"] = json!([model]);
+    error["current_model"] = model.clone();
+    error["model_error"] =
+        json!({"id": "err-1", "reason": "quota", "detail": "provider quota exhausted"});
+    let t1 = t0 + chrono::Duration::seconds(1);
+    let response = plugin_check_in(store, &error, t1).unwrap();
+    assert_eq!(response["campaign"], Value::Null);
+    assert_eq!(response["model"], model);
+    assert_eq!(
+        response["stop"],
+        json!({
+            "scope": "machine",
+            "machine": "hunt-box-1",
+            "cause": "quota",
+            "mode": "force",
+            "since": stamp(t1),
+            "interrupt": true,
+        })
+    );
+
+    // A fresh Store over the same directory sees the same machine state.
+    let reopened = Store::new(tmp.root.clone());
+    let machine =
+        &list_machines(&reopened, 10, 0, t0 + chrono::Duration::seconds(2)).unwrap()["machines"][0];
+    assert_eq!(machine["model"], model);
+    assert_eq!(machine["current_model"], model);
+    assert_eq!(machine["models"], json!([model]));
+    assert_eq!(machine["stop"]["reason"], json!("quota"));
+    assert_eq!(machine["stop"]["detail"], json!("provider quota exhausted"));
+    assert_eq!(machine["work_blocked"], json!("quota"));
+
+    // Auto-pick names the work gate reason when the only machine is stopped.
+    let created = create_campaign(store, &campaign_body(Value::Null), t1).unwrap();
+    let error = start_campaign(store, created["id"].as_str().unwrap(), t1).unwrap_err();
+    assert!(
+        matches!(&error, CampaignError::Conflict(msg) if msg.contains("no machine can take work: quota")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn check_in_models_and_model_error_are_bounded() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id_limit = super::requests::ID_LIMIT;
+    let text_limit = super::requests::TEXT_LIMIT;
+    let model = json!({"providerID": "example-provider", "id": "example-model-a"});
+
+    // models list max 4096.
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["models"] = Value::Array(vec![model.clone(); super::requests::MAX_LIST_ITEMS]);
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+    body["models"] = Value::Array(vec![model.clone(); super::requests::MAX_LIST_ITEMS + 1]);
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    // Model ids max 1 KiB.
+    let long_id = "x".repeat(id_limit + 1);
+    body["models"] = json!([{"providerID": "example-provider", "id": long_id}]);
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+    body["models"] = json!([{"providerID": long_id, "id": "example-model-a"}]);
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+    body["models"] =
+        json!([{"providerID": "example-provider", "id": "example-model-a", "variant": long_id}]);
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+    body["models"] = json!([model]);
+    body["current_model"] = json!({"providerID": "example-provider", "id": long_id});
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+
+    // model_error id max 1 KiB, detail max 16 KiB, reason model or quota.
+    body["current_model"] = model.clone();
+    body["model_error"] = json!({"id": long_id, "reason": "model", "detail": "x"});
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+    body["model_error"] = json!({"id": "err-1", "reason": "other", "detail": "x"});
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+    body["model_error"] =
+        json!({"id": "err-1", "reason": "model", "detail": "x".repeat(text_limit + 1)});
+    assert!(matches!(
+        plugin_check_in(store, &body, t0),
+        Err(CampaignError::Invalid(_))
+    ));
+    body["model_error"] =
+        json!({"id": "err-1", "reason": "model", "detail": "x".repeat(text_limit)});
+    assert!(plugin_check_in(store, &body, t0).is_ok());
+}
+
+#[test]
+fn chosen_model_disappearing_from_reported_models() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let model_a = json!({"providerID": "example-provider", "id": "example-model-a"});
+    let model_b = json!({"providerID": "example-provider", "id": "example-model-b"});
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["models"] = json!([model_a, model_b]);
+    body["current_model"] = model_a.clone();
+    plugin_check_in(store, &body, t0).unwrap();
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"model": model_b}), t0).unwrap();
+
+    let mut gone = checkin("hunt-box-1", None, vec![], vec![]);
+    gone["models"] = json!([model_a]);
+    gone["current_model"] = model_a.clone();
+    plugin_check_in(store, &gone, t0 + chrono::Duration::seconds(1)).unwrap();
+    let machine =
+        &list_machines(store, 10, 0, t0 + chrono::Duration::seconds(1)).unwrap()["machines"][0];
+    assert_eq!(machine["model"], model_b);
+    assert_eq!(machine["models"], json!([model_a]));
+    assert_eq!(machine["stop"], Value::Null);
+    assert!(matches!(
+        set_machine_auto_accept(
+            store,
+            "hunt-box-1",
+            &json!({"model": model_b}),
+            t0 + chrono::Duration::seconds(2)
+        ),
+        Err(CampaignError::Invalid(_))
+    ));
+    let chosen = set_machine_auto_accept(
+        store,
+        "hunt-box-1",
+        &json!({"model": model_a}),
+        t0 + chrono::Duration::seconds(2),
+    )
+    .unwrap();
+    assert_eq!(chosen["model"], model_a);
+}
+
+#[test]
+fn machine_work_blocked_priority_with_stop() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    // No cap + stop -> stop reason wins over no_subagent_cap.
+    let mut body = checkin("hunt-box-1", None, vec![], vec![]);
+    body["model_error"] = json!({"id": "err-1", "reason": "model", "detail": "switch failed"});
+    plugin_check_in(store, &body, t0).unwrap();
+    let machine = &list_machines(store, 10, 0, t0).unwrap()["machines"][0];
+    assert_eq!(machine["work_blocked"], json!("model"));
+    // Excluded wins over stop.
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"excluded": true}), t0).unwrap();
+    let machine = &list_machines(store, 10, 0, t0).unwrap()["machines"][0];
+    assert_eq!(machine["work_blocked"], json!("excluded"));
+    // Unhealthy wins over excluded and stop.
+    let mut bad = checkin("hunt-box-1", None, vec![], vec![]);
+    bad["ready"] = json!({"workspace": false, "model": true, "context_watch": true});
+    plugin_check_in(store, &bad, t0).unwrap();
+    let machine = &list_machines(store, 10, 0, t0).unwrap()["machines"][0];
+    assert_eq!(machine["work_blocked"], json!("unhealthy"));
+}
