@@ -731,7 +731,7 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       const modelError = {
         "hunt-box-1": null,
         "hunt-box-2": null,
-        "hunt-box-3": "switch failed: model unavailable",
+        "hunt-box-3": { id: "err-hunt-box-3", reason: "model", detail: "switch failed: model unavailable" },
       };
       for (const name of ["hunt-box-1", "hunt-box-2", "hunt-box-3"]) {
         const res = await plugin("/plugin/check-in", "POST", {
@@ -1529,6 +1529,20 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         );
       });
       expect(stopped, "phone hunt-box-3 missing stop reason or Resume");
+      await phonePage.click({ cardText: "hunt-box-3", selector: "button", text: "Resume", exact: true });
+      await waitUntil(async () => {
+        const res = await api("/api/machines");
+        const machine = res.data.machines.find((item) => item.name === "hunt-box-3");
+        return machine && machine.stop === null;
+      }, "hunt-box-3 resumed");
+      await phonePage.waitFor(
+        () => {
+          const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-3");
+          return Boolean(article && !__text(article).includes("model stopped working"));
+        },
+        [],
+        "phone hunt-box-3 stop cleared",
+      );
       const layout = await assertNoSideScroll(phonePage, "phone machines");
       return layout;
     });
