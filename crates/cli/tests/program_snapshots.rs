@@ -1229,7 +1229,7 @@ fn snapshot_save_refuses_empty_visible_text_even_with_html() {
     ]);
     assert_eq!(code, 1, "out={} err={}", out, err);
     assert!(err.contains("page yielded no visible text"), "{}", err);
-    assert!(err.contains("capture the page in a browser"), "{}", err);
+    assert!(err.contains("fetch_snapshot and login: true"), "{}", err);
     assert_eq!(
         t.zb_ok(&[
             "snapshot",
@@ -1274,7 +1274,7 @@ fn snapshot_save_refuses_empty_visible_text_even_with_html() {
     );
     assert_eq!(code, 1, "out={} err={}", out, err);
     assert!(err.contains("page yielded no visible text"), "{}", err);
-    assert!(err.contains("capture the page in a browser"), "{}", err);
+    assert!(err.contains("fetch_snapshot and login: true"), "{}", err);
     assert_eq!(
         t.zb_ok(&[
             "snapshot",
@@ -1366,7 +1366,7 @@ fn snapshot_save_refuses_empty_visible_text_even_with_html() {
     );
     assert_eq!(code, 1, "out={} err={}", out, err);
     assert!(err.contains("page yielded no visible text"), "{}", err);
-    assert!(err.contains("capture the page in a browser"), "{}", err);
+    assert!(err.contains("fetch_snapshot and login: true"), "{}", err);
     assert_eq!(
         t.zb_ok(&[
             "snapshot",
@@ -1507,7 +1507,7 @@ fn snapshot_fetch_refuses_a_page_without_visible_text_and_preserves_existing() {
                 err
             );
             assert!(
-                err.contains("capture the page in a browser"),
+                err.contains("fetch_snapshot and login: true"),
                 "{} {}: {}",
                 label,
                 name,
@@ -2078,7 +2078,7 @@ fn serve_mcp_save_and_fetch_refuse_a_page_without_visible_text() {
             saved
         );
         assert!(
-            message.contains("capture the page in a browser"),
+            message.contains("fetch_snapshot and login: true"),
             "{}: {}",
             label,
             saved
@@ -2118,7 +2118,7 @@ fn serve_mcp_save_and_fetch_refuse_a_page_without_visible_text() {
             fetched
         );
         assert!(
-            message.contains("capture the page in a browser"),
+            message.contains("fetch_snapshot and login: true"),
             "{}: {}",
             label,
             fetched
