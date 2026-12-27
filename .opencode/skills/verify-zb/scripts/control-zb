@@ -39,6 +39,7 @@ Repo-local control surface for verifying zb (see SKILL.md).
   new-run                create target/verify-runs/<id>/{instance/{store,home},evidence}; print run dir
   doctor <run>           PASS/FAIL checks: binary, --help, init, doctor, MCP probe; nonzero exit on any FAIL
   zb <run> -- <args...>  run zb pinned to the run store; tee output+exit code into evidence/; propagate exit code
+  mcp <run> -- <tool> [json]  call one zb MCP tool pinned to the run store; tee output+exit code into evidence/; propagate exit code
   mcp-probe <run>        drive the verbatim MCP batch; save transcript to evidence/; assert protocol 2025-11-25 and the required default tools
   serve-probe <run>      start zb serve on loopback, drive MCP over HTTP (401s, initialize, required default tools, path, one SSE event), SIGTERM exit 0
   campaigns-probe <run>  start zb serve on loopback, cover budgets, campaigns, machines, plugin check-in/slots and /api/auth/check admin/reviewer/bearer gates
@@ -267,6 +268,30 @@ run_pinned() {
   (
     CDPATH= cd -- "$run" || exit 127
     pinned_env "$home" "$BIN" --root "$store" "$@"
+  )
+}
+
+mcp_call() { # <run> <tool> <json-args> [cache]
+  local run=$1 tool=$2 args=$3 cache=${4:-}
+  local store="$run/instance/store"
+  local home="$run/instance/home"
+  (
+    CDPATH= cd -- "$run" || exit 127
+    if [ -n "$cache" ]; then
+      mkdir -p "$cache" || exit 1
+      env "${ENV_SCRUB_ARGS[@]}" \
+        HOME="$home" \
+        XDG_CONFIG_HOME="$home/.config" \
+        OPENCODE_CONFIG_DIR="$home/.config/opencode" \
+        ZUBUG_DATA= \
+        ZUBUG_CACHE="$cache" \
+        USER=tester \
+        GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_CONFIG_SYSTEM=/dev/null \
+        python3 "$REPO_ROOT/scripts/zb_mcp.py" --zb "$BIN" --root "$store" "$tool" "$args"
+    else
+      pinned_env "$home" python3 "$REPO_ROOT/scripts/zb_mcp.py" --zb "$BIN" --root "$store" "$tool" "$args"
+    fi
   )
 }
 
@@ -558,6 +583,48 @@ cmd_zb() {
   return "$rc"
 }
 
+cmd_mcp() {
+  local run logfile tmpout tmperr rc tool args reason
+  if [ $# -lt 3 ] || [ "$2" != "--" ]; then
+    usage >&2
+    return 2
+  fi
+  run=$(require_run "$1") || return 1
+  shift 2
+  tool=$1
+  args=${2:-'{}'}
+  logfile=$(next_zb_log "$run")
+  BIN=$(resolve_binary || true)
+  if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+    reason=$(binary_missing_reason)
+    printf 'error: %s\n' "$reason" >&2
+    {
+      printf '$ zb mcp tools/call %s %s\n' "$tool" "$args"
+      printf 'binary_missing: %s\n' "$reason"
+      printf 'exit_code=127\n'
+    } >>"$logfile"
+    printf 'evidence: %s\n' "$logfile" >&2
+    return 127
+  fi
+  tmpout="$run/evidence/.call-out.$$"
+  tmperr="$run/evidence/.call-err.$$"
+  mcp_call "$run" "$tool" "$args" >"$tmpout" 2>"$tmperr"
+  rc=$?
+  cat "$tmpout"
+  cat "$tmperr" >&2
+  {
+    printf '$ zb mcp tools/call %s %s\n' "$tool" "$args"
+    printf 'binary=%s\n' "$BIN"
+    printf '%s\n' '--- stdout ---'
+    cat "$tmpout"
+    printf '%s\n' '--- stderr ---'
+    cat "$tmperr"
+    printf 'exit_code=%s\n' "$rc"
+  } >>"$logfile"
+  rm -f "$tmpout" "$tmperr"
+  return "$rc"
+}
+
 cmd_mcp_probe() {
   local run
   if [ $# -ne 1 ]; then
@@ -721,8 +788,8 @@ PYEOF
   curl -sN -H 'Accept: text/event-stream' -H @"$auth_header" "$base/mcp" >"$sse_log" &
   local sse_pid=$!
   sleep 0.3
-  run_pinned "$run" program add hackerone/acme --name Acme >/dev/null 2>&1 || true
-  run_pinned "$run" program set acme name=Acme2 >/dev/null 2>&1 || true
+  mcp_call "$run" add_program '{"ref":"hackerone/acme","name":"Acme"}' >/dev/null 2>&1 || true
+  mcp_call "$run" update_program '{"ref":"acme","set":["name=Acme2"]}' >/dev/null 2>&1 || true
   sleep 1
   kill "$sse_pid" 2>/dev/null || true
   wait "$sse_pid" 2>/dev/null || true
@@ -1239,7 +1306,7 @@ cmd_web_probe() {
   if ! run_pinned "$run" init >>"$seed" 2>&1; then
     seed_ok=fail
   fi
-  if [ "$seed_ok" = ok ] && ! run_pinned "$run" program add verify-platform/verify-program --name "Verify Program" --state open >>"$seed" 2>&1; then
+  if [ "$seed_ok" = ok ] && ! mcp_call "$run" add_program '{"ref":"verify-platform/verify-program","name":"Verify Program","state":"open"}' >>"$seed" 2>&1; then
     seed_ok=fail
   fi
   campaigns_assert "$assertions" seed "$seed_ok"
@@ -1338,10 +1405,10 @@ cmd_campaigns_probe() {
   : >"$reviewer_cookie"
   chmod 600 "$reviewer_cookie" || return 1
   local seed_ok=ok
-  if ! run_pinned "$run" program add hackerone/acme --name Acme --state open >>"$seed" 2>&1; then
+  if ! mcp_call "$run" add_program '{"ref":"hackerone/acme","name":"Acme","state":"open"}' >>"$seed" 2>&1; then
     seed_ok=fail
   fi
-  if ! run_pinned "$run" finding new hackerone/acme/cache-poison --title "Cache poisoning" >>"$seed" 2>&1; then
+  if ! mcp_call "$run" create_finding '{"path":"hackerone/acme/cache-poison","title":"Cache poisoning"}' >>"$seed" 2>&1; then
     seed_ok=fail
   fi
   campaigns_assert "$assertions" seed "$seed_ok"
@@ -1635,7 +1702,7 @@ cmd_campaigns_probe() {
     'd.get("campaign", {}).get("status") == "ended" and isinstance(d.get("campaign", {}).get("ended_at"), str)'
 
   # Finding state change after start, then the first assigned check-in.
-  if run_pinned "$run" finding set cache-poison state=poc_verified >>"$seed" 2>&1; then
+  if mcp_call "$run" update_finding '{"ref":"cache-poison","set":["state=poc_verified"]}' >>"$seed" 2>&1; then
     campaigns_assert "$assertions" finding_state_seed ok
   else
     campaigns_assert "$assertions" finding_state_seed fail
@@ -2599,13 +2666,13 @@ cmd_gc_probe() {
     gc_env_run "$run" init >>"$log" 2>&1 || true
   fi
   if [ ! -f "$store/platforms/hackerone.json" ]; then
-    gc_env_run "$run" platform add hackerone --name HackerOne >>"$log" 2>&1 || true
+    mcp_call "$run" add_platform '{"id":"hackerone","name":"HackerOne"}' "$run/instance/cache" >>"$log" 2>&1 || true
   fi
   if [ ! -f "$store/programs/hackerone/acme/program.json" ]; then
-    gc_env_run "$run" program add hackerone/acme --name Acme >>"$log" 2>&1 || true
+    mcp_call "$run" add_program '{"ref":"hackerone/acme","name":"Acme"}' "$run/instance/cache" >>"$log" 2>&1 || true
   fi
   if [ ! -d "$fdir" ]; then
-    gc_env_run "$run" finding new hackerone/acme/gcbug --title "Gc bug" >>"$log" 2>&1 || true
+    mcp_call "$run" create_finding '{"path":"hackerone/acme/gcbug","title":"Gc bug"}' "$run/instance/cache" >>"$log" 2>&1 || true
   fi
   mkdir -p "$fdir/.scratch/node_modules/pkg" "$fdir/.scratch/evidence" "$fdir/.scratch/video" "$fdir/.scratch/payload" "$fdir/.scratch/captures"
   printf 'build-output-bytes' >"$fdir/.scratch/node_modules/pkg/index.js"
@@ -2616,7 +2683,7 @@ cmd_gc_probe() {
   printf 'final\n' >"$fdir/.scratch/video/final.mp4"
   printf 'verify-dedup-bytes' >"$fdir/.scratch/payload/dup-a.bin"
   printf 'verify-dedup-bytes' >"$fdir/.scratch/captures/dup-b.bin"
-  gc_env_run "$run" finding set hackerone/acme/gcbug state=submitted >>"$log" 2>&1 || true
+  mcp_call "$run" update_finding '{"ref":"hackerone/acme/gcbug","set":["state=submitted"]}' "$run/instance/cache" >>"$log" 2>&1 || true
 
   gc_snapshot "$store" "$run/evidence/gc-before.txt"
   if gc_env_run "$run" gc plan --min-bytes 1 --json >"$run/evidence/gc-plan.json" 2>"$run/evidence/gc-plan.err"; then
@@ -3246,6 +3313,7 @@ main() {
     new-run) shift; cmd_new_run "$@" ;;
     doctor) shift; cmd_doctor "$@" ;;
     zb) shift; cmd_zb "$@" ;;
+    mcp) shift; cmd_mcp "$@" ;;
     mcp-probe) shift; cmd_mcp_probe "$@" ;;
     serve-probe) shift; cmd_serve_probe "$@" ;;
     campaigns-probe) shift; cmd_campaigns_probe "$@" ;;

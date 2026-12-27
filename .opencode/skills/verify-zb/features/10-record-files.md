@@ -27,8 +27,8 @@ Preconditions:
 - **Seed and serve.**
 
 ```bash
-scripts/control-zb zb "$RUN" -- program add hackerone/acme
-scripts/control-zb zb "$RUN" -- finding new hackerone/acme/leak --title Leak --asset api.acme.com
+scripts/control-zb mcp "$RUN" -- add_program '{"ref":"hackerone/acme"}'
+scripts/control-zb mcp "$RUN" -- create_finding '{"path":"hackerone/acme/leak","title":"Leak","asset":"api.acme.com"}'
 (umask 077; head -c32 /dev/urandom | base64 > "$RUN/instance/server-token")
 echo 'notes v1' > "$RUN/instance/store/findings/hackerone/acme/leak/NOTES.md"
 env -i PATH="$PATH" HOME="$RUN/instance/home" "$ZB" --root "$RUN/instance/store" serve --bind 127.0.0.1 --port 0 --token-file "$RUN/instance/server-token" > "$RUN/evidence/file-serve.log" 2>&1 &
