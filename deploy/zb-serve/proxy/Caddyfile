@@ -1,6 +1,6 @@
 # The proxy of compose.yaml: /board/ goes to the board, /huntbrowser/ to the
-# clean browser and /login-browser/ to the login browser view once `zb serve`
-# has let the caller in, everything else goes to `zb serve`.
+# clean browser relay and /login-browser/ to the login browser view once
+# `zb serve` has let the caller in, everything else goes to `zb serve`.
 {
 	admin off
 	auto_https off
@@ -52,8 +52,8 @@
 			}
 		}
 
-		# The clean browser for agents. It checks the same ZuBug login as the
-		# board; the browser never sees the ZuBug token or cookie.
+		# The clean browser relay for agents. It checks the same ZuBug login as
+		# the board; the relay and browser never see the ZuBug token or cookie.
 		@huntbrowser_bare path /huntbrowser
 		redir @huntbrowser_bare /huntbrowser/{?query} 308
 
@@ -61,7 +61,7 @@
 			forward_auth {$ZB_UPSTREAM} {
 				uri /api/auth/check?
 			}
-			reverse_proxy huntbrowser:8931 {
+			reverse_proxy huntbrowser-relay:8932 {
 				header_up -Authorization
 				header_up -Cookie
 			}

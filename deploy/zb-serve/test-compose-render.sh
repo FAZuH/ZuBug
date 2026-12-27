@@ -30,6 +30,9 @@ HOSTILE_ENV=(
   "ZUBUG_MEMORY_TOKEN=/host/memory-token"
   "ZUBUG_MEMORY_SUMMARIZER_TOKEN=/host/memory-summarizer-token"
   "HUNTBROWSER_ALLOWED_HOST=/host/browser"
+  "HUNTBROWSER_RELAY_IDLE_MS=1"
+  "HUNTBROWSER_RELAY_MAX_CONTEXTS=1"
+  "HUNTBROWSER_RELAY_CALL_TIMEOUT_MS=1"
   "ZB_LOGIN_BROWSER_CDP_URL=http://host:9222"
   "ZB_LOGIN_BROWSER_HOSTS=host.example.test"
   "LOGIN_BROWSER_VNC_PASSWORD_FILE=/host/vnc-password"
@@ -54,6 +57,9 @@ RELOCATED_ENV=(
   "ZB_SERVE_OPTMEM_ALLOWED_HOST=memory.example.test"
   "ZB_SERVE_OPTMEM_UPSTREAM=optmem:9000"
   "ZB_SERVE_HUNTBROWSER_ALLOWED_HOST=browser.example.test"
+  "ZB_SERVE_HUNTBROWSER_RELAY_IDLE_MS=60000"
+  "ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS=4"
+  "ZB_SERVE_HUNTBROWSER_RELAY_CALL_TIMEOUT_MS=120000"
   "ZB_SERVE_LOGIN_BROWSER_CDP_URL=http://login-browser:9999"
   "ZB_SERVE_LOGIN_BROWSER_HOSTS=login.example.test"
 )
@@ -98,6 +104,13 @@ if mode == "default":
         "OPTMEM_ALLOWED_HOST": "",
     }
     expected_huntbrowser_host = ""
+    expected_relay_env = {
+        "HUNTBROWSER_URL": "http://huntbrowser:8931/mcp",
+        "HUNTBROWSER_RELAY_PORT": "8932",
+        "HUNTBROWSER_RELAY_IDLE_MS": "900000",
+        "HUNTBROWSER_RELAY_MAX_CONTEXTS": "8",
+        "HUNTBROWSER_RELAY_CALL_TIMEOUT_MS": "180000",
+    }
     expected_login_cdp_url = "http://login-browser:9223"
     expected_login_hosts = ""
 elif mode == "relocated":
@@ -127,6 +140,13 @@ elif mode == "relocated":
         "OPTMEM_ALLOWED_HOST": "memory.example.test",
     }
     expected_huntbrowser_host = "browser.example.test"
+    expected_relay_env = {
+        "HUNTBROWSER_URL": "http://huntbrowser:8931/mcp",
+        "HUNTBROWSER_RELAY_PORT": "8932",
+        "HUNTBROWSER_RELAY_IDLE_MS": "60000",
+        "HUNTBROWSER_RELAY_MAX_CONTEXTS": "4",
+        "HUNTBROWSER_RELAY_CALL_TIMEOUT_MS": "120000",
+    }
     expected_login_cdp_url = "http://login-browser:9999"
     expected_login_hosts = "login.example.test"
 else:
@@ -177,7 +197,7 @@ assert huntbrowser.get("image") == f"zb-huntbrowser:{expected_image.split(':', 1
     f"{mode}: huntbrowser image {huntbrowser.get('image')!r}"
 )
 assert "profiles" not in huntbrowser, f"{mode}: huntbrowser is optional {huntbrowser.get('profiles')!r}"
-assert set(huntbrowser.get("networks", {})) == {"huntbrowser-proxy", "huntbrowser-egress"}, (
+assert set(huntbrowser.get("networks", {})) == {"huntbrowser-relay", "huntbrowser-egress"}, (
     f"{mode}: huntbrowser networks {huntbrowser.get('networks')!r}"
 )
 assert "ports" not in huntbrowser, f"{mode}: huntbrowser publishes a port {huntbrowser['ports']!r}"
@@ -186,7 +206,7 @@ assert huntbrowser.get("cap_drop") == ["ALL"], f"{mode}: huntbrowser cap_drop {h
 assert huntbrowser.get("security_opt") == ["no-new-privileges:true"], (
     f"{mode}: huntbrowser security_opt {huntbrowser.get('security_opt')!r}"
 )
-assert huntbrowser.get("mem_limit") == str(768 * 1024 * 1024), (
+assert huntbrowser.get("mem_limit") == str(3 * 1024 * 1024 * 1024), (
     f"{mode}: huntbrowser mem_limit {huntbrowser.get('mem_limit')!r}"
 )
 assert huntbrowser.get("pids_limit") == 512, f"{mode}: huntbrowser pids_limit {huntbrowser.get('pids_limit')!r}"
@@ -197,6 +217,29 @@ assert huntbrowser.get("environment") == {"HUNTBROWSER_ALLOWED_HOST": expected_h
     f"{mode}: huntbrowser environment {huntbrowser.get('environment')!r}"
 )
 assert "volumes" not in huntbrowser, f"{mode}: huntbrowser mounts {huntbrowser.get('volumes')!r}"
+
+relay = cfg["services"]["huntbrowser-relay"]
+assert relay.get("image") == f"zb-huntbrowser-relay:{expected_image.split(':', 1)[1]}", (
+    f"{mode}: huntbrowser-relay image {relay.get('image')!r}"
+)
+assert "profiles" not in relay, f"{mode}: huntbrowser-relay is optional {relay.get('profiles')!r}"
+assert set(relay.get("networks", {})) == {"huntbrowser-proxy", "huntbrowser-relay"}, (
+    f"{mode}: huntbrowser-relay networks {relay.get('networks')!r}"
+)
+assert "ports" not in relay, f"{mode}: huntbrowser-relay publishes a port {relay['ports']!r}"
+assert relay.get("read_only") is True, f"{mode}: huntbrowser-relay is writable"
+assert relay.get("cap_drop") == ["ALL"], f"{mode}: huntbrowser-relay cap_drop {relay.get('cap_drop')!r}"
+assert relay.get("security_opt") == ["no-new-privileges:true"], (
+    f"{mode}: huntbrowser-relay security_opt {relay.get('security_opt')!r}"
+)
+assert relay.get("mem_limit") == str(128 * 1024 * 1024), (
+    f"{mode}: huntbrowser-relay mem_limit {relay.get('mem_limit')!r}"
+)
+assert relay.get("pids_limit") == 128, f"{mode}: huntbrowser-relay pids_limit {relay.get('pids_limit')!r}"
+assert relay.get("environment") == expected_relay_env, (
+    f"{mode}: huntbrowser-relay environment {relay.get('environment')!r}"
+)
+assert "volumes" not in relay, f"{mode}: huntbrowser-relay mounts {relay.get('volumes')!r}"
 
 egress = cfg["services"]["egress-proxy"]
 assert egress.get("image") == f"zb-egress-proxy:{expected_image.split(':', 1)[1]}", (
@@ -219,7 +262,7 @@ assert egress.get("pids_limit") == 128, f"{mode}: egress-proxy pids_limit {egres
 assert "volumes" not in egress, f"{mode}: egress-proxy mounts {egress.get('volumes')!r}"
 
 networks = cfg["networks"]
-for name in ("huntbrowser-proxy", "huntbrowser-egress", "login-cdp", "login-view", "login-egress"):
+for name in ("huntbrowser-proxy", "huntbrowser-relay", "huntbrowser-egress", "login-cdp", "login-view", "login-egress"):
     network = networks[name]
     assert network.get("internal") is True, f"{mode}: {name} is not internal {network!r}"
     assert network.get("driver_opts") == {

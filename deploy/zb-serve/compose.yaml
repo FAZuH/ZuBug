@@ -123,9 +123,8 @@ services:
 
   # Clean browser for agents at /huntbrowser/. The browser reaches the internet
   # only through egress-proxy over an internal network, and its only ingress is
-  # proxy over another internal network. A process in the container can also
-  # reach proxy (Caddy) on huntbrowser-proxy; it has no direct route to
-  # zb-serve, board, the host or the internet.
+  # huntbrowser-relay over another internal network. It has no direct route to
+  # proxy, zb-serve, board, the host or the internet.
   huntbrowser:
     build:
       context: ./huntbrowser
@@ -141,9 +140,11 @@ services:
     environment:
       HUNTBROWSER_ALLOWED_HOST: ${ZB_SERVE_HUNTBROWSER_ALLOWED_HOST:-}
     networks:
-      - huntbrowser-proxy
+      - huntbrowser-relay
       - huntbrowser-egress
-    mem_limit: 768m
+    # 8 browser contexts fit: ~237 MiB for one, ~553 MiB for 8 simple pages,
+    # ~1.15 GiB steady and ~1.97 GiB peak for 8 heavy pages.
+    mem_limit: 3g
     pids_limit: 512
     shm_size: 512m
     healthcheck:
@@ -160,6 +161,40 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  # Per-session relay for the clean browser (#470). It gives each OpenCode
+  # session its own Playwright MCP session and browser context, keyed on
+  # _meta["ai.opencode/sessionID"]. It is the only ingress to huntbrowser and
+  # the only service besides proxy on huntbrowser-proxy.
+  huntbrowser-relay:
+    build:
+      context: ./huntbrowser-relay
+    image: zb-huntbrowser-relay:${ZB_SERVE_IMAGE_TAG:-dev}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HUNTBROWSER_URL: http://huntbrowser:8931/mcp
+      HUNTBROWSER_RELAY_PORT: "8932"
+      HUNTBROWSER_RELAY_IDLE_MS: ${ZB_SERVE_HUNTBROWSER_RELAY_IDLE_MS:-900000}
+      HUNTBROWSER_RELAY_MAX_CONTEXTS: ${ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS:-8}
+      HUNTBROWSER_RELAY_CALL_TIMEOUT_MS: ${ZB_SERVE_HUNTBROWSER_RELAY_CALL_TIMEOUT_MS:-180000}
+    networks:
+      - huntbrowser-proxy
+      - huntbrowser-relay
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8932/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # Filtering forward proxy for huntbrowser and login-browser. It resolves the
   # target, denies private, CGNAT, loopback, link-local, host/gateway and
@@ -236,7 +271,7 @@ services:
       start_period: 20s
 
   # The only published port. /board/ goes to the board, /huntbrowser/ to the
-  # clean browser, /login-browser/ to the login browser view, /memory/ to
+  # clean browser relay, /login-browser/ to the login browser view, /memory/ to
   # optmem when running, and everything else to zb-serve.
   proxy:
     build:
@@ -279,6 +314,11 @@ networks:
   # Internal networks have no gateway address, so containers cannot reach host
   # services listening on the bridge address. Requires Docker Engine 28.0+.
   huntbrowser-proxy:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  huntbrowser-relay:
     internal: true
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated

@@ -209,6 +209,12 @@ jobs:
       - name: Egress proxy tests
         working-directory: deploy/zb-serve/egress-proxy
         run: node --test
+      - name: Install huntbrowser relay dependencies
+        working-directory: deploy/zb-serve/huntbrowser-relay
+        run: npm ci
+      - name: Huntbrowser relay tests
+        working-directory: deploy/zb-serve/huntbrowser-relay
+        run: node --test
       # The ZuBug plugin has no dependencies: bun alone runs its suites.
       - name: ZuBug plugin tests
         working-directory: configs/plugins/zubug
@@ -347,6 +353,8 @@ jobs:
         run: docker build -t zb-proxy:ci deploy/zb-serve/proxy
       - name: Build huntbrowser image
         run: docker build -t zb-huntbrowser:ci deploy/zb-serve/huntbrowser
+      - name: Build huntbrowser relay image
+        run: docker build -t zb-huntbrowser-relay:ci deploy/zb-serve/huntbrowser-relay
       - name: Build egress-proxy image
         run: docker build -t zb-egress-proxy:ci deploy/zb-serve/egress-proxy
       - name: Build login-browser image

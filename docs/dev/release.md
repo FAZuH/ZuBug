@@ -23,8 +23,9 @@ declare `on: workflow_call`) first; a failure stops the release. It then:
    `ghcr.io/fazuh/zubug-serve:<version>`, `ghcr.io/fazuh/zubug-board:<version>`,
    `ghcr.io/fazuh/zubug-proxy:<version>`,
    `ghcr.io/fazuh/zubug-huntbrowser:<version>`,
+   `ghcr.io/fazuh/zubug-huntbrowser-relay:<version>`,
    `ghcr.io/fazuh/zubug-egress-proxy:<version>` and
-   `ghcr.io/fazuh/zubug-login-browser:<version>`, then pushes all six. Nothing
+   `ghcr.io/fazuh/zubug-login-browser:<version>`, then pushes all seven. Nothing
    of the release is on GitHub yet, so a failure stops the run with no commit,
    tag or GitHub Release published. A new package on GHCR starts private: make
    it public once, by hand, after its first release;

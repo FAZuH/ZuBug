@@ -12,3 +12,4 @@ id_rsa*
 auth.db
 auth.db-*
 deploy/zb-serve/board/node_modules/
+deploy/zb-serve/huntbrowser-relay/node_modules/

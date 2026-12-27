@@ -4,8 +4,9 @@
 # started.
 #
 # With ZB_SERVE_IMAGE_TAG set, zb-serve:<tag>, zb-board:<tag>, zb-proxy:<tag>,
-# zb-huntbrowser:<tag>, zb-egress-proxy:<tag> and zb-login-browser:<tag> are
-# used as they are (CI builds them first); without it all are built as :test.
+# zb-huntbrowser:<tag>, zb-huntbrowser-relay:<tag>, zb-egress-proxy:<tag> and
+# zb-login-browser:<tag> are used as they are (CI builds them first); without
+# it all are built as :test.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -311,23 +312,32 @@ docker run -d --name "$PRIVC" --network "$PRIV_NET" --network-alias private.test
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
   --entrypoint node "zb-egress-proxy:$TAG" -e "$ORIGIN_SCRIPT" 0.0.0.0 >/dev/null
 
-# The browser is on internal networks only, with no published ports.
+# The browser is on internal networks only, with no published ports, and only
+# the relay reaches it.
 hb=$(compose ps -q huntbrowser)
+hr=$(compose ps -q huntbrowser-relay)
 ep=$(compose ps -q egress-proxy)
 networks_of() { docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$1" | tr ' ' '\n' | grep -v '^$' | sort | paste -sd, -; }
-expect "huntbrowser networks" "zb-up-test-$$_huntbrowser-egress,zb-up-test-$$_huntbrowser-proxy" "$(networks_of "$hb")"
+expect "huntbrowser networks" "zb-up-test-$$_huntbrowser-egress,zb-up-test-$$_huntbrowser-relay" "$(networks_of "$hb")"
+expect "huntbrowser-relay networks" "zb-up-test-$$_huntbrowser-proxy,zb-up-test-$$_huntbrowser-relay" "$(networks_of "$hr")"
 expect "egress-proxy networks" "zb-up-test-$$_egress,zb-up-test-$$_huntbrowser-egress,zb-up-test-$$_login-egress" "$(networks_of "$ep")"
 docker network connect "$PUB_NET" "$ep"
 docker network connect "$PUB6_NET" "$ep"
 docker network connect "$PRIV_NET" "$ep"
 expect "huntbrowser published ports" none "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$hb" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not d else d)')"
 expect "huntbrowser host bindings" none "$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$hb" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not any(v for v in (d or {}).values()) else d)')"
-expect "huntbrowser memory" 805306368 "$(docker inspect -f '{{.HostConfig.Memory}}' "$hb")"
+expect "huntbrowser memory" 3221225472 "$(docker inspect -f '{{.HostConfig.Memory}}' "$hb")"
 expect "huntbrowser pids" 512 "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$hb")"
 expect "huntbrowser shm" 536870912 "$(docker inspect -f '{{.HostConfig.ShmSize}}' "$hb")"
+expect "huntbrowser-relay published ports" none "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$hr" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("none" if not d else d)')"
+expect "huntbrowser-relay read only" true "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$hr")"
+expect "huntbrowser-relay cap drop" '["ALL"]' "$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$hr")"
+expect "huntbrowser-relay security opt" '["no-new-privileges:true"]' "$(docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$hr")"
+expect "huntbrowser-relay memory" 134217728 "$(docker inspect -f '{{.HostConfig.Memory}}' "$hr")"
+expect "huntbrowser-relay pids" 128 "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$hr")"
 expect "egress-proxy memory" 134217728 "$(docker inspect -f '{{.HostConfig.Memory}}' "$ep")"
 expect "egress-proxy pids" 128 "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$ep")"
-for net in huntbrowser-proxy huntbrowser-egress; do
+for net in huntbrowser-proxy huntbrowser-relay huntbrowser-egress; do
   net_id=$(docker network ls --filter "label=com.docker.compose.project=zb-up-test-$$" --filter "label=com.docker.compose.network=$net" -q)
   expect "$net internal" true "$(docker network inspect -f '{{.Internal}}' "$net_id")"
   expect "$net gateway mode" "com.docker.network.bridge.gateway_mode_ipv4=isolated com.docker.network.bridge.gateway_mode_ipv6=isolated" \
@@ -392,9 +402,9 @@ for (const host of targets) {
 }
 ' 203.0.113.10 2606:4700:4700::10
 
-# A process in huntbrowser can reach proxy on huntbrowser-proxy; the browser
-# itself cannot (egress-proxy denies private destinations).
-compose exec -T huntbrowser node -e '
+# The relay can reach proxy on huntbrowser-proxy; huntbrowser cannot. Only the
+# relay reaches huntbrowser: proxy has no route to it.
+compose exec -T huntbrowser-relay node -e '
 const http = require("http");
 function get(path) {
   return new Promise((resolve) => {
@@ -405,10 +415,23 @@ function get(path) {
   const health = await get("/api/health");
   const board = await get("/board/api/tasks");
   const ok = health === 200 && board === 401;
-  console.log(`${ok ? "PASS" : "FAIL"} process reaches proxy: /api/health ${health}, /board/api/tasks ${board}`);
+  console.log(`${ok ? "PASS" : "FAIL"} relay reaches proxy: /api/health ${health}, /board/api/tasks ${board}`);
   process.exit(ok ? 0 : 1);
 })();
 ' "$PORT"
+expect "huntbrowser cannot reach proxy" fail "$(compose exec -T huntbrowser node -e '
+const http = require("http");
+http.get({ host: "proxy", port: process.argv[1], path: "/api/health" }, (res) => { res.resume(); console.log("ok"); process.exit(0); }).on("error", () => { console.log("fail"); process.exit(0); });
+' "$PORT" 2>/dev/null || echo fail)"
+expect "relay reaches huntbrowser" ok "$(compose exec -T huntbrowser-relay node -e '
+const net = require("net");
+const socket = net.connect({ host: "huntbrowser", port: 8931 });
+const timer = setTimeout(() => { console.log("fail"); process.exit(0); }, 3000);
+socket.on("connect", () => { clearTimeout(timer); console.log("ok"); process.exit(0); });
+socket.on("error", () => { clearTimeout(timer); console.log("fail"); process.exit(0); });
+' 2>/dev/null || echo fail)"
+expect "proxy cannot reach huntbrowser" fail \
+  "$(compose exec -T proxy wget -T 3 -q -O - http://huntbrowser:8931/ >/dev/null 2>&1 && echo ok || echo fail)"
 
 # Through the proxy: the public-like origin works, private addresses and
 # redirects to them are refused, and two MCP sessions do not share a context.
@@ -422,8 +445,9 @@ base, token, origin, origin6, private_ip, private_host, proxy_url = sys.argv[1:8
 
 
 class Mcp:
-    def __init__(self):
+    def __init__(self, session_id=None):
         self.session = None
+        self.session_id = session_id
         self.next_id = 1
 
     def _post(self, payload):
@@ -478,12 +502,33 @@ class Mcp:
             raise RuntimeError(f"initialize {status}: {body}")
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
-    def call(self, name, arguments=None):
+    def list_tools(self):
+        status, body = self._post({
+            "jsonrpc": "2.0",
+            "id": self.next_id,
+            "method": "tools/list",
+            "params": {},
+        })
+        self.next_id += 1
+        if status != 200:
+            raise RuntimeError(f"tools/list {status}: {body}")
+        for message in self._parse(body):
+            if "result" in message:
+                return message["result"].get("tools", [])
+            if "error" in message:
+                raise RuntimeError(f"tools/list error: {message['error']}")
+        raise RuntimeError(f"tools/list: no result in {body!r}")
+
+    def call(self, name, arguments=None, session_id=None):
+        params = {"name": name, "arguments": arguments or {}}
+        sid = self.session_id if session_id is None else session_id
+        if sid is not None:
+            params["_meta"] = {"ai.opencode/sessionID": sid}
         status, body = self._post({
             "jsonrpc": "2.0",
             "id": self.next_id,
             "method": "tools/call",
-            "params": {"name": name, "arguments": arguments or {}},
+            "params": params,
         })
         self.next_id += 1
         if status != 200:
@@ -507,10 +552,26 @@ def expect(what, ok, detail):
     print(f"PASS {what}: {detail}")
 
 
-a = Mcp()
+a = Mcp("ses_compose_a")
 a.initialize()
-b = Mcp()
+b = Mcp("ses_compose_b")
 b.initialize()
+
+names = [tool["name"] for tool in a.list_tools()]
+expect("blocked tool not listed", "browser_run_code_unsafe" not in names, f"{len(names)} tools")
+
+r = a.call("browser_run_code_unsafe", {"code": "1"})
+expect("blocked tool refused", r.get("isError") is True and "not available through this relay" in text(r), text(r))
+
+anon = Mcp()
+anon.initialize()
+r = anon.call("browser_navigate", {"url": f"http://{origin}/"})
+expect("missing session ID refused", r.get("isError") is True and "no valid OpenCode session ID" in text(r), text(r))
+
+bad = Mcp("bad id!")
+bad.initialize()
+r = bad.call("browser_navigate", {"url": f"http://{origin}/"})
+expect("malformed session ID refused", r.get("isError") is True and "no valid OpenCode session ID" in text(r), text(r))
 
 r = text(a.call("browser_navigate", {"url": f"http://{origin}/"}))
 expect("browser reaches public origin", "public origin" in r, r.splitlines()[0] if r else "empty")
