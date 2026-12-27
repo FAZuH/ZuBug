@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install a ZuBug release into the store, then set up the workspace with zb init.
-# Usage: ./install.sh [DIR] [--allow-dirty]
+# Usage: ./install.sh [DIR] [--allow-dirty] [--campaigns] [--no-boot-service]
 set -euo pipefail
 
 err() { printf 'error: %s\n' "$*" >&2; }
@@ -26,12 +26,17 @@ PYRENAME
 
 DIR_ARG=""
 ALLOW_DIRTY=0
+BOOT_SERVICE=1
+CAMPAIGNS=0
 while [ $# -gt 0 ]; do
   arg="$1"
   shift
   case "$arg" in
     --allow-dirty) ALLOW_DIRTY=1 ;;
-    -h|--help) printf 'usage: install.sh [DIR] [--allow-dirty]\n'; exit 0 ;;
+    --campaigns) CAMPAIGNS=1 ;;
+    --no-boot-service|--skip-boot-service) BOOT_SERVICE=0 ;;
+    --boot-service) printf 'warning: --boot-service is now the default; use --no-boot-service to skip it (campaigns need --campaigns)\n' >&2 ;;
+    -h|--help) printf 'usage: install.sh [DIR] [--allow-dirty] [--campaigns] [--no-boot-service]\n'; exit 0 ;;
     --*) err "unknown option: $arg"; exit 2 ;;
     *)
       if [ -n "$DIR_ARG" ]; then err "unexpected extra argument: $arg"; exit 2; fi
@@ -469,4 +474,329 @@ fi
 # swap it drops the plugin without logging until it restarts.
 if [ -n "$PREV_CURRENT" ]; then
   printf '\nupgraded: restart OpenCode to load the new plugin (background service: opencode service restart; restart any other OpenCode server yourself)\n'
+fi
+
+# 9. Optional campaign enrolment: only --campaigns writes the setting, so a
+# re-run never turns a machine's campaigns setting off or on by itself.
+if [ "$CAMPAIGNS" -eq 1 ]; then
+  CAMPAIGN_PLUGIN=$(env WORKSPACE="$WORKSPACE" python3 - <<'PYCAMPAIGNS'
+import json, os, subprocess, sys
+from pathlib import Path
+
+workspace = Path(os.environ["WORKSPACE"])
+
+def canonical_project(directory):
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "--git-common-dir"],
+            check=True, capture_output=True, text=True, timeout=2,
+        ).stdout.strip()
+    except Exception:
+        return directory
+    if not common:
+        return directory
+    git_dir = Path(common) if Path(common).is_absolute() else directory / common
+    git_dir = Path(os.path.normpath(str(git_dir)))
+    return git_dir.parent if git_dir.name == ".git" else git_dir
+
+project = canonical_project(workspace)
+plugin_dir = project / ".opencode" / "zubug"
+plugin_path = plugin_dir / "plugin.json"
+plugin = {}
+if plugin_path.is_file():
+    try:
+        plugin = json.loads(plugin_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        print(f"{plugin_path}: invalid JSON: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(plugin, dict):
+        print(f"{plugin_path}: plugin.json must be a JSON object", file=sys.stderr)
+        sys.exit(1)
+plugin["campaigns"] = True
+plugin_dir.mkdir(parents=True, exist_ok=True)
+plugin_mode = plugin_path.stat().st_mode & 0o777 if plugin_path.is_file() else 0o600
+plugin_tmp = plugin_path.with_name(f".plugin.json.tmp-{os.getpid()}")
+plugin_tmp.write_text(json.dumps(plugin, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+os.chmod(plugin_tmp, plugin_mode)
+os.replace(plugin_tmp, plugin_path)
+print(plugin_path)
+PYCAMPAIGNS
+  ) || { err "--campaigns: could not update plugin.json"; exit 1; }
+  printf 'campaigns: enrolled in %s\n' "$CAMPAIGN_PLUGIN"
+fi
+
+enable_linger() {
+  local user="${USER:-}"
+  if [ -z "$user" ]; then user=$(id -un 2>/dev/null || true); fi
+  if [ -z "$user" ]; then
+    printf 'warning: boot service needs lingering to start at boot without a login; run: loginctl enable-linger <user>\n' >&2
+    return 0
+  fi
+  if command -v loginctl >/dev/null 2>&1 && loginctl enable-linger "$user" >/dev/null 2>&1; then
+    printf 'boot:      lingering enabled for %s\n' "$user"
+  else
+    printf 'warning: boot service needs lingering to start at boot without a login; run: loginctl enable-linger %s\n' "$user" >&2
+  fi
+}
+
+# 10. Boot service: set up and enabled by default on Linux with systemd. Skip
+# with --no-boot-service; warn, never fail, without systemd. An OpenCode service
+# that is already running (ours or another) is never doubled or broken.
+if [ "${ZB_SKIP_BOOT_SERVICE:-}" = "1" ]; then
+  printf 'boot:      skipped (ZB_SKIP_BOOT_SERVICE=1)\n'
+elif [ "$BOOT_SERVICE" -eq 1 ]; then
+  if [ "$(uname -s)" != "Linux" ]; then
+    printf 'warning: boot service skipped: systemd is not available on this system\n' >&2
+  elif ! command -v systemctl >/dev/null 2>&1; then
+    printf 'warning: boot service skipped: systemctl not found (no systemd)\n' >&2
+  else
+    OPENCODE_BIN=$(command -v opencode 2>/dev/null || true)
+    PYTHON_BIN=$(command -v python3 2>/dev/null || true)
+    if [ -z "$OPENCODE_BIN" ]; then
+      printf 'warning: boot service skipped: opencode not found on PATH\n' >&2
+    elif [ -z "$PYTHON_BIN" ]; then
+      printf 'warning: boot service skipped: python3 not found on PATH\n' >&2
+    else
+      case "$OPENCODE_BIN" in
+        /*) ;;
+        *) OPENCODE_BIN="$PWD/$OPENCODE_BIN" ;;
+      esac
+      case "$PYTHON_BIN" in
+        /*) ;;
+        *) PYTHON_BIN="$PWD/$PYTHON_BIN" ;;
+      esac
+      BOOT_SCRIPT="$CURRENT/systemd/zubug-campaign-location.py"
+      if [ ! -f "$BOOT_SCRIPT" ]; then
+        printf 'warning: boot service skipped: the release has no campaign location helper at %s\n' "$BOOT_SCRIPT" >&2
+      else
+        if ! BOOT_OUT=$(env OPENCODE_BIN="$OPENCODE_BIN" PYTHON_BIN="$PYTHON_BIN" BOOT_SCRIPT="$BOOT_SCRIPT" WORKSPACE="$WORKSPACE" STORE="$STORE" CACHE="$CACHE" python3 - <<'PYBOOT'
+import json, os, subprocess, sys
+from pathlib import Path
+
+home = Path(os.environ.get("HOME") or "~").expanduser()
+def xdg(name, fallback):
+    value = os.environ.get(name)
+    return Path(value).expanduser() if value else home / fallback
+config_home = xdg("XDG_CONFIG_HOME", ".config")
+state_home = xdg("XDG_STATE_HOME", ".local/state")
+data_home = xdg("XDG_DATA_HOME", ".local/share")
+cache_home = xdg("XDG_CACHE_HOME", ".cache")
+workspace = Path(os.environ["WORKSPACE"])
+store = Path(os.environ["STORE"])
+cache = Path(os.environ["CACHE"])
+opencode_bin = os.environ["OPENCODE_BIN"]
+python_bin = os.environ["PYTHON_BIN"]
+boot_script = Path(os.environ["BOOT_SCRIPT"])
+
+def skip(reason):
+    print(f"warning: boot service skipped: {reason}", file=sys.stderr)
+    print("SKIP")
+    raise SystemExit(0)
+
+def systemctl_user(*args):
+    try:
+        return subprocess.run(
+            ["systemctl", "--user", *args],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except Exception:
+        return None
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+our_active = False
+status = systemctl_user("is-active", "--quiet", "zubug-campaign.service")
+if status is not None and status.returncode == 0:
+    our_active = True
+
+foreign_reason = None
+if not our_active:
+    service_file = state_home / "opencode" / "service.json"
+    try:
+        info = json.loads(service_file.read_text(encoding="utf-8"))
+        pid = info.get("pid")
+        if isinstance(pid, int) and pid > 1 and pid_alive(pid):
+            foreign_reason = f"an OpenCode service is already running (pid {pid}); existing service left untouched"
+    except (OSError, ValueError):
+        pass
+if not our_active and foreign_reason is None:
+    units = systemctl_user("list-units", "--type=service", "--state=running", "--no-legend", "--no-pager")
+    if units is not None and units.returncode == 0:
+        for line in units.stdout.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            name = parts[0]
+            if name != "zubug-campaign.service" and "opencode" in name.lower():
+                foreign_reason = f"another OpenCode service ({name}) is already running; existing service left untouched"
+                break
+if foreign_reason is not None:
+    skip(foreign_reason)
+
+def install_bin_dir():
+    for name in ("ZUBUG_BIN_DIR", "XDG_BIN_HOME"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return Path(value).expanduser()
+    return home / ".local" / "bin"
+
+path_dirs = []
+for entry in [
+    install_bin_dir(),
+    store / "configs" / "current" / "bin",
+    Path(opencode_bin).parent,
+    Path(python_bin).parent,
+    Path("/usr/local/bin"), Path("/usr/bin"), Path("/bin"),
+]:
+    text = str(entry)
+    if text and text not in path_dirs:
+        path_dirs.append(text)
+unit_env = {
+    "HOME": str(home),
+    "XDG_CONFIG_HOME": str(config_home),
+    "XDG_STATE_HOME": str(state_home),
+    "XDG_DATA_HOME": str(data_home),
+    "XDG_CACHE_HOME": str(cache_home),
+    "PATH": ":".join(path_dirs),
+    "ZUBUG_DATA": str(store),
+    "ZUBUG_CACHE": str(cache),
+    "ZUBUG_WORKSPACE": str(workspace),
+}
+config_dir_override = os.environ.get("ZUBUG_CONFIG_DIR", "").strip()
+if config_dir_override:
+    override = Path(config_dir_override).expanduser()
+    if not override.is_absolute():
+        override = workspace / override
+    unit_env["ZUBUG_CONFIG_DIR"] = str(Path(os.path.normpath(str(override))))
+
+config_dir = config_home / "opencode"
+config_path = config_dir / "opencode.json"
+jsonc = config_dir / "opencode.jsonc"
+if jsonc.exists():
+    skip(f"{jsonc} exists; set experimental.location_idle_timeout to false there instead")
+data = {}
+if config_path.is_file():
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        skip(f"{config_path}: invalid JSON: {exc}")
+    except OSError as exc:
+        skip(f"could not read {config_path}: {exc}")
+    if not isinstance(data, dict):
+        skip(f"{config_path}: config must be a JSON object")
+experimental = data.get("experimental")
+if experimental is None:
+    experimental = {}
+elif not isinstance(experimental, dict):
+    skip(f"{config_path}: experimental must be a JSON object")
+experimental["location_idle_timeout"] = False
+data["experimental"] = experimental
+tmp = config_path.with_name(f".opencode.json.tmp-{os.getpid()}")
+try:
+    config_dir.mkdir(parents=True, exist_ok=True)
+    mode = config_path.stat().st_mode & 0o777 if config_path.is_file() else 0o600
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.chmod(tmp, mode)
+    os.replace(tmp, config_path)
+except OSError as exc:
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    skip(f"could not write {config_path}: {exc}")
+
+def esc(value):
+    return '"' + str(value).replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+unit_dir = config_home / "systemd" / "user"
+unit_path = unit_dir / "zubug-campaign.service"
+service_file = state_home / "opencode" / "service.json"
+lines = [
+    "[Unit]",
+    "Description=ZuBug campaign work: OpenCode service",
+    "Wants=network-online.target",
+    "After=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    f"WorkingDirectory={esc(workspace)}",
+    *[
+        f"Environment=\"{key}={str(value).replace('%', '%%').replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))}\""
+        for key, value in unit_env.items()
+    ],
+    f"ExecStart={esc(opencode_bin)} serve --service",
+    f"ExecStartPost={esc(python_bin)} {esc(boot_script)} {esc(service_file)} {esc(workspace)}",
+    "TimeoutStartSec=90",
+    "Restart=on-failure",
+    "RestartSec=5",
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+]
+try:
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    unit_path.write_text("\n".join(lines), encoding="utf-8")
+except OSError as exc:
+    skip(f"could not write {unit_path}: {exc}")
+print("ACTIVE" if our_active else "NEW")
+print(unit_path)
+print(config_path)
+PYBOOT
+        ); then
+          printf 'warning: boot service skipped: the setup helper failed\n' >&2
+          BOOT_OUT="SKIP"
+        fi
+        STATUS=$(printf '%s\n' "$BOOT_OUT" | sed -n '1p')
+        UNIT_PATH=$(printf '%s\n' "$BOOT_OUT" | sed -n '2p')
+        CONFIG_PATH=$(printf '%s\n' "$BOOT_OUT" | sed -n '3p')
+        if [ "$STATUS" = "SKIP" ]; then
+          :
+        elif [ "$STATUS" = "ACTIVE" ]; then
+          printf 'boot:      %s already running (idle unload off in %s)\n' "$UNIT_PATH" "$CONFIG_PATH"
+          if ! systemctl --user daemon-reload; then
+            printf 'warning: systemctl --user daemon-reload failed; the running service was left as is\n' >&2
+            if [ "$CAMPAIGNS" -eq 1 ]; then
+              printf 'warning: campaigns enrolment changed; restart the service yourself: systemctl --user restart zubug-campaign.service\n' >&2
+            fi
+          elif ! systemctl --user enable zubug-campaign.service; then
+            printf 'warning: systemctl --user enable zubug-campaign.service failed; enable it yourself\n' >&2
+            if [ "$CAMPAIGNS" -eq 1 ]; then
+              printf 'warning: campaigns enrolment changed; restart the service yourself: systemctl --user restart zubug-campaign.service\n' >&2
+            fi
+          else
+            printf 'boot:      kept zubug-campaign.service running and enabled\n'
+            if [ "$CAMPAIGNS" -eq 1 ]; then
+              if systemctl --user restart zubug-campaign.service; then
+                printf 'campaigns: restarted zubug-campaign.service to load campaign enrolment\n'
+              else
+                printf 'warning: campaigns enrolment changed; restart the service yourself: systemctl --user restart zubug-campaign.service\n' >&2
+              fi
+            fi
+          fi
+        else
+          printf 'boot:      %s (idle unload off in %s)\n' "$UNIT_PATH" "$CONFIG_PATH"
+          if ! systemctl --user daemon-reload; then
+            printf 'warning: systemctl --user daemon-reload failed; enable the unit yourself: systemctl --user enable --now zubug-campaign.service\n' >&2
+          elif ! systemctl --user enable --now zubug-campaign.service; then
+            printf 'warning: systemctl --user enable --now zubug-campaign.service failed; enable it yourself\n' >&2
+          else
+            printf 'boot:      enabled and started zubug-campaign.service\n'
+          fi
+        fi
+        if [ "$STATUS" != "SKIP" ]; then
+          enable_linger
+        fi
+      fi
+    fi
+  fi
 fi

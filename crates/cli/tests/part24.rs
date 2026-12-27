@@ -317,7 +317,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         .as_array()
         .expect("tools array")
         .clone();
-    assert_eq!(tools.len(), 19, "default tool set over HTTP");
+    assert_eq!(tools.len(), 21, "default tool set over HTTP");
     assert!(!tools
         .iter()
         .any(|tool| tool["name"] == json!("get_auth_status")));
@@ -330,7 +330,7 @@ fn serve_http_mcp_initialize_list_and_call() {
             .unwrap_or_else(|| panic!("tools for {}", query))
             .clone()
     };
-    assert_eq!(listing("toolsets=all").len(), 47);
+    assert_eq!(listing("toolsets=all").len(), 51);
     let read_only = listing("toolsets=all&read_only=true");
     assert!(!read_only.is_empty());
     assert!(read_only
@@ -640,7 +640,7 @@ fn serve_requires_auth_on_mcp_and_git_routes() {
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             port,
             TOKEN,
-            1024 * 1024 + 10
+            zb_server::httpd::MCP_MAX_BODY_BYTES + 10
         );
         stream.write_all(request.as_bytes()).unwrap();
         let mut reader = BufReader::new(stream);
@@ -650,6 +650,32 @@ fn serve_requires_auth_on_mcp_and_git_routes() {
     };
     assert!(oversized.contains("413"), "{}", oversized);
 
+    assert_eq!(server.shutdown(), 0);
+}
+
+#[test]
+fn serve_refuses_oversized_mcp_body_before_authenticating() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let port = server.port;
+    for auth in ["", "Authorization: Bearer wrong-token\r\n"] {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            port,
+            auth,
+            zb_server::httpd::MCP_MAX_BODY_BYTES
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut status = String::new();
+        reader.read_line(&mut status).unwrap();
+        assert!(status.contains("413"), "auth {:?}: {}", auth, status);
+    }
     assert_eq!(server.shutdown(), 0);
 }
 
@@ -890,7 +916,7 @@ fn mcp_proxy_bridges_stdio_to_the_http_endpoint() {
     assert_eq!(lines[0]["result"]["protocolVersion"], json!("2025-11-25"));
     assert_eq!(
         lines[1]["result"]["tools"].as_array().expect("tools").len(),
-        19
+        21
     );
     assert_eq!(server.shutdown(), 0);
 }
@@ -941,7 +967,7 @@ fn mcp_connect_http_and_https_register_secret_free_proxy_entries() {
             "mcp",
             "proxy",
             "--url",
-            "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+            "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs"
         ])
     );
     assert!(entry.get("environment").is_none());
@@ -956,7 +982,7 @@ fn mcp_connect_http_and_https_register_secret_free_proxy_entries() {
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         report["url"],
-        json!("http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops")
+        json!("http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs")
     );
     assert_eq!(report["registration"], json!("direct-merge"));
     assert_eq!(report["server"].as_str(), Some(name.as_str()));
@@ -991,19 +1017,120 @@ fn mcp_connect_http_and_https_register_secret_free_proxy_entries() {
             "mcp",
             "proxy",
             "--url",
-            "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops"
+            "https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs"
         ])
     );
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         report["url"],
-        json!("https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops")
+        json!("https://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs")
     );
     assert_eq!(report["registration"], json!("direct-merge"));
     assert_eq!(report["server"].as_str(), Some(name.as_str()));
     assert!(report["url"].as_str().unwrap().starts_with("https://"));
     let text = fs::read_to_string(&project).unwrap();
     assert!(!text.contains("token"), "{}", text);
+}
+
+#[test]
+fn mcp_connect_keeps_hand_edited_http_url_and_writes_program_write_deny_rules() {
+    let t = T::new();
+    t.init();
+    let ws = t.tmp.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let resolved = fs::canonicalize(&ws).unwrap();
+    let server = format!(
+        "zb-{}",
+        &sha256_hex(resolved.display().to_string().as_bytes())[..8]
+    );
+    let project = ws.join(".opencode/opencode.json");
+    let mut servers = serde_json::Map::new();
+    servers.insert(
+        "zb-backup".to_string(),
+        json!({"type": "local", "command": ["/bin/backup"]}),
+    );
+    servers.insert(
+        server.clone(),
+        json!({
+            "type": "local",
+            "command": ["/opt/zb/bin/zb", "mcp", "proxy", "--url",
+                "https://hunt.example/mcp?toolsets=default,ops"]
+        }),
+    );
+    t.write_json(
+        &project,
+        &json!({
+            "theme": "dark",
+            "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}],
+            "mcp": {"servers": servers},
+        }),
+    );
+    let empty_path = t.tmp.join("empty-path");
+    fs::create_dir_all(&empty_path).unwrap();
+    let (code, out, err) = t.run_env(
+        &[
+            "mcp",
+            "connect",
+            "--workspace",
+            &ws.display().to_string(),
+            "--json",
+        ],
+        &[("PATH", &empty_path.display().to_string())],
+    );
+    assert_eq!(code, 0, "{} {}", out, err);
+    let config = t.read_json(&project);
+    assert_eq!(config["theme"], json!("dark"));
+    let servers = config["mcp"]["servers"].as_object().unwrap();
+    assert_eq!(servers.len(), 2, "{}", config);
+    assert_eq!(
+        servers["zb-backup"],
+        json!({"type": "local", "command": ["/bin/backup"]})
+    );
+    let urls: Vec<&str> = servers
+        .values()
+        .filter_map(|entry| entry["command"].as_array())
+        .filter_map(|command| {
+            command
+                .iter()
+                .filter_map(|part| part.as_str())
+                .position(|part| part == "--url")
+                .and_then(|at| command[at + 1].as_str())
+        })
+        .collect();
+    assert_eq!(
+        urls,
+        vec!["https://hunt.example/mcp?toolsets=default,ops,programs"],
+        "the hand-edited URL is kept and gains programs: {}",
+        config
+    );
+    let rules = config["permissions"].as_array().expect("permissions array");
+    assert_eq!(rules.len(), 5, "{}", config);
+    assert_eq!(
+        rules[0],
+        json!({"action": "shell", "resource": "*", "effect": "ask"})
+    );
+    assert_eq!(
+        rules[1],
+        json!({"action": "zb*_add_program", "resource": "*", "effect": "deny"})
+    );
+    assert_eq!(
+        rules[2],
+        json!({"action": "zb*_update_program", "resource": "*", "effect": "deny"})
+    );
+    assert_eq!(
+        rules[3],
+        json!({"action": "zb*_save_snapshot", "resource": "*", "effect": "deny"})
+    );
+    assert_eq!(
+        rules[4],
+        json!({"action": "zb*_fetch_snapshot", "resource": "*", "effect": "deny"})
+    );
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["server"], json!(server));
+    assert_eq!(
+        report["url"],
+        json!("https://hunt.example/mcp?toolsets=default,ops,programs")
+    );
 }
 
 #[test]

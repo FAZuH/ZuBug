@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { startBoard, type Board, type BoardSeams } from "./board/board.js"
 import { startCampaigns, type Campaigns, type CampaignSeams } from "./campaign/index.js"
+import { startMemory, type Memory, type MemorySeams } from "./memory/index.js"
 import { pausedNames } from "./board/front.js"
 import { discoverConnection, type ConnectionConfig } from "./config.js"
 import {
@@ -96,8 +97,18 @@ export interface PromptEventLike {
   sessionID: string
 }
 
+export interface SystemPartLike {
+  type?: string
+  text?: string
+  [key: string]: unknown
+}
+
 export interface ContextEventLike {
   sessionID: string
+  agent?: string
+  system?: SystemPartLike[]
+  messages?: unknown[]
+  tools?: Record<string, unknown>
 }
 
 export interface IdleEventLike {
@@ -116,11 +127,42 @@ export interface EventDomainLike {
 
 // The session hooks the plugin listens to: a prompt or a model request means a
 // turn is running (busy), the idle hook means it finished (idle).
+export interface PermissionDomainLike {
+  list?(input: { sessionID: string }): Promise<unknown>
+  reply?(input: {
+    sessionID: string
+    requestID: string
+    decision: "once" | "always" | "reject"
+    message?: string
+  }): Promise<unknown>
+}
+
+export interface FormDomainLike {
+  list?(input: { sessionID: string }): Promise<unknown>
+  reply?(input: { sessionID: string; formID: string; answer: Record<string, string | string[]> }): Promise<unknown>
+  cancel?(input: { sessionID: string; formID: string; message?: string }): Promise<unknown>
+}
+
 export interface SyntheticInputLike {
   sessionID: string
   text: string
   description?: string
   metadata?: Record<string, unknown>
+  resume?: boolean
+}
+
+export interface SessionCreateLike {
+  parentID?: string
+  title?: string
+  agent?: string
+  model?: { id: string; providerID: string; variant?: string }
+  metadata?: Record<string, unknown>
+}
+
+export interface SessionPromptLike {
+  sessionID: string
+  text: string
+  delivery?: "steer" | "queue"
   resume?: boolean
 }
 
@@ -130,6 +172,10 @@ export interface SessionLike {
   // Used by campaigns only.
   interrupt?(input: { sessionID: string }): Promise<unknown>
   list?(input: { parentID: string }): Promise<unknown>
+  create?(input: { title?: string; agent?: string }): Promise<unknown>
+  prompt?(input: { sessionID: string; text: string }): Promise<unknown>
+  switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
+  form?: FormDomainLike
   hook(
     name: "prompt",
     callback: (event: PromptEventLike) => Promise<void> | void,
@@ -139,9 +185,22 @@ export interface SessionLike {
     callback: (event: ContextEventLike) => Promise<void> | void,
   ): Promise<RegistrationLike>
   hook(
+    name: "compaction",
+    callback: (event: ContextEventLike) => Promise<void> | void,
+  ): Promise<RegistrationLike>
+  hook(
+    name: "generate",
+    callback: (event: ContextEventLike) => Promise<void> | void,
+  ): Promise<RegistrationLike>
+  hook(
     name: "experimental.idle",
     callback: (event: IdleEventLike) => Promise<void> | void,
   ): Promise<RegistrationLike>
+}
+
+export interface AgentDomainLike {
+  get?(input: { agentID: string }): Promise<unknown>
+  list?(input?: { location?: { directory?: string } }): Promise<unknown>
 }
 
 export interface PluginContextLike {
@@ -151,7 +210,9 @@ export interface PluginContextLike {
   event: EventDomainLike
   session: SessionLike
   tool: ToolDomainLike
-  // What campaigns report about the machine.
+  // The memory subagent's model and what campaigns report about the machine.
+  agent?: AgentDomainLike
+  permission?: PermissionDomainLike
   model?: { default?: () => Promise<unknown> }
   plugin?: { list?: () => Promise<unknown> }
 }
@@ -196,6 +257,8 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "glob", "l
 // The tools the ZuBug server marks readOnlyHint in tools/list.
 export const ZB_READ_TOOLS: ReadonlySet<string> = new Set([
   "get_record",
+  "list_snapshots",
+  "read_snapshot",
   "list_records",
   "list_findings",
   "search_records",
@@ -763,10 +826,36 @@ const server = {
       log(new Error(`board is off: ${error instanceof Error ? error.message : String(error)}`))
     }
 
-    campaigns?.start(async (sessionID, note) => board?.releaseClaims(sessionID, note))
+    let memory: Memory | undefined
+    try {
+      memory = await startMemory(ctx, {
+        projectDir: canonicalProject(ctx.location?.directory ?? process.cwd()),
+        board,
+        campaigns,
+        log,
+        seams: ctx.options?._memory as MemorySeams | undefined,
+      })
+      if (memory) registrations.push(memory.registration)
+    } catch (error) {
+      log(new Error(`memory is off: ${error instanceof Error ? error.message : String(error)}`))
+    }
+
+    campaigns?.start(
+      async (sessionID, note) => board?.releaseClaims(sessionID, note),
+      board
+        ? {
+            name: (sessionID) => board.name(sessionID),
+            blockTask: (sessionID, task, detail) => board.blockTask(sessionID, task, detail),
+            extendBlock: (task, by) => board.extendBlock(task, by),
+            unblockTask: (task, by) => board.unblockTask(task, by),
+            postTask: (task, by, text) => board.postTask(task, by, text),
+          }
+        : undefined,
+    )
 
     return async () => {
       await campaigns?.stop()
+      memory?.stop()
       board?.stop()
       stopped = true
       if (pollTimer !== undefined) clearTimeout(pollTimer)

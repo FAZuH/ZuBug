@@ -29,6 +29,13 @@ pub fn default_config() -> Value {
                 ("sweep_categories", Value::Array(vec![])),
             ]),
         ),
+        (
+            "snapshots",
+            make_obj(vec![(
+                "versions",
+                Value::from(crate::snapshots::DEFAULT_SNAPSHOT_VERSIONS),
+            )]),
+        ),
     ])
 }
 
@@ -168,6 +175,36 @@ pub fn config_problems(config: &Value) -> Vec<String> {
             }
         }
     }
+    if let Some(snapshots_value) = obj.get("snapshots") {
+        if !snapshots_value.is_null() {
+            if !snapshots_value.is_object() {
+                problems.push("config.json: snapshots must be an object".to_string());
+            } else if let Some(snapshots_obj) = snapshots_value.as_object() {
+                let mut unknown: Vec<String> = snapshots_obj
+                    .keys()
+                    .filter(|k| !["versions"].contains(&k.as_str()))
+                    .cloned()
+                    .collect();
+                unknown.sort();
+                if !unknown.is_empty() {
+                    let names: Vec<String> = unknown.iter().map(|k| name_text_str(k)).collect();
+                    problems.push(format!(
+                        "config.json: snapshots has unknown key(s): {}",
+                        names.join(", ")
+                    ));
+                }
+                if let Some(versions) = snapshots_obj.get("versions") {
+                    let ok = versions.as_i64().map(|n| n >= 1).unwrap_or(false);
+                    if !ok {
+                        problems.push(
+                            "config.json: snapshots.versions must be an integer of at least 1"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        }
+    }
     // An absent (or null) server block is valid; serve has its own defaults.
     if let Some(server_value) = obj.get("server").filter(|value| !value.is_null()) {
         if !server_value.is_object() {
@@ -251,6 +288,7 @@ const CONFIG_KEYS: &[&str] = &[
     "payout_gate",
     "gc.retention_days",
     "gc.sweep_categories",
+    "snapshots.versions",
     "server.bind",
     "server.port",
     "server.token_file",
@@ -280,6 +318,39 @@ fn ensure_gc_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
     root.get_mut("gc")
         .and_then(|v| v.as_object_mut())
         .ok_or_else(|| "config gc must be an object".to_string())
+}
+
+fn ensure_snapshots_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
+    let root = obj_mut(config)?;
+    match root.get("snapshots") {
+        Some(Value::Object(_)) => {}
+        Some(Value::Null) | None => {
+            root.insert(
+                "snapshots".to_string(),
+                make_obj(vec![(
+                    "versions",
+                    Value::from(crate::snapshots::DEFAULT_SNAPSHOT_VERSIONS),
+                )]),
+            );
+        }
+        Some(_) => return zb_err("config snapshots must be an object"),
+    }
+    root.get_mut("snapshots")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| "config snapshots must be an object".to_string())
+}
+
+/// How many changed versions of each snapshot to keep.
+pub fn snapshot_versions(store: &Store) -> Res<usize> {
+    let config = load_config(store)?;
+    let versions = obj_get(&config, "snapshots")
+        .and_then(|v| v.get("versions"))
+        .and_then(Value::as_i64)
+        .unwrap_or(crate::snapshots::DEFAULT_SNAPSHOT_VERSIONS as i64);
+    if versions < 1 {
+        return zb_err("config snapshots.versions must be at least 1");
+    }
+    Ok(versions as usize)
 }
 
 fn ensure_server_obj(config: &mut Value) -> Res<&mut Map<String, Value>> {
@@ -377,6 +448,16 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
                     Value::Array(cats.into_iter().map(Value::String).collect()),
                 );
             }
+            continue;
+        }
+        if key == "snapshots.versions" {
+            let raw = &pair[eq + 1..];
+            let versions: i64 = match raw.trim().parse() {
+                Ok(n) if n >= 1 => n,
+                _ => return zb_err("snapshots.versions must be an integer of at least 1"),
+            };
+            ensure_snapshots_obj(&mut config)?
+                .insert("versions".to_string(), Value::from(versions));
             continue;
         }
         if key == TRACK_KEY {

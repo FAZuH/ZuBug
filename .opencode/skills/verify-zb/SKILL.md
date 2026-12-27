@@ -1,24 +1,28 @@
 ---
 name: verify-zb
-description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (control-cli lane), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, or verifying the budgets, campaigns, machines, plugin, requests, grants, excluded-machine and Discord HTTP routes. Repo-local dev tooling only; never installed."
+description: "Verify zb, the bug-bounty data store, through its real CLI and MCP surface (stdio and HTTP) using the repo-local control-zb harness (CLI, MCP, HTTP and headless-browser lanes), and the Agent Board server on its Unix socket under deploy/zb-serve/board. Use when proving zb behavior end to end, seeding a program, hunt or finding in an isolated store, running the payout gate, checking MCP tool parity, running the board server tests and socket API on Node 22, verifying the budgets, campaigns, machines, plugin, requests, grants, excluded-machine and Discord HTTP routes, or driving the campaign, budgets, machines and permissions web pages in headless Chromium. Repo-local dev tooling only; never installed."
 ---
 
 # Verify zb
 
 `zb` is a Rust CLI that owns writes, validation and path lookup for a
 plain-file bug-bounty data store, plus an MCP server over stdio (`zb mcp`)
-whose task tools run CLI leaves (19 in the `default` toolset, more behind
+whose task tools run CLI leaves (a `default` toolset verified by required tool names, more behind
 `--toolsets`; see `docs/zb.md`, Tools). There is no TUI and no daemon; the one long-lived `zb` process is
 `zb serve`, the HTTP MCP and web server that `serve-probe`,
-`campaigns-probe` and `campaign-requests-probe` start and stop inside a run. Separately, `board-probe`
+`campaigns-probe`, `campaign-requests-probe` and `web-probe` start and stop
+inside a run. `web-probe` builds `web` and the server from the checkout under
+test and drives the embedded campaign, budgets, machines and permissions pages
+in headless Chromium over Chrome DevTools Protocol (no Playwright dependency).
+Separately, `board-probe`
 starts the repo-local Agent Board server
 (`deploy/zb-serve/board/server.mjs`, Node 22) on a run-local Unix socket.
 Otherwise verification means building the real binary once and
 driving short-lived `zb` processes against a disposable store. The control
 surface is `scripts/control-zb` in this directory (pstack is the
 playbook set this skill was generated under; a lane is its control surface
-for one app shape, and `control-cli` here means the CLI+MCP surface as
-opposed to a browser UI). Commands below and in `features/` run from this
+for one app shape: the CLI+MCP lane is the default, and `web-probe` adds the
+headless-browser lane over the embedded web UI). Commands below and in `features/` run from this
 skill's directory
 (`.opencode/skills/verify-zb/`), so the harness is spelled
 `scripts/control-zb`; from the repo root the same helper is
@@ -98,7 +102,7 @@ overrides (`XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_BIN_HOME`,
 `ZB_BUGCROWD_API_TOKEN`, `ZUBUG_INSTALL_REEXEC`). A workspace path works
 unchanged wherever a run path
 does (`doctor`, `zb`, `mcp-probe`, `serve-probe`, `campaigns-probe`,
-`campaign-requests-probe`, `gc-probe`, `board-probe`), so parallel
+`campaign-requests-probe`, `gc-probe`, `web-probe`, `board-probe`), so parallel
 agents drive separate workspaces without interfering. `ws-remove <name>`
 removes only that name's `instance/` and keeps its `evidence/`, exactly as
 `cleanup` does for a run; the run model above is unchanged.
@@ -121,7 +125,7 @@ run store only if that store is not initialised yet). It prints one
   (`doctor: N errors, M warnings`). Exit 0 is the pass; warnings on a fresh
   store (for example `no workspace configured`) are expected.
 - `mcp`: the probe transcript asserts `protocolVersion` `2025-11-25` and
-  exactly 19 tools.
+  that every required default tool name is present (unique, none prefixed `zb_`).
 
 Run `doctor` first whenever anything looks off, and after every build. The
 full transcript is saved to `<run>/evidence/doctor.log`.
@@ -166,10 +170,14 @@ scripts/control-zb zb "$RUN" -- finding new hackerone/acme/cache-poison --title 
 scripts/control-zb zb "$RUN" -- gate check acme --asset api.acme.com --json
 ```
 
-The last line exits 2 with result `BLOCKED` (`no policy snapshot`). On a
-pure-CLI seed that is the honest outcome, not a failure: capturing exit 2
-plus the JSON is the proof for feature 03. A `PASS` needs a seeded policy
-snapshot (see features/03-gate-check.md).
+The last line exits 2 with result `BLOCKED` (`no policy snapshot`,
+`missing program snapshots: scope, program, rules, rewards, excluded,
+safe_harbor, testing`, `platform rules missing for hackerone: platform
+record not found`). On a pure-CLI seed that is the honest outcome, not a
+failure: capturing exit 2 plus the JSON is the proof for feature 03. A `PASS`
+needs the legacy policy snapshot plus the seven required program snapshots
+and the `hackerone` platform record with its four required rules snapshots
+seeded (see features/03-gate-check.md).
 
 Drive MCP through the probe, which sends one verbatim JSON-RPC batch
 (`initialize`, `notifications/initialized`, `tools/list`, `ping`,
@@ -180,8 +188,8 @@ store:
 scripts/control-zb mcp-probe "$RUN"
 ```
 
-`mcp-probe` asserts protocol `2025-11-25`, 19 tools, a `ping` result, and a
-`get_path` result containing the run store, then saves the transcript.
+`mcp-probe` asserts protocol `2025-11-25`, the required default tools, a
+`ping` result, and a `get_path` result containing the run store, then saves the transcript.
 
 Drive `zb serve` through its probe, which starts the server on loopback with
 a run-local 0600 token file, drives MCP over HTTP, opens one SSE stream, and
@@ -192,7 +200,7 @@ scripts/control-zb serve-probe "$RUN"
 ```
 
 `serve-probe` asserts a 401 with an empty body on `/mcp` for a missing and
-a wrong token (the MCP realm only), `initialize`, 19 tools, a `get_path` call,
+a wrong token (the MCP realm only), `initialize`, the required default tools, a `get_path` call,
 one `notifications/zb_event`
 SSE message for a program change made through the CLI, and a clean SIGTERM
 exit 0; the assertions land in `<run>/evidence/serve-assertions.txt`.
@@ -229,6 +237,12 @@ Everything the helper drives lands in `<run>/evidence/`:
   `.log` and `campaign-requests-probe.log` (skip/binary/python errors) from
   `campaign-requests-probe`. Its token, auth-header, cookie and fake-webhook
   files live under `instance/` (0600, removed with `cleanup`).
+- `web-assertions.txt`, `web-detail.log`, `web-probe.log` (skip or
+  prerequisite errors), `web-browser-check.log`, `web-build.log`,
+  `server-build.log`, `web-seed.log`, `web-serve.log`/`.out` and
+  `web-driver.log` from `web-probe`. Its token and Chromium profiles live
+  under `instance/` (removed with `cleanup`); the shared npm cache lives at
+  `<repo-root>/target/web-probe-npm-cache`.
 - `board-assertions.txt`, `board-env.txt`, `board-npm-ci.log`,
   `board-tests.log`, `board-server.out`, `board-server.log`,
   `board-http-health.txt`, `board-http-settings.json` and
@@ -253,8 +267,9 @@ since an installed release under it is read-only) and keeps
 `<run>/evidence/` untouched; it refuses a run dir outside
 `target/verify-runs/` or a direct child of
 `target/verify-ws/`. There is no process to kill: `zb serve` is
-stopped by `serve-probe`, `campaigns-probe` and `campaign-requests-probe`
-(SIGTERM, exit 0; the last also stops its local fake Discord webhook), `zb mcp proxy` exits on stdin
+stopped by `serve-probe`, `campaigns-probe`, `campaign-requests-probe` and
+`web-probe` (SIGTERM, exit 0; `campaign-requests-probe` also stops its local
+fake Discord webhook, `web-probe` stops its headless Chromium), `zb mcp proxy` exits on stdin
 EOF, and `zb mcp` is a short-lived stdio process. Never kill by process
 name. After cleanup, confirm `evidence/` still
 exists; a cleanup that eats the proof fails the run.
@@ -276,10 +291,10 @@ throughout). `--help` prints the same list.
   run store; output and exit code are teed into `evidence/`, and the real
   exit code propagates.
 - `scripts/control-zb mcp-probe <run>`: drive the verbatim MCP batch,
-  save the transcript to `evidence/`, assert 19 tools and protocol
-  `2025-11-25`; exit nonzero on any failed assertion.
+  save the transcript to `evidence/`, assert the required default tools and
+  protocol `2025-11-25`; exit nonzero on any failed assertion.
 - `scripts/control-zb serve-probe <run>`: start `zb serve` on loopback with
-  a run-local 0600 token, assert 401s, initialize, 19 tools, a `get_path`
+  a run-local 0600 token, assert 401s, initialize, the required default tools, a `get_path`
   call, one SSE program event and a clean SIGTERM exit, saving everything to
   `evidence/serve-*`; exit nonzero on any failed assertion.
 - `scripts/control-zb campaigns-probe <run>`: start `zb serve` on loopback with
@@ -303,6 +318,22 @@ throughout). `--help` prints the same list.
   route assertions; schema 6 or higher runs them (404 fails), and an
   unreadable schema version fails; evidence lands in
   `<run>/evidence/campaign-requests-*`; exit nonzero on any failed assertion.
+- `scripts/control-zb web-probe <run>`: build `web` and `zb` from the
+  checkout under test (`npm ci --prefer-offline --no-audit --no-fund`,
+  `npm run build`, then `cargo build --locked --manifest-path
+  <repo-root>/Cargo.toml --bin zb` after touching
+  `crates/server/src/web.rs`), start `zb serve` on loopback with a run-local
+  0600 token and seed one program plus three healthy check-ins, then drive
+  the campaigns, budgets, machines and permissions pages in headless
+  Chromium over Chrome DevTools Protocol at 1280x800 and 390x844, including
+  campaign lifecycle, budget save, machine switches, every request decision,
+  the refusal cascade, grant revoke, waiting counts and reviewer redirect.
+  On a head whose page files are absent, or with no usable Chromium or Node
+  WebSocket, it prints `SKIP web`, exits 0 and leaves the assertion file
+  empty; a full run keeps the wrapper's build, seed and start assertions
+  plus the driver lines and `shutdown` (42 lines); evidence lands in
+  `<run>/evidence/web-*` and `server-build.log`; exit nonzero on any
+  failed assertion or build.
 - `scripts/control-zb gc-probe <run>`: seed a synthetic gc fixture in
   the run store (terminal finding with build output, keep-list
   sentinels and duplicate files) and assert `zb gc plan` leaves the
@@ -333,14 +364,19 @@ throughout). `--help` prints the same list.
 - `scripts/control-zb ws-remove <name>`: remove only workspace `<name>`'s
   `instance/` (and any stray `.opencode`); keep `evidence/`.
 
-Dependencies: `cargo` for `build`, `python3` to parse the MCP probe
+Dependencies: `cargo` for `build` and `web-probe`, `python3` to parse the MCP probe
 transcript, board JSON responses, the campaigns and campaign-requests
 probes and the campaign-requests SQLite expiry fixture (the probes fail
 loudly if `python3` is missing rather than guessing at the JSON), `curl`
 for `serve-probe`, `board-probe`, `campaigns-probe` and
-`campaign-requests-probe`, and Node 22 with `npm` for `board-probe`
+`campaign-requests-probe`, Node 22 with `npm` for `board-probe`
 (`BOARD_NODE` names the binary; otherwise `node` on `PATH` or a
-`mise`-installed `22.x`).
+`mise`-installed `22.x`), and for `web-probe` Node with global `fetch`
+and `WebSocket`, `npm`, `cargo` and a headless Chromium
+(`WEB_PROBE_CHROMIUM` names the binary; otherwise `chromium`,
+`chromium-browser`, `google-chrome` or `google-chrome-stable` on `PATH`).
+`web-probe` adds no npm package (no Playwright); it uses Node's built-in
+`fetch` and `WebSocket` over Chrome DevTools Protocol.
 
 ## Gotchas
 
@@ -366,11 +402,17 @@ for `serve-probe`, `board-probe`, `campaigns-probe` and
   a DIR argument) it instead takes the workspace-setup path from the
   installed release, and fails with `no installed release ... run
   install.sh first` when there is none (feature 05).
-- Gate `PASS` needs a seeded policy snapshot: `policy.md` under the program
+- Gate `PASS` needs the legacy policy snapshot: `policy.md` under the program
   dir plus `policy={fetched_at, source, sha256}` metadata whose hash matches
-  the normalized snapshot body (the shape `tests/part1.rs` seeds). A pure
-  CLI seed has neither, so `gate check` honestly returns `BLOCKED`, exit 2,
-  `no policy snapshot`. `policy.source` is recorded metadata the gate
+  the normalized snapshot body (the shape `tests/part1.rs` seeds). It also
+  needs all seven required program page snapshots (`scope`, `program`,
+  `rules`, `rewards`, `excluded`, `safe_harbor`, `testing`) and a platform
+  record with its four required snapshots (`code_of_conduct`, `disclosure`,
+  `severity`, `excluded`). A pure CLI seed has none, so `gate check` honestly
+  returns `BLOCKED`, exit 2, with reasons `no policy snapshot`,
+  `missing program snapshots: scope, program, rules, rewards, excluded,
+  safe_harbor, testing` and `platform rules missing for hackerone: platform
+  record not found`. `policy.source` is recorded metadata the gate
   never reads (it gates on `fetched_at` age and the `sha256` match alone;
   seeding `source` matches `tests/part1.rs` but is not load-bearing).
   `gate check` also mutates the program record (gate
@@ -395,7 +437,8 @@ for `serve-probe`, `board-probe`, `campaigns-probe` and
   `cd web && npm ci && npm run build` answers `404` on `GET /` while the
   API and MCP routes work normally. Record that as a missing `web-dist`
   precondition and skip the static-shell check; do not attribute it to a
-  server change (feature 07).
+  server change (feature 07). `web-probe` builds `web` itself before
+  starting the server.
 - `board-probe` runs `npm ci` in the worktree's `deploy/zb-serve/board`
   (leaving untracked `node_modules` there, ignored by the repo
   `.gitignore`) and needs Node 22, the CI `setup-node` version; the board
@@ -409,3 +452,21 @@ for `serve-probe`, `board-probe`, `campaigns-probe` and
   writing there (the socket path limit); it is removed on normal exit,
   including SIGTERM, but a SIGKILL leaves it, and a `TMPDIR` too long for
   the socket fails the probe before creating it.
+- `web-probe` builds `web` and `zb` from the checkout it runs in; it
+  re-embeds the SPA by touching `crates/server/src/web.rs` before
+  `cargo build --locked --manifest-path <repo-root>/Cargo.toml --bin zb`
+  and uses only that checkout's
+  `target/debug/zb`. A head without `web/src/views/campaigns/campaigns-view.tsx`,
+  `budgets-view.tsx`, `machines-view.tsx` or `permissions-view.tsx` prints
+  `SKIP web`, exits 0 and writes no assertions; an absent/unusable Chromium
+  or Node without global `WebSocket`/`fetch` is also a SKIP, while missing
+  `node`/`npm`/`cargo` or a failed build fails. The npm cache is shared at
+  `<repo-root>/target/web-probe-npm-cache` (`--prefer-offline`; a cold cache
+  still needs network), and Chromium profiles are throwaway under
+  `<run>/instance/`. Do not mutate a checkout under test for a failure
+  proof; the assertion names are the stable handles (`campaigns_page`,
+  `decision_refuse_cascade`, `grant_revoke`, `reviewer_redirect`, ...).
+  `web-probe` appends to `web-assertions.txt` and `web-detail.log` after the
+  wrapper initializes them; it must never truncate the wrapper's
+  `web_build`, `server_build`, `seed` and `server_start` lines, and a
+  nonzero driver exit with no failed assertion appends `web_driver=fail`.

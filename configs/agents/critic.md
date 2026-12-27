@@ -101,6 +101,18 @@ permissions:
   - action: zb*_*
     resource: "*"
     effect: deny
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
+  - action: zb*_save_snapshot
+    resource: "*"
+    effect: deny
+  - action: zb*_fetch_snapshot
+    resource: "*"
+    effect: deny
   - action: zb*_get_path
     resource: "*"
     effect: allow
@@ -125,6 +137,18 @@ permissions:
   - action: zb*_run_gate
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: deny
+  - action: zmemory_recall
+    resource: "*"
+    effect: deny
 ---
 
 You review a finding the way the program's triager reads it and the way the vendor's security team has to fix it. Your product is a defect list, not a rewrite.

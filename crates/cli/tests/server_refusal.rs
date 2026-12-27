@@ -15,7 +15,7 @@ use common::*;
 use serde_json::json;
 use serde_json::Value;
 
-const URL: &str = "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops";
+const URL: &str = "http://127.0.0.1:8765/mcp?toolsets=default,stages,wiki,ops,programs";
 
 fn proxy_command(url: &str) -> Value {
     json!(["/opt/zb/bin/zb", "mcp", "proxy", "--url", url])
@@ -101,7 +101,7 @@ fn a_write_in_a_server_workspace_is_refused_and_names_the_tool() {
         err,
         refusal(
             "program add",
-            "Use the MCP tool add_program (admin toolset)."
+            "Use the MCP tool add_program."
         )
     );
 }
@@ -682,7 +682,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn the_admin_url_registers_as_given_and_reaches_add_program_on_the_server() {
+fn the_admin_url_keeps_admin_adds_programs_and_reaches_add_program_on_the_server() {
     let t = T::new();
     t.init();
     let ws = workspace(&t, "ws");
@@ -723,9 +723,10 @@ fn the_admin_url_registers_as_given_and_reaches_add_program_on_the_server() {
     );
     assert_eq!(code, 0, "{out} {err}");
     let report: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(report["url"], json!(url));
+    let registered = format!("{url},programs");
+    assert_eq!(report["url"], json!(registered));
 
-    let mut proxy = Stdio1::start(&t, &["mcp", "proxy", "--url", &url], &ws, &env);
+    let mut proxy = Stdio1::start(&t, &["mcp", "proxy", "--url", &registered], &ws, &env);
     let listed = proxy.request("tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"]
         .as_array()
@@ -796,6 +797,11 @@ const REFUSED: &[&str] = &[
     "program show",
     "receipt set",
     "report set",
+    "snapshot fetch",
+    "snapshot gaps",
+    "snapshot list",
+    "snapshot save",
+    "snapshot show",
     "stages generate",
     "status",
     "vendor add",

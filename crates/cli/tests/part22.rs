@@ -339,7 +339,7 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
         json!([
             "ssh",
             "reviewer@hunt-host",
-            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"
+            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"
         ])
     );
     assert!(
@@ -363,7 +363,7 @@ fn test_mcp_connect_remote_direct_merge_writes_ssh_entry() {
         json!([
             "ssh",
             "reviewer@hunt-host",
-            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"
+            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"
         ])
     );
 }
@@ -428,7 +428,7 @@ fn test_mcp_connect_remote_writes_project_entry_without_delegating_to_opencode()
         json!([
             "ssh",
             "reviewer@hunt-host",
-            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops zb mcp"
+            "ZUBUG_DATA=/srv/zubug-store ZB_MCP_TOOLSETS=default,stages,wiki,ops,programs zb mcp"
         ])
     );
     let report: Value = serde_json::from_str(&out).expect("json report");
@@ -673,7 +673,7 @@ fn test_mcp_connect_prunes_stale_zb_keys_and_preserves_unrelated_servers() {
                 "zb-1a2b3c4d": {"command": "/direct-suffixed/zb", "args": ["mcp"]},
                 "zb-backup": backup_direct.clone(),
                 "servers": {
-                    "zb": {"type": "remote", "url": "https://example.invalid/mcp"},
+                    "zb": {"type": "local", "command": ["/stale/zb", "mcp"]},
                     "zb-1": {"type": "local", "command": ["/stale/zb", "mcp"]},
                     "zb-2": {"type": "local", "command": ["/stale2/zb", "mcp"]},
                     "zb-deadbeef": {"type": "local", "command": ["/other-ws/zb", "mcp"]},

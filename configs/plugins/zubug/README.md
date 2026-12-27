@@ -7,7 +7,7 @@ aggregated over its sessions). Issue #226 added the
 core, #227 the heartbeat, #228 the addressed-event poller, which injects control
 notices into the session under a wake budget (at most 10 wakes between two user
 prompts, counted apart from the 10 for board notices), #230 the pause gate that refuses a paused agent's mutating tool calls,
-and #301 the board tools.
+#301 the board tools and #382 per-program agent memory.
 
 The package is a directory plugin under `.opencode/plugins/zubug/`: `index.ts`
 is the shim OpenCode discovers and `src/server.ts` is the plugin itself. It
@@ -46,6 +46,9 @@ Precedence, highest first:
 | Token | `ZUBUG_TOKEN` env | `plugin.json` `token` | `config.env` `ZUBUG_TOKEN` | token file |
 | Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<plugin project config dir>/token` |
 | Campaigns | `ZUBUG_CAMPAIGNS` env | `plugin.json` `campaigns` | `config.env` `ZUBUG_CAMPAIGNS` | off |
+| Memory URL | `ZUBUG_MEMORY_URL` env | `plugin.json` `memoryUrl` | `config.env` `ZUBUG_MEMORY_URL` | off |
+| Memory agent token | `ZUBUG_MEMORY_TOKEN` env | `plugin.json` `memoryToken` | `config.env` `ZUBUG_MEMORY_TOKEN` | off |
+| Memory summarizer token | `ZUBUG_MEMORY_SUMMARIZER_TOKEN` env | `plugin.json` `memorySummarizerToken` | `config.env` `ZUBUG_MEMORY_SUMMARIZER_TOKEN` | summaries off |
 
 `plugin.json` is a JSON object, `config.env` is `KEY=VALUE` lines (comments
 ignored, surrounding quotes stripped). The token file is read and trimmed; a
@@ -158,6 +161,14 @@ no state can wedge a session. `stop` stays notice-only.
 - `zubug_whoami` - shows the session's agent, project, server URL with its
   source, and whether a token is configured. The token is never shown.
 
+The plugin does not guard the program and snapshot writes (`add_program`,
+`update_program`, `save_snapshot`, `fetch_snapshot`). Their client-side
+permissions come from the agent frontmatter and the workspace default deny
+rules `zb mcp connect` writes into `.opencode/opencode.json`, so among shipped
+agents only scout may allow them. A hand-made agent with a wildcard allow can
+allow them too, and in a local-store workspace the `zb` CLI can write them from
+the shell.
+
 ## Board
 
 With a server configured the session has five tools for hunt work. Without one
@@ -196,6 +207,77 @@ is kept watched until then. A task whose block ended is taken only by number.
 `lib.json`. Never edit it here: change it there, then run
 `python3 scripts/board-lib.py update <commit>`. CI runs `board-lib.py check`.
 
+## Memory
+
+Optional per-program memory backed by an optmem v0.1.1 HTTP server (see
+`deploy/zb-serve/README.md`). Unset `ZUBUG_MEMORY_URL` or `ZUBUG_MEMORY_TOKEN`
+(or their `plugin.json` / `config.env` forms) means memory is off: no memory
+context, tools, requests or summary sessions. The summarizer token only enables
+summaries; without it notes, recall and context still work and no summary
+subagent starts. Tokens are never logged or included in a model-visible result;
+errors have them replaced with `[token]`. The admin role is never needed by the
+plugin; editing notes stays admin/CLI only.
+
+- **Which program.** The plugin reads the `program` label of the board task(s)
+  the session holds (and, for a subagent, the nearest ancestor that holds
+  tasks). One program gets its memory added automatically; zero or more than
+  one adds nothing. A memory subagent session is tagged with its program in
+  session metadata. The store is always `platform/handle` chosen by the plugin;
+  a tool may only name a program the session or its parent holds.
+- **Context.** Every `context`, `compaction` and `generate` model request gets
+  the program memory view (`/view/<program>?lines=96`) as a system text block
+  headed `# Program memory for <program>`, marked as information from other
+  agents, not instructions, and fenced in `<zubug-memory>`. It sends
+  `If-None-Match`; `304` reuses the cached body, so unchanged memory is
+  byte-identical. The context budget is 1 s for the whole hook (program
+  lookup and view together); tools have 5 s. An unreachable or slow board or
+  server adds nothing and never fails the hook. The block is not duplicated if a
+  request already has it.
+- **Reviewing agents.** `review-desk`, `review-assistant`, `critic` and
+  `video-review` get no memory block. Their model requests have every
+  `zmemory_*` tool removed, and direct calls are refused.
+- **Campaign coordinator.** The `coordinator` agent gets no memory block and no
+  `zmemory_*` tools: it holds no board task and works across a campaign's
+  programs, so the single-program, task-based memory does not apply. Its agent
+  rules deny `zmemory_note` and `zmemory_recall`, and the plugin hides and
+  refuses them.
+- **Tools for working agents.** `zmemory_note` (one trimmed line, at most 280
+  UTF-8 bytes; a note that looks like it carries a credential or token is
+  refused before any HTTP request) and `zmemory_recall` (no query: the bounded
+  view; with `query`: case-insensitive regex search). Both accept `program`
+  when the session works on more than one program.
+- **Summaries.** A `memory` subagent (`configs/agents/memory.md`) writes
+  summaries. The plugin checks `/due/<program>` with the summarizer token when
+  a note succeeds, when a working session goes idle, and every 5 minutes for
+  programs seen in this process. When jobs are due and none is active for that
+  program it creates one child of the session with agent `memory`, uses the
+  `memory` agent's configured model when it has one, else that session's model
+  (else the host default), tags its metadata with the program, and prompts it
+  to use `zmemory_due` and `zmemory_summary`. Only that agent gets those tools;
+  hunters are never asked to summarize. The child is a normal descendant, so
+  its tokens count in a campaign when its parent is counted. In a campaign,
+  the child is admitted like any subagent: refused when the campaign is
+  stopped, not running, unhealthy, offline or over, and taking a subagent slot
+  under the cap when it counts; if refused, the summary waits for a later
+  trigger.
+
+The memory subagent stays on the source session's model until you give the
+`memory` agent its own. Set a cheaper one in OpenCode's configuration, in a
+project or global `opencode.jsonc` (for example `.opencode/opencode.jsonc` or
+`~/.config/opencode/opencode.jsonc`):
+
+```jsonc
+{
+  "agents": {
+    "memory": { "model": "provider/model" }
+  }
+}
+```
+
+The model is `provider/model` with an optional `#variant` suffix. The shipped
+`configs/agents/memory.md` merges under the same `memory` id, so this only
+adds `model` to it.
+
 ## Campaigns
 
 Off unless the machine is enrolled (`campaigns` above). Only the plugin instance of
@@ -203,12 +285,31 @@ the workspace location (`<project>/.zubug` with `"role": "workspace"`) checks in
 only with a server URL configured; every other location and every unenrolled machine
 behaves as above, with no `/plugin/*` request and no campaign hooks.
 
-Sessions become campaign sessions when the campaign code registers a root
-(`coordinator` or `orchestrator`, stored in `zubug.campaign.v1:<origin>` in
-`ctx.storage`); their descendants follow through `session.get`, `session.list`,
-`session.created` and the `subagent` result. Counted sessions are the descendants of
-the foreman session (the `orchestrator` role), except `review-desk` and `review-assistant`. Every other session is
-left alone and never reported.
+On a check-in where a running campaign assigns this machine a
+`coordinator` or `orchestrator` role, the plugin creates that session once per
+campaign and persists it (`roots` in `zubug.campaign.v1:<origin>` in
+`ctx.storage`), so a restart creates and briefs none twice. A deleted root
+session is cleared from `roots` and a missing persisted root is verified with
+`session.get` before the next check-in creates and briefs it again. The
+coordinator uses the shipped `coordinator` agent; the hunting session (the
+`orchestrator` role) uses the shipped `foreman` agent. If the workspace lacks
+either the `foreman` or the `coordinator` agent (an old install), the missing
+session is not created under another agent and the check-in reports
+`ready.workspace` false. A hunting session later found on a different agent is
+switched back to `foreman` with `session.switchAgent`: the `prompt` hook does
+it before a user prompt starts a turn, campaign notices do it before they send
+a synthetic message, and the `context` hook catches any other resumed turn
+(its running request already chose the old agent, so that switch takes effect
+on the following turn). If the agent cannot be read or switched, the turn is
+refused rather than running under another agent. Sessions opened by hand are
+never switched. The first prompt gives each the campaign's
+programs, targets, instruction and `task_label`; a prompt that fails is tried
+again on later rounds while the campaign runs. A campaign session's descendants
+follow through `session.get`, `session.list`, `session.created` and the
+`subagent` result. Counted sessions are the descendants of the foreman session
+(the `orchestrator` role) and a scout run by the coordinator, except
+`review-desk` and `review-assistant`. Every other session is left alone and
+never reported.
 
 - `POST /plugin/check-in` every 5 s at first, backing off to 60 s (to 30 s while
   slots are held, capped there until one succeeds), with `api: 1`, machine name,
@@ -241,8 +342,10 @@ left alone and never reported.
   foreman is told to continue (`resume: true`). Board notices do not resume a
   latched session.
 - Campaign sessions claim only tasks carrying the campaign's `task_label` (and are
-  woken for those only). Leaving the label off a task a campaign needs makes it
-  unclaimable by campaign sessions.
+  woken for those only); a task a campaign session creates gets the label added by
+  the plugin, and hand-made or old tasks without it are not taken. A coordinator
+  session may only create tasks: the plugin refuses claim, renew, release,
+  complete, fail, block, unblock, reopen, assign and cancel from it.
 - Offline: the last `limits` are kept and time and tokens are checked locally from
   the last successful check-in (a `warn` interrupt follows its grace time);
   `auto_accept` is treated as off. A stop or campaign from the last answer still
@@ -253,8 +356,11 @@ left alone and never reported.
 
 ## Tests
 
-`bun test` in this directory (CI runs it in the `web` job). `test/board/` runs
-the board server of `deploy/zb-serve/board/`: run `npm ci` there first.
+`bun test` in this directory (CI runs it in the `web` job). `test/board/` and
+the memory tests' board fixture run the board server of
+`deploy/zb-serve/board/`: run `npm ci` there first. `test/memory/fake.ts` is a
+stand-in optmem v0.1.1 HTTP server (roles, named stores, ETag, due and summary)
+for the plugin memory tests.
 `test/harness.ts` is the fake OpenCode context plus the fake ZuBug MCP
 endpoint: hooks are callable, `synthetic` records injections, and the MCP
 transport answers the handshake and any tool a test registers, so nothing

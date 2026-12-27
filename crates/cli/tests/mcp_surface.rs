@@ -21,9 +21,11 @@ use common::*;
 use serde_json::json;
 use serde_json::Value;
 
-const SETS: [&str; 6] = ["default", "stages", "wiki", "ops", "admin", "presence"];
+const SETS: [&str; 7] = [
+    "default", "stages", "wiki", "ops", "admin", "programs", "presence",
+];
 /// What `zb mcp connect` registers, so what an agent can be allowed to call.
-const REGISTERED: &str = "default,stages,wiki,ops";
+const REGISTERED: &str = "default,stages,wiki,ops,programs";
 
 /// One `zb mcp` child, spoken to a request at a time.
 struct Mcp {
@@ -303,6 +305,8 @@ fn every_tool_and_mode_works_end_to_end() {
     let t = T::new();
     t.init();
     plant_wiki(&t);
+    let work = t.home.join(".cache/zubug/work");
+    std::fs::create_dir_all(&work).unwrap();
     let policy_url = policy_stub();
     let mut mcp = Mcp::start(&t, &["--toolsets", "all"], &[]);
     let tools = mcp.tools();
@@ -319,6 +323,10 @@ fn every_tool_and_mode_works_end_to_end() {
         json!({"id": "testplat", "name": "Test Platform"}),
     );
     s.ok(
+        "add_platform",
+        json!({"id": "hackerone", "name": "HackerOne"}),
+    );
+    s.ok(
         "add_vendor",
         json!({"id": "acme", "name": "Acme", "domain": ["acme.com"]}),
     );
@@ -332,6 +340,82 @@ fn every_tool_and_mode_works_end_to_end() {
     );
     s.ok("update_program", json!({"ref": "hackerone/acme", "set": ["offers_bounties=true", "scope=[{\"asset\":\"api.acme.com\",\"bounty\":true,\"max_severity\":\"critical\"}]"]}));
     s.ok("set_config", json!({"set": ["server.port=8765"]}));
+    // Every program and platform page kind, saved through a capture file,
+    // fetched, then read back in both forms.
+    let capture = |name: &str, text: &str, html: &str| {
+        let path = work.join(format!("{name}.json"));
+        t.write_text(&path, &json!({"text": text, "html": html}).to_string());
+        path.display().to_string()
+    };
+    for kind in zb_core::snapshots::PROGRAM_SNAPSHOT_KINDS {
+        let file = capture(
+            &format!("program-{kind}"),
+            &format!("Acme {} page text", kind),
+            &format!("<p>Acme {} page text</p>", kind),
+        );
+        s.ok(
+            "save_snapshot",
+            json!({"program": "hackerone/acme", "kind": kind, "name": "page", "source": "https://hackerone.test/acme", "file": file}),
+        );
+        s.ok(
+            "fetch_snapshot",
+            json!({"program": "hackerone/acme", "kind": kind, "name": "fetched", "url": policy_url}),
+        );
+        s.ok(
+            "read_snapshot",
+            json!({"program": "hackerone/acme", "kind": kind, "name": "page", "form": "text"}),
+        );
+        s.ok(
+            "read_snapshot",
+            json!({"program": "hackerone/acme", "kind": kind, "name": "page", "form": "html"}),
+        );
+    }
+    for kind in zb_core::snapshots::PLATFORM_SNAPSHOT_KINDS {
+        let file = capture(
+            &format!("platform-testplat-{kind}"),
+            &format!("Test Platform {} text", kind),
+            &format!("<p>Test Platform {} text</p>", kind),
+        );
+        s.ok(
+            "save_snapshot",
+            json!({"platform": "testplat", "kind": kind, "name": "page", "source": "https://testplat.test/rules", "file": file}),
+        );
+        s.ok(
+            "fetch_snapshot",
+            json!({"platform": "testplat", "kind": kind, "name": "fetched", "url": policy_url}),
+        );
+        s.ok(
+            "read_snapshot",
+            json!({"platform": "testplat", "kind": kind, "name": "page", "form": "text"}),
+        );
+        s.ok(
+            "read_snapshot",
+            json!({"platform": "testplat", "kind": kind, "name": "page", "form": "html"}),
+        );
+    }
+    for kind in zb_core::snapshots::PLATFORM_REQUIRED_SNAPSHOTS {
+        let file = capture(
+            &format!("platform-hackerone-{kind}"),
+            &format!("HackerOne {} text", kind),
+            &format!("<p>HackerOne {} text</p>", kind),
+        );
+        s.ok(
+            "save_snapshot",
+            json!({"platform": "hackerone", "kind": kind, "name": "page", "source": "https://hackerone.test/rules", "file": file}),
+        );
+    }
+    let program_pages = s.ok_json("list_snapshots", json!({"program": "hackerone/acme"}));
+    assert!(
+        program_pages["total"].as_u64() >= Some(10),
+        "{}",
+        program_pages
+    );
+    let platform_pages = s.ok_json("list_snapshots", json!({"platform": "testplat"}));
+    assert!(
+        platform_pages["total"].as_u64() >= Some(4),
+        "{}",
+        platform_pages
+    );
     s.ok(
         "fetch_policy",
         json!({"program": "hackerone/acme", "url": policy_url}),
@@ -551,6 +635,8 @@ fn every_tool_and_mode_works_end_to_end() {
         let page = s.ok_json("list_records", json!({"kind": kind}));
         assert!(page["total"].as_u64() >= Some(1), "{}: {}", kind, page);
     }
+    let gaps = s.ok_json("list_records", json!({"kind": "snapshot_gaps"}));
+    assert_eq!(gaps["total"], json!(0), "{}", gaps);
     assert_eq!(
         s.ok_json("list_findings", json!({"program": "hackerone/acme"}))["total"],
         json!(1)
@@ -647,7 +733,10 @@ fn toolsets_and_read_only_narrow_what_is_listed_and_callable() {
         let listed = mcp.tools();
         assert!(!listed.is_empty(), "{}", set);
         for name in listed.keys() {
-            assert!(union.insert(name.clone()), "{} is in two toolsets", name);
+            let shared = matches!(name.as_str(), "add_program" | "update_program")
+                && (set == "admin" || set == "programs");
+            let fresh = union.insert(name.clone());
+            assert!(fresh || shared, "{} is in two toolsets", name);
         }
         let env = Mcp::start(&t, &[], &[("ZB_MCP_TOOLSETS", set)]).tools();
         assert_eq!(env, listed, "ZB_MCP_TOOLSETS={}", set);
@@ -849,6 +938,24 @@ const BOARD_TOOLS: [&str; 5] = [
     "zboard_inbox",
 ];
 
+/// The effects of the permission rules for one action, in file order.
+fn rule_effects<'a>(text: &'a str, action: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut current = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(found) = trimmed.strip_prefix("- action:") {
+            current = found.trim() == action;
+        } else if current {
+            if let Some(effect) = trimmed.strip_prefix("effect:") {
+                out.push(effect.trim());
+                current = false;
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn no_shipped_subagent_is_given_an_admin_tool() {
     let t = T::new();
@@ -874,12 +981,109 @@ fn no_shipped_subagent_is_given_an_admin_tool() {
             !text.contains("- action: zb*_*\n    resource: \"*\"\n    effect: deny\n")
                 || admin
                     .keys()
-                    .any(|tool| text.contains(&format!("- action: zb*_{tool}\n")))
+                    .filter(|tool| {
+                        *tool != "add_program" && *tool != "update_program"
+                    })
+                    .any(|tool| {
+                        rule_effects(text, &format!("zb*_{tool}"))
+                            .iter()
+                            .any(|effect| *effect != "ask")
+                    })
         })
         .map(|(path, _)| path.as_str())
         .collect();
 
     assert_eq!(exposed, Vec::<&str>::new());
+}
+
+#[test]
+fn only_scout_may_allow_program_writes() {
+    let t = T::new();
+    t.init();
+    let programs = Mcp::start(&t, &["--toolsets", "programs"], &[]).tools();
+    let mut names: Vec<&String> = programs.keys().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["add_program", "fetch_snapshot", "save_snapshot", "update_program"]
+    );
+
+    let mut files = vec![];
+    markdown_files(&repo_root().join("configs/agents"), &mut files);
+    let mut allows = vec![];
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let agent = path.file_name().unwrap().to_string_lossy().to_string();
+        for tool in [
+            "add_program",
+            "update_program",
+            "save_snapshot",
+            "fetch_snapshot",
+        ] {
+            let effects = rule_effects(&text, &format!("zb*_{}", tool));
+            if effects.iter().any(|effect| *effect == "allow") {
+                allows.push(format!("{}:{}", agent, tool));
+            }
+        }
+    }
+    assert_eq!(
+        allows,
+        [
+            "scout.md:add_program",
+            "scout.md:update_program",
+            "scout.md:save_snapshot",
+            "scout.md:fetch_snapshot",
+        ],
+        "only scout may allow program and snapshot writes"
+    );
+}
+
+#[test]
+fn scout_allows_program_writes_without_an_approval_rule() {
+    let text = std::fs::read_to_string(repo_root().join("configs/agents/scout.md")).unwrap();
+    for tool in [
+        "add_program",
+        "update_program",
+        "save_snapshot",
+        "fetch_snapshot",
+    ] {
+        assert_eq!(
+            rule_effects(&text, &format!("zb*_{}", tool)),
+            ["allow"],
+            "scout must allow {} with no ask rule",
+            tool
+        );
+    }
+}
+
+#[test]
+fn every_other_shipped_agent_denies_program_writes() {
+    let mut files = vec![];
+    markdown_files(&repo_root().join("configs/agents"), &mut files);
+    let mut missing = vec![];
+    for path in files {
+        let agent = path.file_name().unwrap().to_string_lossy().to_string();
+        if agent == "scout.md" {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for tool in [
+            "add_program",
+            "update_program",
+            "save_snapshot",
+            "fetch_snapshot",
+        ] {
+            let effects = rule_effects(&text, &format!("zb*_{}", tool));
+            if !effects.iter().any(|effect| *effect == "deny") {
+                missing.push(format!("{}:{}", agent, tool));
+            }
+        }
+    }
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "every shipped agent except scout must deny program and snapshot writes in its frontmatter"
+    );
 }
 
 #[test]
@@ -913,9 +1117,13 @@ fn shipped_agents_skills_and_plugin_match_the_surface() {
                 {
                     continue;
                 }
+                let asks = rule_effects(&text, &format!("zb{action}"))
+                    .iter()
+                    .all(|effect| *effect == "ask");
                 match action.strip_prefix("*_") {
                     Some("*") => {}
                     Some(tool) if registered.contains_key(tool) => {}
+                    Some(tool) if all.contains_key(tool) && asks => {}
                     _ => problems.push(format!(
                         "{}: rule zb{} matches no registered tool",
                         file, action

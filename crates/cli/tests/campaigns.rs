@@ -1803,3 +1803,29 @@ fn excluded_machine_web_and_plugin_routes_follow_the_contract() {
     assert_eq!(refused.status, 409, "{}", refused.text());
     assert!(refused.text().contains("excluded"), "{}", refused.text());
 }
+
+#[test]
+fn plugin_check_in_rejects_overlong_campaign_and_id_lists() {
+    let t = T::new();
+    let web = Web::start(&t);
+    let id_limit = 1024usize;
+    let list_limit = 4096usize;
+    let big = "x".repeat(id_limit + 1);
+
+    let mut campaign = checkin_body(None);
+    campaign["campaign"] = json!(big);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&campaign));
+    assert_eq!(response.status, 400, "{}", response.text());
+
+    for key in ["slots", "findings", "applied"] {
+        let mut body = checkin_body(None);
+        body[key] = json!([big.clone()]);
+        let response = web.plugin("POST", "/plugin/check-in", Some(&body));
+        assert_eq!(response.status, 400, "{key}: {}", response.text());
+
+        let mut body = checkin_body(None);
+        body[key] = json!(vec!["x".to_string(); list_limit + 1]);
+        let response = web.plugin("POST", "/plugin/check-in", Some(&body));
+        assert_eq!(response.status, 400, "{key} list: {}", response.text());
+    }
+}

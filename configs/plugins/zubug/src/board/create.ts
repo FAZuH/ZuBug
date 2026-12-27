@@ -63,6 +63,8 @@ export async function create(
   context: ToolContext,
   entry: SessionState,
   input: Input,
+  /** A campaign session's tasks carry its campaign label. */
+  campaign?: { key: string; value: string },
 ): Promise<{ id: string; content: string }> {
   const { watcher, lookup, front } = context
   const me = entry.name
@@ -93,6 +95,7 @@ export async function create(
   const base: Key = { hunt: hunt.id, kind, finding, focus, round }
   const channel = channelOf(hunt.id)
   const labels = {
+    ...(campaign && campaign.key !== "" ? { [campaign.key]: campaign.value } : {}),
     hunt: hunt.id,
     program: hunt.program,
     kind,

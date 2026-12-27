@@ -20,6 +20,54 @@ const DEFAULTS = { claimMinutes: 60, claimWarnMinutes: 20, blockDays: 3, blockWa
 const iso = (ms) => new Date(ms).toISOString()
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+const stops = new WeakMap()
+const cleanups = new WeakMap()
+
+function stopChild(child) {
+  let stopped = stops.get(child)
+  if (!stopped) {
+    stopped = new Promise((resolve, reject) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve()
+      child.once("exit", resolve)
+      try {
+        child.kill("SIGKILL")
+      } catch (error) {
+        reject(error)
+      }
+    })
+    stops.set(child, stopped)
+  }
+  return stopped
+}
+
+function cleanupFor(t) {
+  let cleanup = cleanups.get(t)
+  if (!cleanup) {
+    cleanup = { children: new Set(), dirs: new Set() }
+    cleanups.set(t, cleanup)
+    t.after(async () => {
+      const errors = []
+      for (const child of cleanup.children) {
+        try {
+          await stopChild(child)
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      for (const dir of cleanup.dirs) {
+        try {
+          rmSync(dir, { recursive: true, force: true })
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      if (errors.length === 1) throw errors[0]
+      if (errors.length > 1) throw new AggregateError(errors, "board server cleanup failed")
+    })
+  }
+  return cleanup
+}
+
 async function until(what, check, ms = 15000) {
   const end = performance.now() + ms
   for (;;) {
@@ -46,22 +94,16 @@ async function start(t, { dir = mkdtempSync(join(tmpdir(), "bb-")), clock = T0, 
     },
     stdio: ["ignore", "pipe", "pipe"],
   })
+  const cleanup = cleanupFor(t)
+  cleanup.children.add(child)
+  cleanup.dirs.add(dir)
   const output = []
   child.stderr.on("data", (chunk) => output.push(String(chunk)))
   await new Promise((resolve, reject) => {
     child.stdout.on("data", (chunk) => String(chunk).includes("listening") && resolve())
     child.once("exit", () => reject(new Error(`the board did not start: ${output.join("")}`)))
   })
-  const stop = () =>
-    new Promise((resolve) => {
-      if (child.exitCode !== null || child.signalCode !== null) return resolve()
-      child.once("exit", resolve)
-      child.kill("SIGKILL")
-    })
-  t.after(async () => {
-    await stop()
-    rmSync(dir, { recursive: true, force: true })
-  })
+  const stop = () => stopChild(child)
 
   // Renamed into place: a check that read a half-written clock would take the real time instead.
   const setClock = (ms) => {

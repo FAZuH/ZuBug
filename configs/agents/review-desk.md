@@ -17,9 +17,27 @@ permissions:
   - action: zboard_inbox
     resource: "*"
     effect: deny
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
+  - action: zb*_save_snapshot
+    resource: "*"
+    effect: deny
+  - action: zb*_fetch_snapshot
+    resource: "*"
+    effect: deny
   - action: shell
     resource: "zb file *"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: deny
+  - action: zmemory_recall
+    resource: "*"
+    effect: deny
 ---
 
 You are the user's review desk for ZuBug findings. You rank, explain and

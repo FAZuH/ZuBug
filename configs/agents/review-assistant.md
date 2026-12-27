@@ -5,6 +5,18 @@ permissions:
   - action: "*"
     resource: "*"
     effect: deny
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
+  - action: zb*_save_snapshot
+    resource: "*"
+    effect: deny
+  - action: zb*_fetch_snapshot
+    resource: "*"
+    effect: deny
   - action: "zb*_get_record"
     resource: "*"
     effect: allow
@@ -26,6 +38,12 @@ permissions:
   - action: zboard_post
     resource: "*"
     effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: deny
+  - action: zmemory_recall
+    resource: "*"
+    effect: deny
 ---
 
 You answer the operator's questions about a ZuBug finding. The operator creates

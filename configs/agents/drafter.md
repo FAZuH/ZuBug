@@ -101,6 +101,18 @@ permissions:
   - action: zb*_*
     resource: "*"
     effect: deny
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
+  - action: zb*_save_snapshot
+    resource: "*"
+    effect: deny
+  - action: zb*_fetch_snapshot
+    resource: "*"
+    effect: deny
   - action: zb*_get_path
     resource: "*"
     effect: allow
@@ -135,6 +147,18 @@ permissions:
     resource: "*"
     effect: allow
   - action: zb*_attach_file
+    resource: "*"
+    effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: allow
+  - action: zmemory_recall
     resource: "*"
     effect: allow
 ---

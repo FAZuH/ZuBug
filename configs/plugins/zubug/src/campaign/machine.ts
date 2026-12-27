@@ -42,9 +42,30 @@ export function zbVersion(directory: string): Promise<string> {
 }
 
 /** The parts of the v2 context that say what is loaded here. */
+export interface AgentSource {
+  list?(input?: { location?: { directory?: string } }): Promise<unknown>
+}
+
 export interface ReadySource {
   model?: { default?: () => Promise<unknown> }
   plugin?: { list?: () => Promise<unknown> }
+  agent?: AgentSource
+}
+
+const listData = async (call: (() => Promise<unknown>) | undefined): Promise<unknown[] | undefined> => {
+  try {
+    const answer = await call?.()
+    const data = asRecord(answer)?.data ?? answer
+    return Array.isArray(data) ? data : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Whether the workspace's OpenCode has an agent with this id. */
+export async function hasAgent(ctx: ReadySource, directory: string, id: string): Promise<boolean> {
+  const agents = await listData(ctx.agent?.list && (() => ctx.agent!.list!({ location: { directory } })))
+  return Array.isArray(agents) && agents.some((one) => asRecord(one)?.id === id)
 }
 
 export async function readiness(ctx: ReadySource, directory: string): Promise<Ready> {
@@ -55,12 +76,18 @@ export async function readiness(ctx: ReadySource, directory: string): Promise<Re
       return undefined
     }
   }
-  const model = await data(ctx.model?.default && (() => ctx.model!.default!()))
-  const plugins = await data(ctx.plugin?.list && (() => ctx.plugin!.list!()))
+  const [model, plugins, foreman, coordinator] = await Promise.all([
+    data(ctx.model?.default && (() => ctx.model!.default!())),
+    data(ctx.plugin?.list && (() => ctx.plugin!.list!())),
+    hasAgent(ctx, directory, "foreman"),
+    hasAgent(ctx, directory, "coordinator"),
+  ])
   return {
     workspace:
       isWorkspace(directory) &&
-      ["AGENTS.md", ".opencode/agents", ".opencode/plugins"].every((path) => existsSync(join(directory, path))),
+      ["AGENTS.md", ".opencode/agents", ".opencode/plugins"].every((path) => existsSync(join(directory, path))) &&
+      foreman &&
+      coordinator,
     model: asRecord(model) !== undefined,
     context_watch:
       Array.isArray(plugins) &&

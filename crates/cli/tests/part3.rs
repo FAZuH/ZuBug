@@ -5,7 +5,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -840,6 +839,8 @@ fn spawn_policy_stub() -> (String, Arc<Mutex<Vec<String>>>) {
                 ("200 OK", b"<html><head><style>p{color:red}</style></head><body><h1>Acme Policy</h1><p>Only test accounts.</p><script>alert(1)</script></body></html>".to_vec())
             } else if path == "/empty" {
                 ("200 OK", b"<html><body><script>load()</script></body></html>".to_vec())
+            } else if path == "/blank" {
+                ("200 OK", b" \n\t ".to_vec())
             } else if path == "/login" {
                 let filler = "Sign in to continue to your account. ".repeat(10);
                 ("200 OK", format!("<html><body><p>{}</p><input type=\"password\" name=\"pw\"></body></html>", filler).into_bytes())
@@ -847,9 +848,13 @@ fn spawn_policy_stub() -> (String, Arc<Mutex<Vec<String>>>) {
                 let filler = "Test only your own accounts. ".repeat(20);
                 ("200 OK", format!("<html><body><p>{}</p></body></html>", filler).into_bytes())
             } else if path == "/v1/engagements" {
-                ("200 OK", br#"{"data":[{"id":"1","code":"acme"}]}"#.to_vec())
+                ("200 OK", br#"{"data":[{"id":"1","code":"acme"},{"id":"2","code":"empty"}]}"#.to_vec())
             } else if path == "/v1/engagements/1/scope" {
                 ("200 OK", br#"{"in_scope":[{"value":"api.example.com","target_group_name":"Core"}],"out_of_scope":[]}"#.to_vec())
+            } else if path == "/v1/engagements/2/scope" {
+                ("200 OK", br#"{"in_scope":[],"out_of_scope":[]}"#.to_vec())
+            } else if path == "/v1/engagements/2/brief" {
+                ("200 OK", br#"{}"#.to_vec())
             } else if path == "/v1/engagements/1/brief" {
                 let filler = "Only test accounts you own. ".repeat(20);
                 ("200 OK", format!("{{\"description\":\"{}\"}}", filler).into_bytes())
@@ -970,6 +975,207 @@ fn test_policy_fetch_is_quiet_for_a_readable_page() {
     assert_eq!(policy_fetch_stderr("/long"), "");
 }
 
+fn policy_snapshots(t: &T, program: &str) -> Vec<Value> {
+    serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        program,
+        "--json",
+    ]))
+    .unwrap()
+}
+
+fn policy_gate(t: &T, program: &str, asset: &str) -> (i32, Value) {
+    let (code, out, err) = t.run(&["gate", "check", program, "--asset", asset, "--json"]);
+    let payload = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{} {}", out, err));
+    (code, payload)
+}
+
+#[test]
+fn test_policy_fetch_empty_and_whitespace_fail_closed_without_overwriting_good_policy() {
+    let t = T::new();
+    let (url, _agents) = spawn_policy_stub();
+    t.init();
+    t.program("bugcrowd/empty", &[]);
+    let directory = t.root.join("programs/bugcrowd/empty");
+    let (code, _out, err) = t.run(&[
+        "policy",
+        "fetch",
+        "empty",
+        "--url",
+        &format!("{}/policy", url),
+    ]);
+    assert_eq!(code, 0, "{}", err);
+    let before_policy = fs::read(directory.join("policy.md")).unwrap();
+    let before_record = t.read_json(&directory.join("program.json"));
+    let before_meta = before_record["policy"].clone();
+    let before_snapshots = policy_snapshots(&t, "bugcrowd/empty");
+    let before_entry = before_snapshots
+        .iter()
+        .find(|e| e["kind"] == json!("rules") && e["name"] == json!("policy"))
+        .expect("good policy snapshot listed");
+    assert_eq!(before_entry["not_stated"], json!(false));
+    assert!(before_entry["text_bytes"].as_i64().unwrap() > 0);
+
+    let empty_env: &[(&str, &str)] = &[
+        ("ZB_BUGCROWD_API_TOKEN", "stub-token"),
+        ("ZB_BUGCROWD_API_BASE", &url),
+    ];
+    let blank_url = format!("{}/blank", url);
+    for (args, env) in [
+        (
+            vec!["policy", "fetch", "empty"],
+            Some(empty_env),
+        ),
+        (
+            vec!["policy", "fetch", "empty", "--url", blank_url.as_str()],
+            None,
+        ),
+    ] {
+        let (code, out, err) = match env {
+            Some(env) => t.run_env(&args, env),
+            None => t.run(&args),
+        };
+        assert_eq!(code, 1, "out={} err={}", out, err);
+        assert!(!out.contains("policy fetched"), "{}", out);
+        assert!(err.contains("check the page"), "{}", err);
+        assert!(err.contains("save it as not stated"), "{}", err);
+        assert!(err.contains("if it truly states nothing"), "{}", err);
+        assert_eq!(fs::read(directory.join("policy.md")).unwrap(), before_policy);
+        assert_eq!(
+            t.read_json(&directory.join("program.json"))["policy"],
+            before_meta
+        );
+        assert_eq!(policy_snapshots(&t, "bugcrowd/empty"), before_snapshots);
+        let events: Vec<Value> = t
+            .events_text("bugcrowd/empty")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            events.last().unwrap()["event"],
+            "policy_fetch_failed",
+            "{:?}",
+            events.last()
+        );
+    }
+}
+
+#[test]
+fn test_policy_fetch_empty_and_whitespace_keep_gate_blocked() {
+    let t = T::new();
+    let (url, _agents) = spawn_policy_stub();
+    t.init();
+    t.zb_ok(&["platform", "add", "bugcrowd", "--name", "Bugcrowd"]);
+    t.program("bugcrowd/empty", &[("state", "open")]);
+    t.zb_ok(&[
+        "program",
+        "set",
+        "bugcrowd/empty",
+        "offers_bounties=true",
+        &format!("scope={}", json!([{"asset": "api.example.com", "bounty": true}])),
+    ]);
+    let directory = t.root.join("programs/bugcrowd/empty");
+    t.write_text(&directory.join("policy.md"), "# Policy\n");
+    let policy = json!({
+        "fetched_at": utc_now(),
+        "source": "test",
+        "sha256": policy_text_sha256("# Policy"),
+    });
+    t.zb_ok(&[
+        "program",
+        "set",
+        "bugcrowd/empty",
+        &format!("policy={}", policy),
+    ]);
+    for kind in zb_core::snapshots::PROGRAM_REQUIRED_SNAPSHOTS {
+        if *kind == "rules" {
+            continue;
+        }
+        let text = format!("{} text", kind);
+        let html = format!("<p>{} text</p>", kind);
+        t.zb_ok(&[
+            "snapshot",
+            "save",
+            "--program",
+            "bugcrowd/empty",
+            "--kind",
+            kind,
+            "--name",
+            "page",
+            "--source",
+            "https://example.test/page",
+            "--text",
+            &text,
+            "--html",
+            &html,
+        ]);
+    }
+    for kind in zb_core::snapshots::PLATFORM_REQUIRED_SNAPSHOTS {
+        let text = format!("{} rules", kind);
+        let html = format!("<p>{} rules</p>", kind);
+        t.zb_ok(&[
+            "snapshot",
+            "save",
+            "--platform",
+            "bugcrowd",
+            "--kind",
+            kind,
+            "--name",
+            "page",
+            "--source",
+            "https://example.test/platform",
+            "--text",
+            &text,
+            "--html",
+            &html,
+        ]);
+    }
+    let blocked = json!(["missing program snapshots: rules"]);
+    let (code, payload) = policy_gate(&t, "bugcrowd/empty", "api.example.com");
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(payload["result"], json!("BLOCKED"), "{}", payload);
+    assert_eq!(payload["reasons"], blocked, "{}", payload);
+
+    let empty_env: &[(&str, &str)] = &[
+        ("ZB_BUGCROWD_API_TOKEN", "stub-token"),
+        ("ZB_BUGCROWD_API_BASE", &url),
+    ];
+    let blank_url = format!("{}/blank", url);
+    for (args, env) in [
+        (
+            vec!["policy", "fetch", "empty"],
+            Some(empty_env),
+        ),
+        (
+            vec!["policy", "fetch", "empty", "--url", blank_url.as_str()],
+            None,
+        ),
+    ] {
+        let (code, out, err) = match env {
+            Some(env) => t.run_env(&args, env),
+            None => t.run(&args),
+        };
+        assert_eq!(code, 1, "out={} err={}", out, err);
+        assert!(err.contains("check the page"), "{}", err);
+        assert!(
+            !policy_snapshots(&t, "bugcrowd/empty")
+                .iter()
+                .any(|e| e["kind"] == json!("rules")),
+            "failed fetch must not record a rules snapshot"
+        );
+        let (code, payload) = policy_gate(&t, "bugcrowd/empty", "api.example.com");
+        assert_eq!(code, 2, "{}", payload);
+        assert_eq!(payload["result"], json!("BLOCKED"), "{}", payload);
+        assert_eq!(payload["reasons"], blocked, "{}", payload);
+    }
+    assert_eq!(
+        fs::read_to_string(directory.join("policy.md")).unwrap(),
+        "# Policy\n"
+    );
+}
+
 #[test]
 fn test_policy_fetch_lists_removed_and_changed_scope_rows() {
     let t = T::new();
@@ -1039,7 +1245,7 @@ fn test_config_show_defaults_and_set() {
     let config: Value = serde_json::from_str(&t.zb_ok(&["config", "show"])).unwrap();
     assert_eq!(
         config,
-        json!({"workspace": null, "payout_gate": null, "installed": null, "releases": [], "gc": {"retention_days": 14, "sweep_categories": []}})
+        json!({"workspace": null, "payout_gate": null, "installed": null, "releases": [], "gc": {"retention_days": 14, "sweep_categories": []}, "snapshots": {"versions": 5}})
     );
     t.zb_ok(&["config", "set", "payout_gate=1000"]);
     let config = t.read_json(&t.root.join("config.json"));

@@ -12,6 +12,8 @@ export interface CampaignClient {
   checkIn(body: CheckIn): Promise<CheckInResult>
   putSlot(slot: string, body: { campaign: string; machine: string; session: string }): Promise<SlotResult>
   deleteSlot(slot: string): Promise<void>
+  putRequest(id: string, body: object): Promise<Record<string, unknown> | undefined>
+  deleteRequest(id: string): Promise<void>
 }
 
 export function createClient(projectDir: string, origin: string): CampaignClient {
@@ -60,6 +62,15 @@ export function createClient(projectDir: string, origin: string): CampaignClient
     async deleteSlot(slot) {
       const response = await request("DELETE", `slots/${encodeURIComponent(slot)}`)
       if (!response.ok && response.status !== 404) throw await refused(response, "slot")
+    },
+    async putRequest(id, body) {
+      const response = await request("PUT", `requests/${encodeURIComponent(id)}`, body)
+      if (!response.ok) throw await refused(response, "request")
+      return asRecord(await response.json().catch(() => undefined))
+    },
+    async deleteRequest(id) {
+      const response = await request("DELETE", `requests/${encodeURIComponent(id)}`)
+      if (!response.ok && response.status !== 404) throw await refused(response, "request")
     },
   }
 }

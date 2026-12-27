@@ -1,14 +1,20 @@
 # zb-serve deployment
 
-`compose.yaml` runs three containers:
+`compose.yaml` runs three containers by default:
 
 - `zb-serve` runs `zb serve`.
 - `board` runs the Agent Board (`board/`, `@vercel/board`) at `/board/`.
 - `proxy` (`proxy/`, Caddy with its `Caddyfile` inside) holds the only published
   port.
 
+An optional fourth service, `optmem`, is off unless the `optmem` profile is
+enabled (`docker compose --profile optmem up -d`); it serves per-program agent
+memory at `/memory/` through the same proxy. See
+[OptMem memory service](#optmem-memory-service).
+
 The `zb-serve` image alone still works without the other two. It then has no
-board.
+board, and nothing serves `/memory/` unless the proxy is running; with the proxy
+but no optmem, the proxy answers `/memory/` with `502`.
 
 The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
 web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`), plugin routes
@@ -43,12 +49,16 @@ drive the container listener. The image sets `HOME=/data`, so relocating
 `ZUBUG_DATA` alone does not move config/cache; set
 `ZUBUG_CONFIG_DIR`/`XDG_CONFIG_HOME` and `ZUBUG_CACHE`/`XDG_CACHE_HOME` too (or
 use the Compose variables below). Empty values fall back to the next source.
-In the Rust resolver a whitespace-only value also counts as unset, while a
-non-empty value is kept untrimmed (no surrounding-whitespace trim); the
-TypeScript plugin helpers trim values before testing. The shell entrypoint and
-healthcheck check only for zero-length values. `ZUBUG_DATA` should be an
-absolute path (the entrypoint passes it to the resolver, which resolves
-relative values against the working directory `/data`).
+In the Rust resolver a whitespace-only value also counts as unset. For the
+`zb_core::dirs` roots above and the serve token file, a non-empty value is kept
+untrimmed (no surrounding-whitespace trim); the TypeScript plugin helpers trim
+values before testing. The server Discord webhook sources are trimmed before
+use: `server.webhook_file` and `ZUBUG_SERVE_WEBHOOK_FILE` expand a leading `~`,
+while `DISCORD_NOTIFY_SECRETS_FILE` does not (matching the `discord-notify`
+plugin). The shell entrypoint and healthcheck check only for zero-length
+values. `ZUBUG_DATA` should be an absolute path (the entrypoint passes it to
+the resolver, which resolves relative values against the working directory
+`/data`).
 
 `compose.yaml` reads only compose-scoped `ZB_SERVE_*` host variables (from the
 shell or `.env`) and writes the resolved runtime variables into the container.
@@ -70,12 +80,18 @@ regardless of the host shell:
 | `ZB_SERVE_TOKEN_FILE` | `ZUBUG_SERVE_TOKEN_FILE` | empty (`${ZUBUG_DATA}/serve-token` via the entrypoint) |
 | `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published port, and the port `proxy` and `zb-serve` listen on) |
 | `ZB_SERVE_CONTAINER_BIND` | `ZUBUG_SERVE_BIND` | `0.0.0.0` (container listener bind) |
+| `ZB_SERVE_OPTMEM_VERSION` | n/a (optmem build arg) | `v0.1.1` |
+| `ZB_SERVE_OPTMEM_SHA256` | n/a (optmem build arg) | `212f309aab2afab58efc4a4f6cbf10c64d35765bd344dbcb355835dab3e8c722` (v0.1.1 binary) |
+| `ZB_SERVE_OPTMEM_ALLOWED_HOST` | `OPTMEM_ALLOWED_HOST` (optmem) | empty (add the public Host behind the proxy) |
+| `ZB_SERVE_OPTMEM_UPSTREAM` | `ZB_OPTMEM_UPSTREAM` (proxy) | `optmem:8787` |
 
 Discord notifications use `server.origin` as the public link origin and a
 `0600` webhook file (`server.webhook_file`, `ZUBUG_SERVE_WEBHOOK_FILE`,
 `DISCORD_NOTIFY_SECRETS_FILE`, or the default
 `<config dir>/secrets/discord/notify.key` when present); Compose does not
-forward a host variable for the webhook file. Unset means no message.
+forward a host variable for the webhook file. Delivery is best effort, with at
+most four sends in flight and drops logged without the URL. Unset means no
+message.
 
 `ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tags
 `zb-serve:<tag>`, `zb-board:<tag>` and `zb-proxy:<tag>` and is not passed into
@@ -137,7 +153,8 @@ A release publishes three images. Always run all three at the same version:
 | `board` | none | `board-data` at `/data`, `board-socket` at `/run/board` | `network_mode: none` |
 | `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve` |
 
-A backup has to include the new volume `board-data`, see below.
+A backup has to include the new volume `board-data`, and `optmem-data` when
+the optional OptMem service is enabled, see below.
 
 Add these two services to a file that has `zb-serve`, remove the `ports` of
 `zb-serve`, and set `ZUBUG_VERSION` to the release:
@@ -192,6 +209,11 @@ volumes:
   board-data:
   board-socket:
 ```
+
+To enable optional agent memory, also copy the `optmem` service and
+`optmem-data` volume from `compose.yaml`, build `zb-optmem` locally from
+`deploy/zb-serve/optmem`, and set `ZB_SERVE_IMAGE_TAG` and `ZB_SERVE_OPTMEM_*` as
+described in [OptMem memory service](#optmem-memory-service).
 
 ## Seed the volume (first start)
 
@@ -308,6 +330,83 @@ file does not erase it. The token, the databases and the config and cache
 folders under `/data` stay out of every history. Records are not in git: back
 up `store.db` too. See "History of the documents" in
 [docs/zb.md](../../docs/zb.md).
+
+## OptMem memory service
+
+Optional per-program memory for agents (#382) can run beside `zb serve` from
+this `compose.yaml`. It is off unless started with the `optmem` profile, and
+the default compose render has no `optmem` service. It builds an optmem image
+from the published `optmem-mcp-linux-x64` `v0.1.1` release binary, checked
+against the pinned SHA-256 in `deploy/zb-serve/optmem/Dockerfile` (override
+with `ZB_SERVE_OPTMEM_VERSION` and `ZB_SERVE_OPTMEM_SHA256` together), into
+`zb-optmem:<tag>`; nothing is published to the host. `proxy` exposes it at
+`/memory/` with TLS at the ingress and strips that prefix before the upstream,
+so optmem sees its `/view/...`, `/note/...`, `/recall/...`, `/due/...` and
+`/summary/...` routes. Set
+`ZB_SERVE_OPTMEM_ALLOWED_HOST` to the public `Host` value clients and the proxy
+send (for example `zubug.example.test`) or optmem answers `403`.
+
+Its data is in the named volume `optmem-data` at `/data`:
+
+- `optmem-mcp-token` (mode `0600`) has three lines, `<role> <token>`, roles
+  `agent`, `summarizer` and `admin` (each token at least 16 printable ASCII
+  bytes; generated with `openssl rand -hex 32`). The hunting machines use the
+  `agent` token for notes, recall and views and the `summarizer` token for the
+  memory subagent's `/due` and `/summary`; the `admin` token is for note edits
+  via optmem's own `/edit` route or the `memo` CLI. The plugin never takes the
+  admin token.
+- `memory/optmem.db` (and its `-wal`/`-shm` while running): one optmem store
+  per program, named `<platform>/<handle>`. The container runs
+  `optmem-mcp --init`, so a fresh empty volume starts with an empty database.
+
+Setup, with the defaults from this directory (build the image and seed the
+volume before the first start; the seed runs as the image's `optmem` user,
+which owns `/data`; keep the temporary token file secret and remove it
+afterwards):
+
+    (umask 077; printf 'agent %s\nsummarizer %s\nadmin %s\n' \
+      "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > optmem-mcp-token)
+    docker compose --profile optmem build optmem
+    docker compose --profile optmem run --rm --no-deps -T --entrypoint sh optmem -c \
+      'set -e; rm -f /data/optmem-mcp-token; umask 077; cat > /data/optmem-mcp-token' \
+      < optmem-mcp-token
+    rm -f optmem-mcp-token
+
+Put `ZB_SERVE_OPTMEM_ALLOWED_HOST=<public-host>` in `.env` (or the environment),
+then:
+
+    docker compose --profile optmem up -d --build
+
+Check it through the proxy:
+
+    curl -fsS https://<public-host>/memory/healthz
+
+On a hunting machine, configure the plugin with `ZUBUG_MEMORY_URL` (the
+`https://<public-host>/memory` base, without a route suffix),
+`ZUBUG_MEMORY_TOKEN` (the `agent` token) and optionally
+`ZUBUG_MEMORY_SUMMARIZER_TOKEN` (the `summarizer` token). The plugin settings
+are in [configs/plugins/zubug/README.md](../../configs/plugins/zubug/README.md).
+When optmem is not running, the proxy answers `/memory/` with `502`; agents
+keep working without memory.
+
+Back up the `optmem-data` volume (token file and database) with the service
+stopped, so the WAL is flushed:
+
+    docker compose --profile optmem stop optmem
+    (umask 077; docker compose --profile optmem run --rm --no-deps -T --entrypoint sh optmem -c \
+      'set -e; cd /data; tar -cf - memory optmem-mcp-token' > optmem-backup.tar)
+
+Restore replaces the database and token file, then starts the service:
+
+    docker compose --profile optmem stop optmem
+    docker compose --profile optmem run --rm --no-deps -T --entrypoint sh optmem -c \
+      'set -e; cd /data; rm -rf memory optmem-mcp-token; tar -xf -; chmod 700 memory; chmod 600 optmem-mcp-token' \
+      < optmem-backup.tar
+    docker compose --profile optmem start optmem
+
+`optmem-backup.tar` contains the token file; keep it mode `0600` and treat it
+as a secret. `docker compose --profile optmem down -v` deletes the
+`optmem-data` volume.
 
 ## The board
 
@@ -480,13 +579,20 @@ binary ignores.
   free their slots, joined ones still receive campaign/stop with assignment
   null, and a slot refusal names `unhealthy`, with `stopped` winning if a stop
   applies), `/git/*` git routes.
-  The proxy passes `/plugin/*` and its bearer token through unchanged.
+  The proxy passes `/plugin/*` and its bearer token through unchanged, and
+  strips `/memory/` before passing it to the optional `optmem` service.
 - Named volume `data` mounted at `ZUBUG_DATA` (default `/data`; set
   `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; accounts,
   sessions and assignments, relocatable via `ZUBUG_WEB_DATA_DIR` /
   `ZB_SERVE_WEB_DATA_DIR`) and serve-token (default;
   relocatable via `ZUBUG_SERVE_TOKEN_FILE` / `ZB_SERVE_TOKEN_FILE`).
 - Named volume `board-data` mounted at `/data` in `board`.
+- When the `optmem` profile is enabled: named volume `optmem-data` mounted at
+  `/data` in `optmem`; token file `/data/optmem-mcp-token` (roles `agent`,
+  `summarizer`, `admin`), memory database `/data/memory/optmem.db`, listener
+  `8787` inside the compose network only, healthcheck `/healthz`. The proxy
+  exposes `/memory/*` to `optmem:8787` (override
+  `ZB_SERVE_OPTMEM_UPSTREAM`); nothing publishes an optmem port.
 - Only `proxy` publishes a port. `board` has no network; `board` and `proxy`
   share the volume `board-socket`.
 - Healthchecks of `board` (`/healthz`, inside the container) and `proxy`

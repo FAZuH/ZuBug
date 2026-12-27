@@ -96,12 +96,22 @@ fn parse_string_array(obj: &Map<String, Value>, key: &str) -> CampaignResult<Vec
     match obj.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) => {
+            super::requests::check_count(
+                key,
+                items.len(),
+                super::requests::MAX_LIST_ITEMS,
+            )?;
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 let text = item
                     .as_str()
                     .filter(|text| !text.is_empty())
                     .ok_or_else(|| invalid(format!("{key} entries must be non-empty strings")))?;
+                super::requests::check_len(
+                    &format!("{key} entry"),
+                    text,
+                    super::requests::ID_LIMIT,
+                )?;
                 out.push(text.to_string());
             }
             Ok(out)
@@ -224,8 +234,18 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
     let ready = parse_ready(obj)?;
     let camp = match obj.get("campaign") {
         None | Some(Value::Null) => None,
-        Some(Value::String(id)) if !id.trim().is_empty() => Some(id.trim().to_string()),
-        Some(Value::String(_)) => None,
+        Some(Value::String(id)) => {
+            super::requests::check_len(
+                "campaign",
+                id,
+                super::requests::ID_LIMIT,
+            )?;
+            if id.trim().is_empty() {
+                None
+            } else {
+                Some(id.trim().to_string())
+            }
+        }
         Some(_) => return Err(invalid("campaign must be a campaign id or null")),
     };
     let quota_wait_until = match obj.get("quota_wait_until") {

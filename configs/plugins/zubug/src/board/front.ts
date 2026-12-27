@@ -63,6 +63,8 @@ export interface Front {
   loaded?: Promise<void>
   /** One hunt never changes its program. */
   hunts: Map<string, { id: string; program: string }>
+  /** The tasks of the last completed board snapshot, before the next round. */
+  lastTasks?: Message[]
   snapshot?: Promise<Snapshot>
   /** Who already used `snapshot`: the same session asking again starts a new round. */
   served: Set<string>

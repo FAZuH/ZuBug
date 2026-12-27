@@ -154,3 +154,54 @@ pub fn notify_in_background(notifier: Option<Arc<DiscordNotifier>>) {
         eprintln!("zb serve: warning: discord notification dropped: worker thread could not start");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discord_in_flight_cap_bounds_sends_and_releases_on_drop() {
+        let notifier = Arc::new(DiscordNotifier {
+            webhook: parse_url("http://127.0.0.1:9/hook").unwrap(),
+            link: "http://public.example/zb/permissions".to_string(),
+            in_flight: AtomicUsize::new(0),
+        });
+        let mut guards = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT {
+            assert!(notifier.reserve_send());
+            guards.push(InFlightGuard {
+                notifier: notifier.clone(),
+            });
+        }
+        assert!(
+            !notifier.reserve_send(),
+            "a send past the in-flight cap is dropped"
+        );
+        assert_eq!(
+            notifier.in_flight.load(Ordering::Acquire),
+            MAX_IN_FLIGHT
+        );
+        drop(guards.pop());
+        assert!(notifier.reserve_send());
+        guards.push(InFlightGuard {
+            notifier: notifier.clone(),
+        });
+        drop(guards);
+        assert_eq!(notifier.in_flight.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn notify_in_background_drops_without_spawning_at_the_cap() {
+        let notifier = Arc::new(DiscordNotifier {
+            webhook: parse_url("http://127.0.0.1:9/hook").unwrap(),
+            link: "http://public.example/zb/permissions".to_string(),
+            in_flight: AtomicUsize::new(MAX_IN_FLIGHT),
+        });
+        notify_in_background(Some(notifier.clone()));
+        assert_eq!(
+            notifier.in_flight.load(Ordering::Acquire),
+            MAX_IN_FLIGHT,
+            "a dropped notification neither starts a worker nor changes the count"
+        );
+    }
+}

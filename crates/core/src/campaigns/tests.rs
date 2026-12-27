@@ -3447,3 +3447,45 @@ fn request_and_decision_fields_have_length_and_list_caps_and_tool_is_redacted() 
         Err(CampaignError::Invalid(_))
     ));
 }
+
+#[test]
+fn check_in_campaign_and_id_lists_are_bounded() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let id_limit = super::requests::ID_LIMIT;
+    let list_limit = super::requests::MAX_LIST_ITEMS;
+    let big = "x".repeat(id_limit + 1);
+
+    let response = plugin_check_in(
+        store,
+        &checkin("hunt-box-1", Some(&big), vec![], vec![]),
+        t0,
+    );
+    assert!(matches!(response, Err(CampaignError::Invalid(_))), "{response:?}");
+
+    for key in ["slots", "findings", "applied"] {
+        let mut body = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+        body[key] = json!([big.clone()]);
+        let response = plugin_check_in(store, &body, t0);
+        assert!(
+            matches!(response, Err(CampaignError::Invalid(_))),
+            "{key}: {response:?}"
+        );
+
+        let mut body = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+        body[key] = json!(vec!["x".to_string(); list_limit + 1]);
+        let response = plugin_check_in(store, &body, t0);
+        assert!(
+            matches!(response, Err(CampaignError::Invalid(_))),
+            "{key} list bound: {response:?}"
+        );
+    }
+
+    let mut boundary = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    boundary["slots"] = json!(vec!["s".to_string(); list_limit]);
+    boundary["findings"] = json!(vec![format!("example-platform/example-program/f-{list_limit}"); list_limit]);
+    let response = plugin_check_in(store, &boundary, t0);
+    assert!(response.is_ok(), "{response:?}");
+}

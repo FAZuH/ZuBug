@@ -26,6 +26,9 @@ HOSTILE_ENV=(
   "ZUBUG_SERVE_BIND=10.9.9.9"
   "ZUBUG_PROJECT_CONFIG_DIR=/host/project-config"
   "ZUBUG_WORKSPACE=/host/workspace"
+  "ZUBUG_MEMORY_URL=/host/memory"
+  "ZUBUG_MEMORY_TOKEN=/host/memory-token"
+  "ZUBUG_MEMORY_SUMMARIZER_TOKEN=/host/memory-summarizer-token"
 )
 
 RELOCATED_ENV=(
@@ -42,6 +45,10 @@ RELOCATED_ENV=(
   "ZB_SERVE_PORT=7800"
   "ZB_SERVE_BIND=10.1.2.3"
   "ZB_SERVE_CONTAINER_BIND=127.0.0.1"
+  "ZB_SERVE_OPTMEM_VERSION=v9.9.9"
+  "ZB_SERVE_OPTMEM_SHA256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  "ZB_SERVE_OPTMEM_ALLOWED_HOST=memory.example.test"
+  "ZB_SERVE_OPTMEM_UPSTREAM=optmem:9000"
 )
 
 check_config() {
@@ -56,6 +63,7 @@ svc = cfg["services"]["zb-serve"]
 env = svc["environment"]
 
 if mode == "default":
+    assert "optmem" not in cfg["services"], f"{mode}: optional optmem is on by default"
     expected_env = {
         "ZUBUG_DATA": "/data",
         "ZUBUG_CONFIG_DIR": "",
@@ -72,6 +80,13 @@ if mode == "default":
     expected_image = "zb-serve:dev"
     expected_target = "/data"
     expected_port = ("127.0.0.1", "7700", 7700)
+    expected_optmem_upstream = "optmem:8787"
+    expected_optmem_env = {
+        "OPTMEM_BIND": "0.0.0.0:8787",
+        "OPTMEM_TOKEN_FILE": "/data/optmem-mcp-token",
+        "OPTMEM_MEMORY_DIR": "/data/memory",
+        "OPTMEM_ALLOWED_HOST": "",
+    }
 elif mode == "relocated":
     expected_env = {
         "ZUBUG_DATA": "/srv/zb-data",
@@ -89,6 +104,13 @@ elif mode == "relocated":
     expected_image = "zb-serve:relocated"
     expected_target = "/srv/zb-data"
     expected_port = ("10.1.2.3", "7800", 7800)
+    expected_optmem_upstream = "optmem:9000"
+    expected_optmem_env = {
+        "OPTMEM_BIND": "0.0.0.0:8787",
+        "OPTMEM_TOKEN_FILE": "/data/optmem-mcp-token",
+        "OPTMEM_MEMORY_DIR": "/data/memory",
+        "OPTMEM_ALLOWED_HOST": "memory.example.test",
+    }
 else:
     raise SystemExit(f"unknown mode: {mode}")
 
@@ -123,7 +145,24 @@ assert port.get("target") == target, f"{mode}: unexpected target {port!r}"
 assert proxy["environment"] == {
     "PROXY_PORT": published,
     "ZB_UPSTREAM": f"zb-serve:{published}",
+    "ZB_OPTMEM_UPSTREAM": expected_optmem_upstream,
 }, f"{mode}: unexpected proxy environment {proxy['environment']!r}"
+if mode == "relocated":
+    optmem = cfg["services"]["optmem"]
+    assert optmem.get("profiles") == ["optmem"], f"{mode}: optmem profile {optmem.get('profiles')!r}"
+    assert optmem.get("environment") == expected_optmem_env, f"{mode}: optmem environment {optmem.get('environment')!r}"
+    assert optmem.get("image") == "zb-optmem:relocated", f"{mode}: optmem image {optmem.get('image')!r}"
+    assert optmem.get("build", {}).get("args") == {
+        "OPTMEM_VERSION": "v9.9.9",
+        "OPTMEM_MCP_SHA256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    }, f"{mode}: optmem build args {optmem.get('build')!r}"
+    assert "ports" not in optmem, f"{mode}: optmem publishes a port {optmem['ports']!r}"
+    optmem_volumes = optmem.get("volumes") or []
+    assert len(optmem_volumes) == 1, f"{mode}: optmem volumes {optmem.get('volumes')!r}"
+    assert (optmem_volumes[0].get("source"), optmem_volumes[0].get("target")) == ("optmem-data", "/data"), (
+        f"{mode}: optmem volumes {optmem.get('volumes')!r}"
+    )
+    assert "optmem-data" in cfg.get("volumes", {}), f"{mode}: optmem-data volume missing"
 assert board.get("network_mode") == "none", f"{mode}: board has a network {board!r}"
 socket = [(name, v) for name, one in cfg["services"].items() for v in one["volumes"] if v["source"] == "board-socket"]
 assert sorted(name for name, _ in socket) == ["board", "proxy"], f"{mode}: who mounts the board socket {socket!r}"
@@ -146,8 +185,8 @@ for label in clean polluted relocated; do
       check_config default "$json"
       ;;
     relocated)
-      json=$("${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" config --format json)
-      "${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" config -q
+      json=$("${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" --profile optmem config --format json)
+      "${CLEAN_ENV[@]}" "${HOSTILE_ENV[@]}" "${RELOCATED_ENV[@]}" "${COMPOSE_ARGS[@]}" --profile optmem config -q
       check_config relocated "$json"
       ;;
   esac

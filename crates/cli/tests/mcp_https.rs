@@ -417,7 +417,7 @@ fn https_cli_proxy_and_connect_use_verified_tls() {
     let servers = config["mcp"]["servers"].as_object().unwrap();
     assert_eq!(servers.len(), 1);
     let (_, entry) = servers.iter().next().unwrap();
-    let expected_url = format!("{origin}/mcp?toolsets=default,stages,wiki,ops");
+    let expected_url = format!("{origin}/mcp?toolsets=default,stages,wiki,ops,programs");
     assert_eq!(
         entry["command"],
         json!([

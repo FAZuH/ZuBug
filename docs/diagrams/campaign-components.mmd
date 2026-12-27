@@ -4,9 +4,11 @@ flowchart TD
   subgraph M1[Machine 1]
     P1["Plugin<br/>enforces fleet and machine limits"]
     C[Coordinator]
+    S1[Scout]
     O1[Foreman]
     H1["Hunters, PoC, ..."]
     P1 --> C
+    C -->|"runs for requested programs"| S1
     P1 --> O1
     O1 --> H1
   end

@@ -23,6 +23,8 @@ const FILE_FORMS: &[(&str, &str)] = &[
     ("checklist", "checklistFile"),
     ("script", "fromFile"),
 ];
+/// Internal marker set after read_snapshot of a capture file succeeded.
+const PAYLOAD_READY: &str = "_payload";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Toolset {
@@ -31,16 +33,18 @@ pub enum Toolset {
     Wiki,
     Ops,
     Admin,
+    Programs,
     Presence,
 }
 
 impl Toolset {
-    pub const ALL: [Toolset; 6] = [
+    pub const ALL: [Toolset; 7] = [
         Toolset::Default,
         Toolset::Stages,
         Toolset::Wiki,
         Toolset::Ops,
         Toolset::Admin,
+        Toolset::Programs,
         Toolset::Presence,
     ];
 
@@ -51,6 +55,7 @@ impl Toolset {
             Toolset::Wiki => "wiki",
             Toolset::Ops => "ops",
             Toolset::Admin => "admin",
+            Toolset::Programs => "programs",
             Toolset::Presence => "presence",
         }
     }
@@ -144,7 +149,8 @@ impl Scope {
     }
 
     fn allows(&self, tool: &Tool) -> bool {
-        self.sets.contains(&tool.set) && (!self.read_only || tool.hints.read_only)
+        tool.sets.iter().any(|set| self.sets.contains(set))
+            && (!self.read_only || tool.hints.read_only)
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -250,6 +256,8 @@ struct Call {
     op: &'static str,
     args: Args,
     quiet: bool,
+    /// Sent to the child's stdin; JSON or text depending on the leaf.
+    input: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -330,6 +338,16 @@ fn call(op: &'static str, args: Args) -> Call {
         op,
         args,
         quiet: false,
+        input: None,
+    }
+}
+
+fn call_with_input(op: &'static str, args: Args, input: Vec<u8>) -> Call {
+    Call {
+        op,
+        args,
+        quiet: false,
+        input: Some(input),
     }
 }
 
@@ -367,7 +385,7 @@ fn with(mut args: Args, key: &str, value: Value) -> Args {
 
 struct Tool {
     name: &'static str,
-    set: Toolset,
+    sets: &'static [Toolset],
     hints: Hints,
     description: &'static str,
     params: &'static [Param],
@@ -376,7 +394,7 @@ struct Tool {
 
 const fn tool(
     name: &'static str,
-    set: Toolset,
+    sets: &'static [Toolset],
     hints: Hints,
     description: &'static str,
     params: &'static [Param],
@@ -384,7 +402,7 @@ const fn tool(
 ) -> Tool {
     Tool {
         name,
-        set,
+        sets,
         hints,
         description,
         params,
@@ -395,6 +413,80 @@ const fn tool(
 const RECORD_KINDS: &[&str] = &[
     "program", "policy", "hunt", "finding", "price", "vendor", "platform", "schema",
 ];
+
+const SNAPSHOT_KINDS: &[&str] = &[
+    "scope",
+    "program",
+    "rules",
+    "rewards",
+    "excluded",
+    "safe_harbor",
+    "testing",
+    "announcements",
+    "attachments",
+    "security",
+    "code_of_conduct",
+    "disclosure",
+    "severity",
+];
+const SNAPSHOT_KINDS_ABOUT: &str = "program: scope, program, rules, rewards, excluded, safe_harbor, testing, announcements, attachments, security; platform: code_of_conduct, disclosure, severity, excluded";
+
+fn snapshot_subject(a: &Args) -> Result<&'static str, String> {
+    match (a.contains_key("program"), a.contains_key("platform")) {
+        (true, false) => Ok("program"),
+        (false, true) => Ok("platform"),
+        (true, true) => Err("pass either `program` or `platform`, not both".to_string()),
+        (false, false) => Err("pass either `program` or `platform`".to_string()),
+    }
+}
+
+fn save_snapshot(a: &Args) -> Result<Plan, String> {
+    snapshot_subject(a)?;
+    let not_stated = a.get("notStated").and_then(Value::as_bool).unwrap_or(false);
+    let has_payload = a.contains_key("file") || a.contains_key(PAYLOAD_READY);
+    if not_stated && has_payload {
+        return Err("pass `file` or `notStated`, not both".to_string());
+    }
+    if !not_stated && !has_payload {
+        return Err("save_snapshot needs `file` (JSON {text, html}) or `notStated: true`".to_string());
+    }
+    let mut args = take(a, &["program", "platform", "kind", "name", "source"]);
+    if not_stated {
+        args.insert("notStated".to_string(), json!(true));
+        return Ok(run("snapshot_save", args));
+    }
+    args.insert("payloadStdin".to_string(), json!(true));
+    Ok(Plan::new(
+        vec![call_with_input("snapshot_save", args, Vec::new())],
+        Out::Auto,
+    ))
+}
+
+fn fetch_snapshot(a: &Args) -> Result<Plan, String> {
+    snapshot_subject(a)?;
+    Ok(run(
+        "snapshot_fetch",
+        take(a, &["program", "platform", "kind", "name", "url"]),
+    ))
+}
+
+fn list_snapshots(a: &Args) -> Result<Plan, String> {
+    snapshot_subject(a)?;
+    Plan::new(
+        vec![call("snapshot_list", take(a, &["program", "platform"]))],
+        Out::List,
+    )
+    .paged(a, LIST_LIMIT)
+}
+
+fn read_snapshot(a: &Args) -> Result<Plan, String> {
+    snapshot_subject(a)?;
+    let args = take(
+        a,
+        &["program", "platform", "kind", "name", "version", "form"],
+    );
+    Ok(Plan::new(vec![call("snapshot_show", args)], Out::Window))
+}
 
 fn get_record(a: &Args) -> Result<Plan, String> {
     let kind = text(a, "kind");
@@ -421,6 +513,7 @@ fn list_records(a: &Args) -> Result<Plan, String> {
         "hunt" => ("hunt_list", &["program", "state", "batch"]),
         "platform" => ("platform_list", &[]),
         "vendor" => ("vendor_list", &[]),
+        "snapshot_gaps" => ("snapshot_gaps", &[]),
         _ => ("gc_registry_list", &[]),
     };
     let foreign: Vec<&str> = ["program", "platform", "state", "batch"]
@@ -701,129 +794,146 @@ fn raw(op: &'static str, args: Args) -> Result<Plan, String> {
     Ok(Plan::new(vec![call(op, args)], Out::Raw))
 }
 
-use Toolset::{Admin, Default as Core, Ops, Presence, Stages, Wiki};
+const CORE: &[Toolset] = &[Toolset::Default];
+const STAGES: &[Toolset] = &[Toolset::Stages];
+const WIKI: &[Toolset] = &[Toolset::Wiki];
+const OPS: &[Toolset] = &[Toolset::Ops];
+const ADMIN: &[Toolset] = &[Toolset::Admin];
+const PROGRAMS: &[Toolset] = &[Toolset::Programs];
+const PRESENCE: &[Toolset] = &[Toolset::Presence];
+const ADMIN_PROGRAMS: &[Toolset] = &[Toolset::Admin, Toolset::Programs];
 
 #[rustfmt::skip]
 static TOOLS: &[Tool] = &[
     // Default: reads.
-    tool("get_record", Core, READ, "Read one record by ref. kind=price resolves a finding's bounty; kind=policy takes a program ref; kind=schema takes a record type. A long record continues from offset, in characters.",
+    tool("get_record", CORE, READ, "Read one record by ref. kind=price resolves a finding's bounty; kind=policy takes a program ref; kind=schema takes a record type. A long record continues from offset, in characters.",
         &[e("kind", RECORD_KINDS).req(), s("ref"), OFFSET], get_record),
-    tool("list_records", Core, READ, "List programs, hunts, platforms, vendors or cache clones (kind=gc). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings.",
-        &[e("kind", &["program", "hunt", "platform", "vendor", "gc"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
-    tool("list_findings", Core, READ, "List findings filtered by fields. ready=true keeps reportable, verified or poc_verified ones with no report_id. Use search_records for free text.",
+    tool("list_snapshots", CORE, READ, "List a program's or platform's saved snapshots: kind, name, source, fetched_at, hash, sizes and kept versions. Returns one page.",
+        &[s("program"), s("platform"), LIMIT, OFFSET], list_snapshots),
+    tool("read_snapshot", CORE, READ, "Read a saved snapshot's text or HTML by kind and name, optionally one older version. Long bodies continue from offset, in characters.",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), e("form", &["text", "html"]).or(Dflt::S("text")), i("version"), OFFSET], read_snapshot),
+    tool("list_records", CORE, READ, "List programs, hunts, platforms, vendors, cache clones (kind=gc) or programs missing required snapshots or platform rules (kind=snapshot_gaps). Filters: program/state/batch for hunts, platform/state for programs. Findings have list_findings.",
+        &[e("kind", &["program", "hunt", "platform", "vendor", "gc", "snapshot_gaps"]).req(), s("program"), s("platform"), s("state"), s("batch"), LIMIT, OFFSET], list_records),
+    tool("list_findings", CORE, READ, "List findings filtered by fields. ready=true keeps reportable, verified or poc_verified ones with no report_id. Use search_records for free text.",
         &[s("program"), s("state"), s("severity"), s("asset"), s("sort"), b("ready"), b("withPrice"), b("withReportId"), b("withoutReportId"), LIMIT, OFFSET], list_findings),
-    tool("search_records", Core, READ, "Free-text search. scope=prior (novelty check): ledger, all finding metadata and hunt summaries. ledger: ledger only. findings: finding metadata. reports: also NOTES and reports.",
+    tool("search_records", CORE, READ, "Free-text search. scope=prior (novelty check): ledger, all finding metadata and hunt summaries. ledger: ledger only. findings: finding metadata. reports: also NOTES and reports.",
         &[s("query").req(), e("scope", &["prior", "ledger", "findings", "reports"]).or(Dflt::S("prior")), s("field"), i("limit").or(Dflt::I(SEARCH_LIMIT)), OFFSET], search_records),
-    tool("read_artifact", Core, READ, "List a finding's markdown artifacts (FORM, NOTES, video reviews, critiques), or read one by passing its path. Long files page with offset, in characters.",
+    tool("read_artifact", CORE, READ, "List a finding's markdown artifacts (FORM, NOTES, video reviews, critiques), or read one by passing its path. Long files page with offset, in characters.",
         &[s("ref").req(), s("path"), e("kind", &["all", "form", "notes", "video-review", "critic"]), OFFSET], read_artifact),
-    tool("check_finding", Core, READ, "Check one finding. form: lint FORM.md. evidence: verify the evidence zip. video: assert the recorded take. notify: may it be announced. Writes nothing.",
+    tool("check_finding", CORE, READ, "Check one finding. form: lint FORM.md. evidence: verify the evidence zip. video: assert the recorded take. notify: may it be announced. Writes nothing.",
         &[s("ref").req(), e("check", &["form", "evidence", "video", "notify"]).or(Dflt::S("form")), i("round")], check_finding),
-    tool("get_path", Core, READ, "Directory of one record on the server, or the store root with no selector. platform, vendor and ledger resolve to the database file.",
+    tool("get_path", CORE, READ, "Directory of one record on the server, or the store root with no selector. platform, vendor and ledger resolve to the database file.",
         &[s("program"), s("vendor"), s("platform"), s("hunt"), s("finding"), b("ledger")],
         |a| Ok(run("path", a.clone()))),
-    tool("get_status", Core, READ, "Overview: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate. Long output continues from offset.",
+    tool("get_status", CORE, READ, "Overview: open and blocked hunts, findings by state, recent submissions, stale gates and the payout gate. Long output continues from offset.",
         &[s("since"), OFFSET], |a| Ok(run("status", take(a, &["since"])))),
-    tool("score_cvss", Core, READ, "Score a CVSS 2.0, 3.x or 4.0 vector without saving it. update_finding validates and stores one on a finding.",
+    tool("score_cvss", CORE, READ, "Score a CVSS 2.0, 3.x or 4.0 vector without saving it. update_finding validates and stores one on a finding.",
         &[s("vector").req(), s("version")], |a| Ok(run("cvss_score", a.clone()))),
-    tool("check_repo", Core, READ_OPEN, "Is a GitHub repo eligible for a program: scope rows plus live archived/private flags. offline=true skips GitHub. run_gate gives the program-level verdict.",
+    tool("check_repo", CORE, READ_OPEN, "Is a GitHub repo eligible for a program: scope rows plus live archived/private flags. offline=true skips GitHub. run_gate gives the program-level verdict.",
         &[s("repo").req(), s("program").req(), b("offline")],
         |a| Ok(run("program_repo_check", with(a.clone(), "json", json!(true))))),
 
     // Default: writes.
-    tool("add_ledger_entry", Core, WRITE, "Append a prior-work ledger entry so nobody repeats it. Search first with search_records.",
+    tool("add_ledger_entry", CORE, WRITE, "Append a prior-work ledger entry so nobody repeats it. Search first with search_records.",
         &[s("target").req(), e("verdict", &["finding", "rejected", "duplicate", "provisional", "partial", "escalated", "not_escalated"]).req(), s("component"), s("entry"), s("sink"), s("rootCause"), s("cwe"), s("impact"), s("prereqs"), s("reason"), s("program"), s("finding"), s("hunt"), s("source")],
         |a| Ok(run("ledger_add", a.clone()))),
-    tool("run_gate", Core, WRITE_OPEN, "Check a program (or one asset) is workable; writes the verdict. PASS, BLOCKED, RULED_OUT, BY_HAND are results; only PASS passes. Asks GitHub if a repo is archived: read warnings. live=true also reads live scope (submission day).",
+    tool("run_gate", CORE, WRITE_OPEN, "Check a program (or one asset) is workable; writes the verdict. PASS, BLOCKED, RULED_OUT, BY_HAND are results; only PASS passes. Asks GitHub if a repo is archived: read warnings. live=true also reads live scope (submission day).",
         &[s("program").req(), s("asset"), s("assetFrom").about("finding:<ref> or hunt:<ref>"), i("maxAgeDays").or(Dflt::I(30)), b("live")],
         |a| Ok(run("gate_check", a.clone()))),
-    tool("fetch_policy", Core, DESTROY_OPEN, "Download a program's policy and overwrite its stored snapshot. Read the stored one with get_record kind=policy.",
+    tool("fetch_policy", CORE, DESTROY_OPEN, "Download a program's policy and overwrite its stored snapshot. Read the stored one with get_record kind=policy.",
         &[s("program").req(), s("url")], |a| Ok(run("policy_fetch", a.clone()))),
-    tool("add_hunt", Core, WRITE, "Create a hunt for a program. The date prefix is added to slug for you.",
+    tool("add_hunt", CORE, WRITE, "Create a hunt for a program. The date prefix is added to slug for you.",
         &[s("slug").req(), s("program").req(), s("date"), s("batch"), s("asset"), s("pin"), e("state", HUNT_STATES)],
         |a| Ok(run("hunt_add", a.clone()))),
-    tool("update_hunt", Core, WRITE, "Change a hunt's fields (set) or link a finding to it (finding).",
+    tool("update_hunt", CORE, WRITE, "Change a hunt's fields (set) or link a finding to it (finding).",
         &[s("ref").req(), l("set").about("key=value"), s("finding")], update_hunt),
-    tool("create_finding", Core, WRITE, "Create a finding at platform/handle/slug. Change it later with update_finding.",
+    tool("create_finding", CORE, WRITE, "Create a finding at platform/handle/slug. Change it later with update_finding.",
         &[s("path").req(), s("title").req(), s("hunt"), s("state"), s("asset")],
         |a| Ok(run("finding_new", a.clone()))),
-    tool("update_finding", Core, WRITE, "Set finding fields (set) or link evidence files into attachments/ (attach). For CVSS set severity.type=cvss, severity.version and severity.vector; the score is derived.",
+    tool("update_finding", CORE, WRITE, "Set finding fields (set) or link evidence files into attachments/ (attach). For CVSS set severity.type=cvss, severity.version and severity.vector; the score is derived.",
         &[s("ref").req(), l("set").about("key=value"), l("attach").about("file paths; over HTTP they must be in the finding folder, and a relative one is read from it")], update_finding),
-    tool("attach_file", Core, WRITE_SAME, "Link files that are already inside the finding directory into its attachments/. Changes no finding field.",
+    tool("attach_file", CORE, WRITE_SAME, "Link files that are already inside the finding directory into its attachments/. Changes no finding field.",
         &[s("ref").req(), l("files").req().about("absolute paths on the server; over HTTP a relative one is read from the finding folder")], attach_file),
-    tool("commit_finding", Core, WRITE, "Commit the finding's FORM.md, NOTES.md and POC.mp4 to its local git history, creating the repo if needed.",
+    tool("commit_finding", CORE, WRITE, "Commit the finding's FORM.md, NOTES.md and POC.mp4 to its local git history, creating the repo if needed.",
         &[s("ref").req(), e("kind", &["form", "notes", "video"]).req(), i("round").about("video only"), s("title"), s("note")], commit_finding),
 
     // Stage records.
-    tool("set_report", Stages, WRITE, "Write hunter report fields. The first write needs target, component, entryPoint, sink, rootCause, cwe, impact and prerequisites.",
+    tool("set_report", STAGES, WRITE, "Write hunter report fields. The first write needs target, component, entryPoint, sink, rootCause, cwe, impact and prerequisites.",
         &[s("ref").req(), s("target"), s("component"), s("entryPoint"), s("sink"), s("rootCause"), s("cwe"), s("impact"), s("prerequisites"), s("affectedVersion"), s("classification"), s("duplicateSearch"), s("remediation"), s("negativeControls"), s("limitations")],
         |a| Ok(run("report_set", a.clone()))),
-    tool("set_compliance", Stages, WRITE, "Write one compliance row (n, status, evidence) and/or the overall verdict.",
+    tool("set_compliance", STAGES, WRITE, "Write one compliance row (n, status, evidence) and/or the overall verdict.",
         &[s("ref").req(), i("n"), e("status", &["PASS", "PASS_NOTE", "FLAG", "NA"]), s("evidence"), s("checkedAt"), s("verdict"), i("version")],
         |a| Ok(run("compliance_set", a.clone()))),
-    tool("set_poc", Stages, WRITE, "Write the PoC record. part=record (first write: tier, verdict, versionDigest, sections or sectionsFile, checklist or checklistFile), section (text or file), checklist (item, status) or verdict.",
+    tool("set_poc", STAGES, WRITE, "Write the PoC record. part=record (first write: tier, verdict, versionDigest, sections or sectionsFile, checklist or checklistFile), section (text or file), checklist (item, status) or verdict.",
         &[s("ref").req(), e("part", POC_PARTS).req(), e("tier", &["A", "B", "needs_validation"]), e("verdict", &["PASS", "BLOCKED", "NEEDS_APPROVAL", "NEGATIVE"]), s("versionDigest"), s("sectionsFile").about("JSON object with one non-empty string for every name listed under section"), s("checklistFile").about("JSON array of 7 objects {n: 1-7 in order, status: pass|NA|fail, evidence: string, may be empty only for NA}"), s("sections").about("the JSON of sectionsFile, as text"), s("checklist").about("the JSON of checklistFile, as text"), l("evidence"), l("deviations"), e("section", &POC_SECTION_NAMES), s("text"), s("file"), i("item").about("1-7"), e("status", &["pass", "NA", "fail"]), s("itemEvidence")], set_poc),
-    tool("set_receipt", Stages, WRITE, "Write the draft receipt judgment and pin the current FORM version.",
+    tool("set_receipt", STAGES, WRITE, "Write the draft receipt judgment and pin the current FORM version.",
         &[s("ref").req(), s("guidelineScore").about("like 18/18"), l("deviations"), l("flags")],
         |a| Ok(run("receipt_set", a.clone()))),
-    tool("set_video", Stages, WRITE, "Set the video script from JSON text or a JSON file on the server, or the recorded duration and frame count.",
+    tool("set_video", STAGES, WRITE, "Set the video script from JSON text or a JSON file on the server, or the recorded duration and frame count.",
         &[s("ref").req(), s("script").about("the JSON of fromFile, as text"), s("fromFile"), i("durationS"), i("frameCount")], set_video),
-    tool("render_stages", Stages, WRITE_SAME, "Re-render stage views after editing FORM.md or rebuilding evidence. The set_ tools already render.",
+    tool("render_stages", STAGES, WRITE_SAME, "Re-render stage views after editing FORM.md or rebuilding evidence. The set_ tools already render.",
         &[s("ref").req()], |a| Ok(run("stages_generate", a.clone()))),
-    tool("package_evidence", Stages, WRITE, "Build the evidence zip and checksum from the finding's .scratch/evidence. Verify it with check_finding check=evidence.",
+    tool("package_evidence", STAGES, WRITE, "Build the evidence zip and checksum from the finding's .scratch/evidence. Verify it with check_finding check=evidence.",
         &[s("ref").req()], |a| Ok(run("evidence_package", a.clone()))),
 
     // Wiki.
-    tool("read_wiki", Wiki, READ, "Vulnerability-class wiki and own notes. No argument lists both; query searches the wiki; page reads a wiki page; note reads a note.",
+    tool("read_wiki", WIKI, READ, "Vulnerability-class wiki and own notes. No argument lists both; query searches the wiki; page reads a wiki page; note reads a note.",
         &[s("page"), s("query"), s("note"), OFFSET], read_wiki),
-    tool("add_wiki_note", Wiki, WRITE, "Append an own-words note under a wiki slug.",
+    tool("add_wiki_note", WIKI, WRITE, "Append an own-words note under a wiki slug.",
         &[s("slug").req(), s("text").req()], |a| Ok(run("wiki_note_add", a.clone()))),
 
     // Orchestration.
-    tool("review_findings", Ops, READ, "Ranked candidates among unsubmitted ready findings, shown in an interactive view for the user to choose from. Never picks one.",
+    tool("review_findings", OPS, READ, "Ranked candidates among unsubmitted ready findings, shown in an interactive view for the user to choose from. Never picks one.",
         &[s("query"), i("limit").or(Dflt::I(6))], review_findings),
-    tool("get_finding_stats", Ops, READ, "Count findings in buckets.",
+    tool("get_finding_stats", OPS, READ, "Count findings in buckets.",
         &[e("groupBy", &["severity", "state", "program", "program,severity"])], |a| Ok(run("finding_stats", a.clone()))),
-    tool("record_notify", Ops, WRITE, "Record that a finding round was announced, refusing duplicates. sent=true records one already sent and skips eligibility.",
+    tool("record_notify", OPS, WRITE, "Record that a finding round was announced, refusing duplicates. sent=true records one already sent and skips eligibility.",
         &[s("ref").req(), i("round"), b("sent")], |a| Ok(run("finding_notify_record", a.clone()))),
-    tool("plan_gc", Ops, READ, "Dry plan of duplicate and stale data that could be reclaimed. Writes nothing.",
+    tool("plan_gc", OPS, READ, "Dry plan of duplicate and stale data that could be reclaimed. Writes nothing.",
         &[i("minBytes"), i("retentionDays"), s("finding"), s("hunt"), OFFSET],
         |a| Ok(run("gc_plan", take(a, &["minBytes", "retentionDays", "finding", "hunt"])))),
-    tool("register_gc", Ops, WRITE_SAME, "Register or update a cache clone so cleanup knows its owner and can keep it (pin).",
+    tool("register_gc", OPS, WRITE_SAME, "Register or update a cache clone so cleanup knows its owner and can keep it (pin).",
         &[s("path").req(), s("kind").req(), s("remote").req(), s("head"), s("ownerHunt"), s("ownerProgram"), b("pin"), b("unpin"), s("pinReason")],
         |a| Ok(run("gc_register", a.clone()))),
 
+    // Program snapshots (scout-only writes).
+    tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot from a browser-written {text, html} JSON capture file, or mark a checked kind notStated when the page does not state it. Over HTTP pass the file through zb mcp proxy; the server never reads the path.",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("source").req(), s("file").about("JSON capture file {text, html} under the workspace .scratch or cache work folder; the browser writes it with files.write and save_snapshot reads it on the hunting machine"), b("notStated").about("the page was checked and does not state this kind; stores no text or html")], save_snapshot),
+    tool("fetch_snapshot", PROGRAMS, WRITE_OPEN, "Fetch a public page over HTTP on the server and save its text and HTML snapshot for a program or platform. Logged-in pages use save_snapshot.",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("url").req()], fetch_snapshot),
+
     // Operator administration.
-    tool("add_platform", Admin, WRITE, "Create a platform record.",
+    tool("add_platform", ADMIN, WRITE, "Create a platform record.",
         &[s("id").req(), s("name").req(), s("url")], |a| Ok(run("platform_add", a.clone()))),
-    tool("add_vendor", Admin, WRITE, "Create a vendor record.",
+    tool("add_vendor", ADMIN, WRITE, "Create a vendor record.",
         &[s("id").req(), s("name").req(), l("domain")], |a| Ok(run("vendor_add", a.clone()))),
-    tool("add_program", Admin, WRITE, "Create a program record; ref is platform/handle.",
+    tool("add_program", ADMIN_PROGRAMS, WRITE, "Create a program record; ref is platform/handle.",
         &[s("ref").req(), s("name"), s("vendor"), s("url"), s("policyUrl"), s("state")],
         |a| Ok(run("program_add", a.clone()))),
-    tool("update_vendor", Admin, WRITE_SAME, "Set vendor fields.",
+    tool("update_vendor", ADMIN, WRITE_SAME, "Set vendor fields.",
         &[s("ref").req(), l("set").req().about("key=value")], |a| Ok(run("vendor_set", take(a, &["ref=id", "set=kv"])))),
-    tool("update_program", Admin, WRITE, "Set program fields. state=ineligible requires reason.",
+    tool("update_program", ADMIN_PROGRAMS, WRITE, "Set program fields. state=ineligible requires reason.",
         &[s("ref").req(), l("set").req().about("key=value"), s("reason")], |a| Ok(run("program_set", take(a, &["ref", "set=kv", "reason"])))),
-    tool("set_config", Admin, WRITE_SAME, "Set editable store config keys.",
+    tool("set_config", ADMIN, WRITE_SAME, "Set editable store config keys.",
         &[l("set").req().about("key=value")], |a| Ok(run("config_set", take(a, &["set=kv"])))),
-    tool("run_doctor", Admin, READ, "Validate the store and report errors, warnings and info. Long output continues from offset.",
+    tool("run_doctor", ADMIN, READ, "Validate the store and report errors, warnings and info. Long output continues from offset.",
         &[OFFSET], |_| Ok(run("doctor", Args::new()))),
-    tool("get_config", Admin, READ, "Show the stored config.",
+    tool("get_config", ADMIN, READ, "Show the stored config.",
         &[], |_| Ok(run("config_show", Args::new()))),
-    tool("get_workspace", Admin, READ, "view=show: store, workspace and installed release. view=check: validate links and release.",
+    tool("get_workspace", ADMIN, READ, "view=show: store, workspace and installed release. view=check: validate links and release.",
         &[e("view", &["show", "check"]).or(Dflt::S("show")), s("repo")], get_workspace),
-    tool("get_auth_status", Admin, READ, "Which server origins have a saved credential. Never returns a token.",
+    tool("get_auth_status", ADMIN, READ, "Which server origins have a saved credential. Never returns a token.",
         &[s("url")], |a| Ok(run("auth_status", a.clone()))),
-    tool("pull_wiki", Admin, WRITE_OPEN, "Clone the wiki if missing, then fast-forward it.",
+    tool("pull_wiki", ADMIN, WRITE_OPEN, "Clone the wiki if missing, then fast-forward it.",
         &[], pull_wiki),
-    tool("delete_wiki_note", Admin, DESTROY, "Delete one own wiki note file.",
+    tool("delete_wiki_note", ADMIN, DESTROY, "Delete one own wiki note file.",
         &[s("slug").req()], |a| Ok(run("wiki_note_remove", a.clone()))),
 
     // Called by the ZuBug plugin, not by a model.
-    tool("report_presence", Presence, WRITE_SAME, "Plugin use: report one agent's presence. Omitted fields keep their stored value.",
+    tool("report_presence", PRESENCE, WRITE_SAME, "Plugin use: report one agent's presence. Omitted fields keep their stored value.",
         &[s("agent").req(), s("machine").req(), s("session"), s("project"), s("state")],
         |a| raw("agent_status", a.clone())),
-    tool("poll_events", Presence, WRITE, "Plugin use: read one agent's events and acknowledge up to ack.",
+    tool("poll_events", PRESENCE, WRITE, "Plugin use: read one agent's events and acknowledge up to ack.",
         &[s("agent").req(), i("cursor"), i("ack"), i("limit")],
         |a| raw("agent_events", a.clone())),
 ];
@@ -1063,8 +1173,9 @@ fn run_argv(
     args: &Args,
     root: Option<&str>,
     executor: &dyn ToolExecutor,
+    input: Option<&[u8]>,
 ) -> Result<ToolOutcome, String> {
-    executor.run(op.name, &ops::build_argv(op, args, root))
+    executor.run_with_input(op.name, &ops::build_argv(op, args, root), input)
 }
 
 /// Some commands report a verdict through their exit code and print it.
@@ -1231,17 +1342,40 @@ pub(crate) fn handle_call(
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("`name` must be a string"))?;
-    let empty = Args::new();
-    let args = match params.get("arguments") {
-        None => &empty,
-        Some(Value::Object(args)) => args,
+    let mut args_raw = match params.get("arguments") {
+        None => Args::new(),
+        Some(Value::Object(args)) => args.clone(),
         Some(_) => return Err(invalid("`arguments` must be an object")),
     };
     let tool = TOOLS
         .iter()
         .find(|t| t.name == name && scope.allows(t))
         .ok_or_else(|| (-32602, format!("Unknown tool: {}", name)))?;
-    let args = validate(tool, args, scope).map_err(invalid)?;
+    let mut payload_bytes: Option<Vec<u8>> = None;
+    if transport == Transport::Http && name == "save_snapshot" {
+        if let Some(value) = args_raw.remove("payloadB64") {
+            if args_raw.contains_key("file") {
+                return Ok(error_result(
+                    "save_snapshot: pass `file` or `payloadB64`, not both".to_string(),
+                ));
+            }
+            let text = value
+                .as_str()
+                .ok_or_else(|| invalid("`payloadB64` must be a string"))?;
+            let max_b64 = (zb_core::snapshots::SNAPSHOT_PAYLOAD_FILE_MAX_BYTES + 2) / 3 * 4 + 4;
+            if text.len() > max_b64 {
+                return Ok(error_result(format!(
+                    "save_snapshot payload exceeds the {} byte capture limit",
+                    zb_core::snapshots::SNAPSHOT_PAYLOAD_FILE_MAX_BYTES
+                )));
+            }
+            match zb_core::snapshots::base64_decode(text) {
+                Ok(bytes) => payload_bytes = Some(bytes),
+                Err(e) => return Ok(error_result(format!("save_snapshot: {}", e))),
+            }
+        }
+    }
+    let mut args = validate(tool, &args_raw, scope).map_err(invalid)?;
     let missing: Vec<&str> = tool
         .params
         .iter()
@@ -1257,7 +1391,40 @@ pub(crate) fn handle_call(
     if let Some(message) = too_long(&args) {
         return Ok(error_result(message));
     }
+    if name == "save_snapshot" {
+        if transport == Transport::Http {
+            if args.contains_key("file") && payload_bytes.is_none() {
+                return Ok(error_result(
+                    "save_snapshot over HTTP cannot read a client path (`file`); call it through `zb mcp proxy`, which reads the file on the hunting machine, or use `notStated: true`".to_string(),
+                ));
+            }
+            if payload_bytes.is_some() {
+                args.insert(PAYLOAD_READY.to_string(), json!(true));
+            }
+        } else if let Some(file) = args.get("file").and_then(Value::as_str).map(str::to_string)
+        {
+            if args.get("notStated").and_then(Value::as_bool) == Some(true) {
+                return Err(invalid("pass `file` or `notStated`, not both"));
+            }
+            let roots = zb_core::snapshots::snapshot_payload_roots(
+                root.map(std::path::Path::new),
+            );
+            let payload = match zb_core::snapshots::read_snapshot_payload_file(&file, &roots) {
+                Ok(payload) => payload,
+                Err(e) => return Ok(error_result(format!("save_snapshot: {}", e))),
+            };
+            let raw = serde_json::to_vec(&json!({"text": payload.text, "html": payload.html}))
+                .map_err(|e| (-32603, format!("Internal error: {}", e)))?;
+            payload_bytes = Some(raw);
+            args.insert(PAYLOAD_READY.to_string(), json!(true));
+        }
+    }
     let mut plan = (tool.route)(&args).map_err(invalid)?;
+    if let Some(bytes) = payload_bytes {
+        if let Some(call) = plan.calls.iter_mut().find(|c| c.op == "snapshot_save") {
+            call.input = Some(bytes);
+        }
+    }
     if transport == Transport::Http {
         for call in &mut plan.calls {
             if find_op(call.op).takes_files() {
@@ -1286,12 +1453,13 @@ pub(crate) fn handle_call(
     let mut outcomes: Vec<(bool, ToolOutcome)> = vec![];
     for call in &plan.calls {
         let op = find_op(call.op);
-        let outcome = run_argv(op, &call.args, root, executor).map_err(|message| {
-            if !message.is_empty() {
-                eprintln!("{}", message);
-            }
-            (-32603_i64, "Internal error".to_string())
-        })?;
+        let outcome =
+            run_argv(op, &call.args, root, executor, call.input.as_deref()).map_err(|message| {
+                if !message.is_empty() {
+                    eprintln!("{}", message);
+                }
+                (-32603_i64, "Internal error".to_string())
+            })?;
         if !succeeded(op, &outcome) {
             let mut text = failure_text(&outcome);
             if outcomes.iter().any(|(quiet, _)| !quiet) {

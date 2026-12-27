@@ -221,6 +221,18 @@ permissions:
   - action: zb*_*
     resource: "*"
     effect: deny
+  - action: zb*_add_program
+    resource: "*"
+    effect: deny
+  - action: zb*_update_program
+    resource: "*"
+    effect: deny
+  - action: zb*_save_snapshot
+    resource: "*"
+    effect: deny
+  - action: zb*_fetch_snapshot
+    resource: "*"
+    effect: deny
   - action: zb*_get_path
     resource: "*"
     effect: allow
@@ -308,6 +320,18 @@ permissions:
   - action: zb*_plan_gc
     resource: "*"
     effect: allow
+  - action: question
+    resource: "*"
+    effect: allow
+  - action: zubug_needs_you
+    resource: "*"
+    effect: allow
+  - action: zmemory_note
+    resource: "*"
+    effect: allow
+  - action: zmemory_recall
+    resource: "*"
+    effect: allow
 ---
 
 One task, one program surface. You prove or disprove a
@@ -349,6 +373,9 @@ credentials, tokens or pasted target responses.
   repository docs, the program page, or an issue. Otherwise separate proven
   behaviour from inferred intent.
 - Shared browser and scratch rules: AGENTS.md.
+- Change a finding's state only with `update_finding` using the full
+  `<platform>/<handle>/<slug>` ref in `ref` and `set` (`state=...`), never a
+  bare slug.
 - Generated views are zb-owned, never hand-written: `.scratch/stages/` and
   the legacy `POC.md`, `POC-RECEIPT.md`, `DRAFT-RECEIPT.md` are denied to
   your write/edit tools. The denies come after the `.scratch/**` allow

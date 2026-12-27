@@ -27,8 +27,10 @@ an empty asset; never pass `null`). Scout's
 @zubug-scope verdict for that asset passes and
 that check returns PASS (the foreman
 runs it; it records the event), the scout novelty verdict is `new` or
-`variant`, and a policy snapshot exists (`fetch_policy(program: <ref>)` first if
-missing). GateMission after ENV PREP: the
+`variant`, and every required program and platform snapshot exists
+(`list_records(kind: "snapshot_gaps")` empty; scout captures them with
+`fetch_snapshot` or the browser and `save_snapshot`; `fetch_policy` fills only
+the `rules` kind). GateMission after ENV PREP: the
 environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
 (account creation, captcha solves, sudo/installs, poc NEEDS_APPROVAL, vendor
 contact), batched per the delegation rule. A hunt needing vendor
@@ -36,9 +38,20 @@ signup/login requests any captcha solve up front, batched
 with the other exceptions; never discover it mid-flow. No target is tested
 before both gates pass.
 
+Scout may add or update a requested campaign program with `add_program` or
+`update_program` when the record is missing or stale. A program is ready only
+when its record has source `url`, `policy_url`, `scope[]` covering every
+in-scope and out-of-scope asset (out-of-scope rows carry `bounty: false`), all
+seven required program snapshots (`scope`, `program`, `rules`, `rewards`,
+`excluded`, `safe_harbor`, `testing`), and its platform record has all four
+required platform snapshots (`code_of_conduct`, `disclosure`, `severity`,
+`excluded`). When not ready, scout reports the missing items (for example a
+login-gated page or missing snapshot kinds) in `Needs:`; do not create hunts or
+tasks for that program.
+
 | Stage | Owner | Produces |
 |---|---|---|
-| Scout | scout | Mission brief receipt: program ref, in-scope assets, rule constraints, novelty verdict, 1-3 candidates. |
+| Scout | scout | Mission brief receipt: program ref, in-scope assets, rule constraints, snapshot readiness, novelty verdict, 1-3 candidates. |
 | Prep | environment | Environment receipt: ready items with locations, env var names, blocked items, what only the user can provide. |
 | Hunt | hunter | Package in `.scratch/`, top-level `FORM.md` and `NOTES.md` when reportable, `.scratch/handoff.md`. |
 | Verify | poc | Generated poc views; verdict `PASS`, `BLOCKED`, `NEEDS_APPROVAL` or `NEGATIVE`. |
@@ -333,24 +346,26 @@ do not record it. After verifying a receipt, run the matching command:
 | Stage outcome / receipt | Foreman command |
 |---|---|
 | Hunt starts or resumes | `update_hunt(ref: <hunt>, set: ["state=open"])` |
-| hunter hands off a candidate | `update_finding(ref: <finding>, set: ["state=poc"])` |
-| poc `PASS` | `update_finding(ref: <finding>, set: ["state=poc_verified"])` |
+| hunter hands off a candidate | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=poc"])` |
+| poc `PASS` | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=poc_verified"])` |
 | poc `NEGATIVE` | `update_hunt(ref: <hunt>, set: ["state=closed-negative"])` |
 | poc `BLOCKED` / `NEEDS_APPROVAL` | `update_hunt(ref: <hunt>, set: ["state=blocked", "summary=<gate>"])` |
-| video-review `PASS` | `update_finding(ref: <finding>, set: ["state=verified"])` |
-| drafter packet written | `update_finding(ref: <finding>, set: ["state=draft"])` |
-| critic `READY` | `update_finding(ref: <finding>, set: ["state=reportable"])` |
-| user submits | `update_finding(ref: <finding>, set: ["state=submitted", "report_id=<id>", "submitted=<date>"])` |
-| platform closes as duplicate | `update_finding(ref: <finding>, set: ["state=duplicate", "duplicate_of=<id>"])` |
-| platform closes with no pay | `update_finding(ref: <finding>, set: ["state=informative"])` (or `not_applicable`) |
-| platform pays | `update_finding(ref: <finding>, set: ["state=resolved", "payout=<amount>"])` |
-| release fixes it | `update_finding(ref: <finding>, set: ["state=stale"])` |
+| video-review `PASS` | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=verified"])` |
+| drafter packet written | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=draft"])` |
+| critic `READY` | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=reportable"])` |
+| user submits | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=submitted", "report_id=<id>", "submitted=<date>"])` |
+| platform closes as duplicate | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=duplicate", "duplicate_of=<id>"])` |
+| platform closes with no pay | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=informative"])` (or `not_applicable`) |
+| platform pays | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=resolved", "payout=<amount>"])` |
+| release fixes it | `update_finding(ref: <platform>/<handle>/<slug>, set: ["state=stale"])` |
 | hunt ends positive / duplicate | `update_hunt(ref: <hunt>, set: ["state=closed-positive"])` (or `closed-duplicate`) |
-| finding attached to its hunt | `update_hunt(ref: <hunt>, finding: <finding>)` |
+| finding attached to its hunt | `update_hunt(ref: <hunt>, finding: <platform>/<handle>/<slug>)` |
 | prior work recorded | `add_ledger_entry(target: <target>, verdict: "<finding|rejected|duplicate|provisional|partial|escalated|not_escalated>", reason: "<why>")` |
 
 State values are the `zb` enums; a bad value is refused. Every `set` appends
-an event to the program's event log in `store.db`.
+an event to the program's event log in `store.db`. The finding ref in every
+`update_finding` state change is the full `<platform>/<handle>/<slug>`, never a
+bare slug; campaign budgets count a state change by that ref.
 
 #### Close-out at a terminal transition
 
