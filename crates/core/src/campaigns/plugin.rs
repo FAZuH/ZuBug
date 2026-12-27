@@ -14,8 +14,12 @@ use super::ensure_join;
 use super::load_join;
 use super::load_machine;
 use super::load_settings;
-use super::machine_healthy;
 use super::machine_gets_work;
+use super::machine_healthy;
+use super::machine_ignored_error_id;
+use super::machine_stop;
+use super::machine_stop_check_in_value;
+use super::machine_stop_reason;
 use super::model::*;
 use super::now_text;
 use super::save_machine;
@@ -40,6 +44,12 @@ struct SessionReport {
     tokens: SessionTokens,
 }
 
+struct ModelError {
+    id: String,
+    reason: String,
+    detail: String,
+}
+
 struct CheckIn {
     machine: String,
     boot_id: Option<String>,
@@ -49,7 +59,9 @@ struct CheckIn {
     sessions: Vec<SessionReport>,
     slots: Vec<String>,
     findings: Vec<String>,
-    quota_wait_until: Option<String>,
+    models: Vec<ModelRef>,
+    current_model: Option<ModelRef>,
+    model_error: Option<ModelError>,
     warnings: Vec<Value>,
     applied: Vec<String>,
 }
@@ -59,6 +71,8 @@ struct WrittenCheckIn {
     gets_work: bool,
     resolved: Option<(String, String)>,
     gone_slots: Vec<String>,
+    model: Value,
+    machine_stop: Option<Value>,
 }
 
 fn required_string(obj: &Map<String, Value>, key: &str) -> CampaignResult<String> {
@@ -96,11 +110,7 @@ fn parse_string_array(obj: &Map<String, Value>, key: &str) -> CampaignResult<Vec
     match obj.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) => {
-            super::requests::check_count(
-                key,
-                items.len(),
-                super::requests::MAX_LIST_ITEMS,
-            )?;
+            super::requests::check_count(key, items.len(), super::requests::MAX_LIST_ITEMS)?;
             let mut out = Vec::with_capacity(items.len());
             for item in items {
                 let text = item
@@ -171,11 +181,7 @@ fn parse_sessions(obj: &Map<String, Value>) -> CampaignResult<Vec<SessionReport>
     let Some(items) = value.as_array() else {
         return Err(invalid("sessions must be a list"));
     };
-    super::requests::check_count(
-        "sessions",
-        items.len(),
-        super::requests::MAX_LIST_ITEMS,
-    )?;
+    super::requests::check_count("sessions", items.len(), super::requests::MAX_LIST_ITEMS)?;
     let mut sessions = Vec::with_capacity(items.len());
     for item in items {
         let Some(entry) = item.as_object() else {
@@ -216,11 +222,7 @@ fn parse_warnings(obj: &Map<String, Value>) -> CampaignResult<Vec<Value>> {
     let Some(items) = value.as_array() else {
         return Err(invalid("warnings must be a list"));
     };
-    super::requests::check_count(
-        "warnings",
-        items.len(),
-        super::requests::MAX_LIST_ITEMS,
-    )?;
+    super::requests::check_count("warnings", items.len(), super::requests::MAX_LIST_ITEMS)?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let Some(entry) = item.as_object() else {
@@ -244,6 +246,69 @@ fn parse_warnings(obj: &Map<String, Value>) -> CampaignResult<Vec<Value>> {
     Ok(out)
 }
 
+fn parse_models(obj: &Map<String, Value>) -> CampaignResult<Vec<ModelRef>> {
+    let Some(value) = obj.get("models") else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(items) = value.as_array() else {
+        return Err(invalid("models must be a list"));
+    };
+    super::requests::check_count("models", items.len(), super::requests::MAX_LIST_ITEMS)?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.push(ModelRef::parse(item)?);
+    }
+    Ok(out)
+}
+
+fn parse_current_model(obj: &Map<String, Value>) -> CampaignResult<Option<ModelRef>> {
+    match obj.get("current_model") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => Ok(Some(ModelRef::parse(value)?)),
+    }
+}
+
+fn parse_model_error(obj: &Map<String, Value>) -> CampaignResult<Option<ModelError>> {
+    let Some(value) = obj.get("model_error") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(entry) = value.as_object() else {
+        return Err(invalid("model_error must be an object or null"));
+    };
+    for key in entry.keys() {
+        if !matches!(key.as_str(), "id" | "reason" | "detail") {
+            return Err(invalid(format!("unknown field in model_error: {key}")));
+        }
+    }
+    let id = required_string(entry, "id")?;
+    let reason = entry
+        .get("reason")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("model_error.reason is required"))?;
+    if !MODEL_ERROR_REASONS.contains(&reason) {
+        return Err(invalid(format!("model_error.reason is invalid: {reason}")));
+    }
+    let detail = match entry.get("detail") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => {
+            super::requests::check_len("model_error.detail", text, super::requests::TEXT_LIMIT)?;
+            text.clone()
+        }
+        Some(_) => return Err(invalid("model_error.detail must be a string")),
+    };
+    Ok(Some(ModelError {
+        id,
+        reason: reason.to_string(),
+        detail,
+    }))
+}
+
 fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
     let Some(obj) = body.as_object() else {
         return Err(invalid("check-in body must be a JSON object"));
@@ -256,11 +321,7 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
     let camp = match obj.get("campaign") {
         None | Some(Value::Null) => None,
         Some(Value::String(id)) => {
-            super::requests::check_len(
-                "campaign",
-                id,
-                super::requests::ID_LIMIT,
-            )?;
+            super::requests::check_len("campaign", id, super::requests::ID_LIMIT)?;
             if id.trim().is_empty() {
                 None
             } else {
@@ -268,19 +329,6 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
             }
         }
         Some(_) => return Err(invalid("campaign must be a campaign id or null")),
-    };
-    let quota_wait_until = match obj.get("quota_wait_until") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            super::requests::check_len(
-                "quota_wait_until",
-                text,
-                super::requests::ID_LIMIT,
-            )?;
-            let parsed = parse_timestamp(text)?;
-            Some(now_text(parsed))
-        }
-        Some(_) => return Err(invalid("quota_wait_until must be a timestamp or null")),
     };
     let boot_id = optional_string(obj, "boot_id")?;
     let zb_version = match obj.get("zb_version") {
@@ -300,7 +348,9 @@ fn parse_check_in(body: &Value) -> CampaignResult<CheckIn> {
         sessions,
         slots,
         findings,
-        quota_wait_until,
+        models: parse_models(obj)?,
+        current_model: parse_current_model(obj)?,
+        model_error: parse_model_error(obj)?,
         warnings: parse_warnings(obj)?,
         applied: parse_string_array(obj, "applied")?,
     })
@@ -517,6 +567,11 @@ fn apply_check_in_writes(
     super::requests::expire_due_tx(tx, &now_string)?;
     super::requests::mark_applied_tx(tx, &machine, &check_in.applied)?;
 
+    let ignored_error = check_in
+        .model_error
+        .as_ref()
+        .is_some_and(|error| machine_ignored_error_id(&data, &error.id));
+    let has_stop = machine_stop(&data).is_some();
     if let Some(map) = data.as_object_mut() {
         map.insert("name".to_string(), json!(machine));
         map.insert("last_check_in".to_string(), json!(now_string));
@@ -541,14 +596,32 @@ fn apply_check_in_writes(
             "warnings".to_string(),
             Value::Array(check_in.warnings.clone()),
         );
+        map.remove("quota_wait_until");
         map.insert(
-            "quota_wait_until".to_string(),
+            "models".to_string(),
+            Value::Array(check_in.models.iter().map(ModelRef::to_json).collect()),
+        );
+        map.insert(
+            "current_model".to_string(),
             check_in
-                .quota_wait_until
-                .clone()
-                .map(Value::String)
+                .current_model
+                .as_ref()
+                .map(ModelRef::to_json)
                 .unwrap_or(Value::Null),
         );
+        if let Some(error) = &check_in.model_error {
+            if !ignored_error && !has_stop {
+                map.insert(
+                    "stop".to_string(),
+                    json!({
+                        "reason": &error.reason,
+                        "since": &now_string,
+                        "detail": &error.detail,
+                        "error_id": &error.id,
+                    }),
+                );
+            }
+        }
         if let Some(boot_id) = &check_in.boot_id {
             map.insert("boot_id".to_string(), json!(boot_id));
         } else {
@@ -557,23 +630,28 @@ fn apply_check_in_writes(
         map.entry("auto_accept".to_string())
             .or_insert_with(|| json!(false));
     }
+    let model = data.get("model").cloned().unwrap_or(Value::Null);
+    let machine_stop_value = machine_stop_check_in_value(&data, &machine);
+    let stopped = machine_stop_reason(&data).is_some();
     let healthy = machine_healthy(&data, now);
     let excluded = super::machine_excluded(&data);
-    if !healthy && !excluded {
+    if !healthy && !excluded && !stopped {
         tx.execute(
             "DELETE FROM campaign_slots WHERE machine = ?1",
             params![machine],
         )
         .map_err(|e| db_err("free slots for unhealthy machine", e))?;
     }
-    let gets_work = machine_gets_work(&data, now);
+    let settings = load_settings(tx)?;
+    let has_cap = settings.subagent_cap(&machine).is_some();
+    let gets_work = machine_gets_work(&data, now, has_cap);
     let resolved = if gets_work {
         resolve_work(tx, check_in.campaign.as_deref(), &machine, &now_string)?
     } else {
         resolve_joined_work(tx, &machine)?
     };
     let resolved_id = resolved.as_ref().map(|(campaign, _)| campaign.id.clone());
-    let keep_slot_for = if excluded {
+    let keep_slot_for = if excluded || !has_cap {
         active_campaign(tx)?.map(|row| row.id)
     } else {
         resolved_id.clone()
@@ -637,6 +715,9 @@ fn apply_check_in_writes(
             gone_slots.push(slot.clone());
             continue;
         }
+        if stopped {
+            continue;
+        }
         if keep_slot_for.as_deref() != Some(slot_campaign.as_str()) {
             tx.execute("DELETE FROM campaign_slots WHERE slot = ?1", params![slot])
                 .map_err(|e| db_err("free stale slot", e))?;
@@ -656,6 +737,8 @@ fn apply_check_in_writes(
         gets_work,
         resolved: resolved.map(|(row, joined_at)| (row.id, joined_at)),
         gone_slots,
+        model,
+        machine_stop: machine_stop_value,
     })
 }
 
@@ -708,12 +791,18 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
         }
         _ => Value::Null,
     };
-    let stop = match &evaluated {
-        Some(evaluated) => {
-            budget::strictest_stop_for_machine(&evaluated.snapshot, &evaluated.stops, &machine, now)
-                .unwrap_or(Value::Null)
-        }
-        None => Value::Null,
+    let stop = match &written.machine_stop {
+        Some(stop) => stop.clone(),
+        None => match &evaluated {
+            Some(evaluated) => budget::strictest_stop_for_machine(
+                &evaluated.snapshot,
+                &evaluated.stops,
+                &machine,
+                now,
+            )
+            .unwrap_or(Value::Null),
+            None => Value::Null,
+        },
     };
     let limits = match &evaluated {
         Some(evaluated) => {
@@ -739,6 +828,7 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
         "gone_slots": written.gone_slots,
         "open_requests": open_requests,
         "decisions": decisions,
+        "model": written.model,
     }))
 }
 
@@ -783,12 +873,16 @@ pub fn plugin_slot_put(
                 return Ok(Some(json!({"granted": false, "reason": "stopped"})));
             }
             let machine_data = load_machine(tx, &machine)?;
+            if machine_data
+                .as_ref()
+                .is_some_and(|data| machine_stop_reason(data).is_some())
+            {
+                return Ok(Some(json!({"granted": false, "reason": "stopped"})));
+            }
             let healthy = machine_data
                 .as_ref()
                 .is_some_and(|data| machine_healthy(data, now));
-            let excluded = machine_data
-                .as_ref()
-                .is_some_and(super::machine_excluded);
+            let excluded = machine_data.as_ref().is_some_and(super::machine_excluded);
             if !healthy && !excluded {
                 return Ok(Some(json!({"granted": false, "reason": "unhealthy"})));
             }
@@ -825,23 +919,14 @@ pub fn plugin_slot_put(
             if excluded && existing_grant.is_none() {
                 return Ok(Some(json!({"granted": false, "reason": "excluded"})));
             }
+            let Some(cap) = settings.subagent_cap(&machine) else {
+                return Ok(Some(json!({"granted": false, "reason": "no_cap"})));
+            };
             let own = if existing_grant.is_some() { 1 } else { 0 };
-            if let Some(spec) = settings.fleet.get(BUDGET_SUBAGENTS) {
-                let used = budget::active_slot_count(tx, &campaign.id, None, &now_string)? - own;
-                if used >= spec.limit {
-                    return Ok(Some(json!({"granted": false, "reason": "fleet_cap"})));
-                }
-            }
-            if let Some(spec) = settings
-                .machines
-                .get(&machine)
-                .and_then(|budgets| budgets.get(BUDGET_SUBAGENTS))
-            {
-                let used =
-                    budget::active_slot_count(tx, &campaign.id, Some(&machine), &now_string)? - own;
-                if used >= spec.limit {
-                    return Ok(Some(json!({"granted": false, "reason": "machine_cap"})));
-                }
+            let used =
+                budget::active_slot_count(tx, &campaign.id, Some(&machine), &now_string)? - own;
+            if used >= cap {
+                return Ok(Some(json!({"granted": false, "reason": "machine_cap"})));
             }
             if let Some(expires_at) = existing_grant {
                 return Ok(Some(json!({"granted": true, "expires_at": expires_at})));

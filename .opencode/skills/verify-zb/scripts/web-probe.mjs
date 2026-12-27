@@ -753,7 +753,25 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         });
         expect(res.status === 200 && res.data && res.data.campaign === null, `check-in ${name} status=${res.status} body=${JSON.stringify(res.data)}`);
       }
-      return "3 healthy machines, api " + apiVersion;
+      const budgets = await api("/api/budgets", {
+        method: "POST",
+        body: {
+          fleet: {},
+          machines: {
+            "hunt-box-1": { subagents: { limit: 2 } },
+          },
+        },
+      });
+      expect(
+        budgets.status === 200 &&
+          budgets.data &&
+          budgets.data.machines &&
+          budgets.data.machines["hunt-box-1"] &&
+          budgets.data.machines["hunt-box-1"].subagents &&
+          budgets.data.machines["hunt-box-1"].subagents.limit === 2,
+        `POST budgets status=${budgets.status} body=${JSON.stringify(budgets.data)}`,
+      );
+      return "3 healthy machines, hunt-box-1 subagent cap 2, api " + apiVersion;
     });
 
     // ----- desktop admin browser -----
@@ -928,14 +946,18 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
     await step("budgets_save", async () => {
       await adminPage.fill({ selector: "#fleet-tokens" }, "2");
       await adminPage.click({ selector: 'button[aria-label="Machine to add"]' });
-      await adminPage.click({ selector: '[role="option"]', text: "hunt-box-1", exact: true });
+      await adminPage.click({ selector: '[role="option"]', text: "hunt-box-2", exact: true });
+      await adminPage.waitFor(
+        () => !document.querySelector('[role="option"]'),
+        [],
+        "machine option list closed",
+      );
       await adminPage.click({ selector: "button", text: "Add machine", exact: true });
       await adminPage.waitFor(
-        () => Boolean(document.getElementById("machines.hunt-box-1-subagents")),
+        () => Boolean(document.getElementById("machines.hunt-box-2-subagents")),
         [],
         "machine subagents field",
       );
-      await adminPage.fill({ selector: "#machines.hunt-box-1-subagents" }, "2");
       await adminPage.click({ selector: "button", text: "Save budgets", exact: true });
       await adminPage.waitFor(
         () => {
@@ -948,33 +970,47 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       await waitUntil(async () => {
         const res = await api("/api/budgets");
         const fleet = res.data && res.data.fleet;
-        const machine = res.data && res.data.machines && res.data.machines["hunt-box-1"];
+        const machines = (res.data && res.data.machines) || {};
+        const capped = machines["hunt-box-1"];
+        const capless = machines["hunt-box-2"];
         return (
           fleet &&
           fleet.tokens &&
           fleet.tokens.limit === 2000000 &&
           fleet.tokens.mode === "warn" &&
           !("subagents" in fleet) &&
-          machine &&
-          machine.subagents &&
-          machine.subagents.limit === 2
+          capped &&
+          capped.subagents &&
+          capped.subagents.limit === 2 &&
+          capless &&
+          !("subagents" in capless)
         );
       }, "stored fleet tokens and machine subagents budgets");
       await adminPage.navigate(base + "/campaigns/budgets");
       await adminPage.waitHeading("Budgets");
       await adminPage.waitFor(
-        () => Boolean(document.getElementById("fleet-tokens") && document.getElementById("machines.hunt-box-1-subagents")),
+        () =>
+          Boolean(
+            document.getElementById("fleet-tokens") &&
+              document.getElementById("machines.hunt-box-1-subagents") &&
+              document.getElementById("machines.hunt-box-2-subagents"),
+          ),
         [],
         "budget fields after reload",
       );
       const reloaded = await adminPage.valueOf({ selector: "#fleet-tokens" });
       expect(reloaded === "2", `expected fleet tokens 2 after reload, got ${JSON.stringify(reloaded)}`);
-      const reloadedSubagents = await adminPage.valueOf({ selector: "#machines.hunt-box-1-subagents" });
+      const reloadedSubagents = await adminPage.valueOf({ selector: '[id="machines.hunt-box-1-subagents"]' });
       expect(
         reloadedSubagents === "2",
         `expected machine subagents 2 after reload, got ${JSON.stringify(reloadedSubagents)}`,
       );
-      return "fleet tokens 2M and hunt-box-1 subagents 2 saved and reloaded";
+      const reloadedCapless = await adminPage.valueOf({ selector: '[id="machines.hunt-box-2-subagents"]' });
+      expect(
+        reloadedCapless === "",
+        `expected hunt-box-2 subagents empty after reload, got ${JSON.stringify(reloadedCapless)}`,
+      );
+      return "fleet tokens 2M, hunt-box-1 subagents 2 and hunt-box-2 no subagents saved and reloaded";
     });
 
     await step("machines_page", async () => {
@@ -1456,7 +1492,7 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       const value = await phonePage.valueOf({ selector: "#fleet-tokens" });
       expect(value === "2", `phone fleet tokens=${JSON.stringify(value)}`);
       expect(!(await phonePage.isVisible({ selector: "#fleet-subagents" })), "phone fleet subagents field shown");
-      const subagents = await phonePage.valueOf({ selector: "#machines.hunt-box-1-subagents" });
+      const subagents = await phonePage.valueOf({ selector: '[id="machines.hunt-box-1-subagents"]' });
       expect(subagents === "2", `phone machine subagents=${JSON.stringify(subagents)}`);
       const layout = await assertNoSideScroll(phonePage, "phone budgets");
       return layout;

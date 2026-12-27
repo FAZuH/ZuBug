@@ -12,7 +12,8 @@ pub const BUDGET_TOKENS: &str = "tokens";
 pub const BUDGET_FINDINGS: &str = "findings";
 pub const BUDGET_SUBAGENTS: &str = "subagents";
 
-pub const ALL_BUDGETS: &[&str] = &[
+pub const FLEET_BUDGETS: &[&str] = &[BUDGET_TIME, BUDGET_TOKENS, BUDGET_FINDINGS];
+pub const MACHINE_BUDGETS: &[&str] = &[
     BUDGET_TIME,
     BUDGET_TOKENS,
     BUDGET_FINDINGS,
@@ -29,6 +30,7 @@ pub const SLOT_TTL_SECONDS: i64 = 90;
 pub const MACHINE_OFFLINE_SECONDS: i64 = 120;
 
 pub const STOP_MODES: &[&str] = &["warn", "soft", "force"];
+pub const MODEL_ERROR_REASONS: &[&str] = &["model", "quota"];
 pub const WARNING_KINDS: &[&str] = &["woken_without_work", "gave_up"];
 pub const FINDING_PROGRESSION: &[&str] = &[
     "provisional",
@@ -149,6 +151,67 @@ impl StopCause {
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRef {
+    pub provider_id: String,
+    pub id: String,
+    pub variant: Option<String>,
+}
+
+impl ModelRef {
+    pub fn parse(value: &Value) -> CampaignResult<Self> {
+        let Some(obj) = value.as_object() else {
+            return Err(invalid("model must be an object"));
+        };
+        for key in obj.keys() {
+            if !matches!(key.as_str(), "providerID" | "id" | "variant") {
+                return Err(invalid(format!("unknown field in model: {key}")));
+            }
+        }
+        let provider_id = model_text(obj, "providerID")?;
+        let id = model_text(obj, "id")?;
+        let variant = match obj.get("variant") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => {
+                super::requests::check_len("model variant", text, super::requests::ID_LIMIT)?;
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text.clone())
+                }
+            }
+            Some(_) => return Err(invalid("model variant must be a string")),
+        };
+        Ok(ModelRef {
+            provider_id,
+            id,
+            variant,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut map = Map::new();
+        map.insert("providerID".to_string(), json!(self.provider_id));
+        map.insert("id".to_string(), json!(self.id));
+        if let Some(variant) = &self.variant {
+            map.insert("variant".to_string(), json!(variant));
+        }
+        Value::Object(map)
+    }
+}
+
+fn model_text(obj: &Map<String, Value>, key: &str) -> CampaignResult<String> {
+    let text = obj
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("model {key} is required")))?;
+    super::requests::check_len(&format!("model {key}"), text, super::requests::ID_LIMIT)?;
+    if text.trim().is_empty() {
+        return Err(invalid(format!("model {key} must not be empty")));
+    }
+    Ok(text.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -309,13 +372,17 @@ fn parse_budget_spec(budget: &str, value: &Value) -> CampaignResult<BudgetSpec> 
     })
 }
 
-fn parse_budget_map(value: &Value, label: &str) -> CampaignResult<BTreeMap<String, BudgetSpec>> {
+fn parse_budget_map(
+    value: &Value,
+    label: &str,
+    allowed: &[&str],
+) -> CampaignResult<BTreeMap<String, BudgetSpec>> {
     let Some(obj) = value.as_object() else {
         return Err(invalid(format!("{label} must be an object")));
     };
     let mut out = BTreeMap::new();
     for (budget, spec_value) in obj {
-        if !ALL_BUDGETS.contains(&budget.as_str()) {
+        if !allowed.contains(&budget.as_str()) {
             return Err(invalid(format!("{label}: unknown budget: {budget}")));
         }
         out.insert(budget.clone(), parse_budget_spec(budget, spec_value)?);
@@ -335,7 +402,17 @@ impl BudgetSettings {
         }
         let fleet = match obj.get("fleet") {
             None | Some(Value::Null) => BTreeMap::new(),
-            Some(value) => parse_budget_map(value, "fleet")?,
+            Some(value) => {
+                if value
+                    .as_object()
+                    .is_some_and(|map| map.contains_key(BUDGET_SUBAGENTS))
+                {
+                    return Err(invalid(
+                        "fleet subagents budget is not supported; set it per machine",
+                    ));
+                }
+                parse_budget_map(value, "fleet", FLEET_BUDGETS)?
+            }
         };
         let mut machines = BTreeMap::new();
         match obj.get("machines") {
@@ -347,7 +424,7 @@ impl BudgetSettings {
                     }
                     machines.insert(
                         machine.clone(),
-                        parse_budget_map(budgets, &format!("machines.{machine}"))?,
+                        parse_budget_map(budgets, &format!("machines.{machine}"), MACHINE_BUDGETS)?,
                     );
                 }
             }
@@ -389,7 +466,7 @@ impl BudgetSettings {
 
     pub fn to_json(&self) -> Value {
         let mut fleet = Map::new();
-        for budget in ALL_BUDGETS {
+        for budget in FLEET_BUDGETS {
             if let Some(spec) = self.fleet.get(*budget) {
                 fleet.insert(budget.to_string(), spec.to_json());
             }
@@ -397,7 +474,7 @@ impl BudgetSettings {
         let mut machines = Map::new();
         for (machine, budgets) in &self.machines {
             let mut map = Map::new();
-            for budget in ALL_BUDGETS {
+            for budget in MACHINE_BUDGETS {
                 if let Some(spec) = budgets.get(*budget) {
                     map.insert(budget.to_string(), spec.to_json());
                 }
@@ -423,6 +500,13 @@ impl BudgetSettings {
 
     pub fn findings_spec(&self, scope: StopScope, machine: &str) -> Option<&BudgetSpec> {
         self.spec(scope, machine, BUDGET_FINDINGS)
+    }
+
+    pub fn subagent_cap(&self, machine: &str) -> Option<i64> {
+        self.machines
+            .get(machine)
+            .and_then(|budgets| budgets.get(BUDGET_SUBAGENTS))
+            .map(|spec| spec.limit)
     }
 }
 

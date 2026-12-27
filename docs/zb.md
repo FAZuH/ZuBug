@@ -1892,11 +1892,13 @@ counts restart with each campaign.
   "fleet": {
     "time_seconds": {"limit": 14400, "mode": "warn"},
     "tokens": {"limit": 5000000, "mode": "warn"},
-    "findings": {"limit": 3, "mode": "soft", "min_severity": "high", "counts_from": "poc_verified"},
-    "subagents": {"limit": 4}
+    "findings": {"limit": 3, "mode": "soft", "min_severity": "high", "counts_from": "poc_verified"}
   },
   "machines": {
-    "hunt-box-1": {"tokens": {"limit": 2000000, "mode": "warn"}}
+    "hunt-box-1": {
+      "tokens": {"limit": 2000000, "mode": "warn"},
+      "subagents": {"limit": 4}
+    }
   },
   "warn_grace": {"percent": 120, "seconds": 300}
 }
@@ -1904,13 +1906,15 @@ counts restart with each campaign.
 
 Every budget is optional and has a positive integer `limit`. `mode` is `warn`,
 `soft` or `force` (default `warn` for time and tokens, `soft` for findings);
-`subagents` has no `mode`. A findings budget may filter by `min_severity` or
-`min_price_usd`, not both; `counts_from` defaults to `poc_verified`.
-`warn_grace.percent` is at least 100 and `warn_grace.seconds` is at least 0.
-Bad shapes answer `400`. A change applies to the running campaign at once, and
-a changed budget that now finds usage below its new limit (or is removed) clears
-its stored stop; when that clears the last fleet stop, a stopped campaign goes
-back to running by itself.
+`subagents` has no `mode` and is per-machine only. A fleet `subagents` budget
+answers `400`, `GET` never returns one, and a stored one from an older server is
+ignored and dropped on the next save. A findings budget may filter by
+`min_severity` or `min_price_usd`, not both; `counts_from` defaults to
+`poc_verified`. `warn_grace.percent` is at least 100 and `warn_grace.seconds`
+is at least 0. Bad shapes answer `400`. A change applies to the running
+campaign at once, and a changed budget that now finds usage below its new limit
+(or is removed) clears its stored stop; when that clears the last fleet stop, a
+stopped campaign goes back to running by itself.
 
 **Campaigns (admin only).**
 
@@ -1918,7 +1922,7 @@ back to running by itself.
 | --- | --- |
 | `GET /api/campaigns` | list, newest first; each item is the campaign object; `limit`/`offset` |
 | `POST /api/campaigns` | create a `prepared` campaign (`201`); a second prepared one is `409` |
-| `GET /api/campaigns/<id>` | campaign, usage, limits, stops, waiting, findings, grants |
+| `GET /api/campaigns/<id>` | campaign, usage, limits, stops, findings, grants |
 | `POST /api/campaigns/<id>/grants/<grant>/revoke` | revoke an allow-for-campaign grant (`204`) |
 | `POST /api/campaigns/<id>` | change `instruction`, `targets`, `permission_timeout_minutes`; while `prepared` also `programs` and `coordinator_machine` (`409` otherwise) |
 | `DELETE /api/campaigns/<id>` | discard a `prepared` campaign (`204`, `409` otherwise) |
@@ -1932,9 +1936,10 @@ A campaign is `prepared`, `running`, `stopped` or `ended`. At most one is
 prepared and at most one is running or stopped. Starting the prepared one ends
 a stopped one; a fleet stop (any cause) sets `stopped`, a machine stop leaves
 the status alone. A `null` coordinator makes the server pick a healthy machine
-at start and store it; no healthy machine is `409`. A named coordinator must
-be an existing machine (`400` at create or update if unknown) and must be
-healthy at start (`409` otherwise). The campaign object is:
+with a subagent cap at start and store it; no such machine is `409`. A named
+coordinator must be an existing machine (`400` at create or update if unknown),
+must be healthy at start and must have a subagent cap (`409` otherwise). The
+campaign object is:
 
 ```json
 {
@@ -1955,12 +1960,12 @@ healthy at start (`409` otherwise). The campaign object is:
 (`fleet` and per-machine `time_seconds`, `tokens`, `findings`, `subagents`),
 `limits` (one entry per configured budget, with `scope`, optional `machine`,
 `budget`, `limit`, `used`, and `mode` except for `subagents`), `stops`,
-`waiting` (`{"reason":"quota","until":"..."}` or `null`, taken from the
-machine's check-in `quota_wait_until` while it is in the future), `findings`
-(the refs counted by the fleet findings budget, or by the default rule when no
-fleet findings budget exists) and `grants` (allow-for-campaign grants
-`{"id","tool","target","created_at"}`; a target is shown redacted, while
-matching uses the hash of the raw target). A stop is `{"scope","machine"?,"cause","budget"?,"mode","since","interrupt"}`;
+`findings` (the refs counted by the fleet findings budget, or by the default
+rule when no fleet findings budget exists) and `grants` (allow-for-campaign
+grants `{"id","tool","target","created_at"}`; a target is shown redacted, while
+matching uses the hash of the raw target). There is no `waiting` field; a
+machine's model or quota stop is read from `GET /api/machines`. A campaign stop
+is `{"scope","machine"?,"cause","budget"?,"mode","since","interrupt"}`;
 `cause` is `budget` or `admin` (admin has no `budget`). `interrupt` is true for
 `force`, or for `warn` at `warn_grace.percent` of the budget or
 `warn_grace.seconds` after the stop's `since`.
@@ -1995,25 +2000,57 @@ the web:
   video, drafting and their reviewers, plus a scout run by the coordinator);
   coordinator, foreman (the `orchestrator` role) and review desk sessions are
   not counted. The plugin expresses this with the session
-  `counts` flag, and a session entry without `counts` is a `400`. The fleet and
-  machine subagent caps both apply; the plugin asks for a slot only for a
-  subagent that counts. Slots are fleet/machine capped, expire 90 s after the
-  last renewal (listing the slot in `check-in.slots` renews it), a `DELETE`
-  frees one, and a new `boot_id` frees the machine's slots (reporting them in
-  `gone_slots` next time).
+  `counts` flag, and a session entry without `counts` is a `400`. The machine
+  subagent cap is the only cap; the plugin asks for a slot only for a subagent
+  that counts. A machine with no subagent cap gets no new work. Slots are
+  machine capped, expire 90 s after the last renewal (listing the slot in
+  `check-in.slots` renews it), a `DELETE` frees one, and a new `boot_id` frees
+  the machine's slots (reporting them in `gone_slots` next time).
 
 **Machines (admin only).** `GET /api/machines` lists `name`, `healthy`,
 `problems` (`no_check_in`, `version`, `workspace`, `model`, `context_watch`),
-`last_check_in`, `zb_version`, `auto_accept`, `excluded`, `assignment`
-(`{"coordinator","orchestrator"}`) and `warnings` (`kind` `woken_without_work`
-or `gave_up`). A machine is healthy when it checked in within 120 s, its
-`zb_version` has the server's major/minor version, and its readiness reports
-`workspace`, `model` and `context_watch` all true. An unhealthy machine frees
-its slots in `check-in.slots` and gets no work (`campaign.assignment: null` if
-it has joined the live campaign, otherwise `campaign: null`); it does not join
-while unhealthy. `POST /api/machines/<name>` takes `{"auto_accept": true|false}`
-and/or `{"excluded": true|false}` (either alone or both) and stores the
-switch(es); both default off.
+`last_check_in`, `zb_version`, `auto_accept`, `excluded`, `subagent_cap`
+(number or `null`), `work_blocked` (`null`, `unhealthy`, `excluded`, `model`,
+`quota` or `no_subagent_cap`), `model` (chosen `ModelRef` or `null`),
+`current_model` (reported `ModelRef` or `null`), `models` (reported `ModelRef`
+list), `stop` (`null` or `{"reason":"model"|"quota","since","detail"}`),
+`assignment` (`{"coordinator","orchestrator"}`) and `warnings` (`kind`
+`woken_without_work` or `gave_up`). A `ModelRef` is
+`{"providerID","id","variant"?}`. `healthy` and `problems` are health only;
+`work_blocked` is the first of `unhealthy`, `excluded`, a `model`/`quota`
+stop, `no_subagent_cap` that applies. A machine is healthy when it checked in
+within 120 s, its `zb_version` has the server's major/minor version, and its
+readiness reports `workspace`, `model` and `context_watch` all true. An
+unhealthy machine frees its slots in `check-in.slots` and gets no work
+(`campaign.assignment: null` if it has joined the live campaign, otherwise
+`campaign: null`); it does not join while unhealthy. `POST /api/machines/<name>`
+takes `{"auto_accept": true|false}`, `{"excluded": true|false}`,
+`{"model": ModelRef|null}` and/or `{"resume": true}` (any one or more) and
+answers the machine object; `auto_accept` and `excluded` default off. A `model`
+must be one the machine reported in `models`, otherwise `400`; `null` clears
+the chosen model. Setting a model different from the chosen one clears the
+machine stop; setting the same one does not. `resume: true` clears the machine
+stop and is idempotent when not stopped. Unknown machines answer `404` for
+`model` and `resume` (`auto_accept`/`excluded` may still create a row). Nothing
+clears a machine stop by itself.
+
+A machine with no subagent cap (no budget entry, or an entry without
+`subagents`) gets no new work: it is never picked as coordinator, a named
+coordinator without a cap answers `409` at start, check-in answers
+`campaign.assignment: null` (or `campaign: null` if it has not joined), and a
+slot request answers `{"granted": false, "reason": "no_cap"}`. Running slots
+and subagents are left to finish; removing a cap mid-campaign does not free
+held slots or stop the campaign.
+
+A machine `model` or `quota` stop is set by the plugin's check-in `model_error`
+and lasts until an admin changes the model or sends `resume: true`. It leaves
+the campaign `running`, is never picked as coordinator (a named stopped
+coordinator answers `409` at start), gets no new work (`campaign.assignment:
+null` if joined, otherwise `campaign: null`), and a slot request answers
+`{"granted": false, "reason": "stopped"}`. Held slots are neither released nor
+renewed; they expire on their own. The server remembers the error id that set a
+cleared stop and ignores later reports with that id, so a stale report cannot
+undo a resume or model change.
 
 An excluded machine is a standing setting kept across campaigns. It is never
 picked as coordinator and a named excluded coordinator answers `409` at start.
@@ -2045,36 +2082,53 @@ like `/files/`, not the web session, and refuse any `Origin` header with `403`.
   ],
   "slots": ["s-ses_a1-call_9"],
   "findings": ["example-platform/example-program/idor-export"],
+  "models": [{"providerID": "example-provider", "id": "example-model-a"}],
+  "current_model": {"providerID": "example-provider", "id": "example-model-a"},
+  "model_error": null,
   "quota_wait_until": null,
   "warnings": [{"kind": "woken_without_work", "session": "ses_a1", "at": "2026-01-05T11:00:00Z"}],
   "applied": []
 }
 ```
 
-It answers the campaign this machine has work for (or `null`), the strictest
-`stop` for the machine (or `null`), `limits` for the fleet and this machine,
-`warn_grace`, `auto_accept`, `gone_slots` for listed slots the server no longer
-holds, `open_requests` (this machine's pending `{"id","kind","task"}` items),
-and `decisions` (`{"id","outcome"}` plus `message`, `task` or `answers` where
-they apply), repeated until the plugin lists the id in `applied`. `campaign` carries `assignment` (`coordinator` and `orchestrator`),
-`task_label` (`campaign=<id>`) and `joined_at`. An unhealthy machine frees its
-slots and lists them in `gone_slots`: if it has joined the live campaign it
-still gets `campaign` (with its status), `stop` and `limits`, with
+It answers the campaign this machine has work for (or `null`), the chosen
+`model` (`ModelRef` or `null`), the strictest `stop` for the machine (or
+`null`), `limits` for the fleet and this machine, `warn_grace`, `auto_accept`,
+`gone_slots` for listed slots the server no longer holds, `open_requests` (this
+machine's pending `{"id","kind","task"}` items), and `decisions`
+(`{"id","outcome"}` plus `message`, `task` or `answers` where they apply),
+repeated until the plugin lists the id in `applied`. `campaign` carries
+`assignment` (`coordinator` and `orchestrator`), `task_label`
+(`campaign=<id>`) and `joined_at`. An unhealthy machine frees its slots and
+lists them in `gone_slots`: if it has joined the live campaign it still gets
+`campaign` (with its status), `stop` and `limits`, with
 `campaign.assignment: null`; if it has not joined, `campaign` is `null` and it
 does not join while unhealthy. An excluded machine answers the same way but its
-held slots stay and keep renewing. An unsupported `api`
-is `409`, records the machine's `version` problem and frees its slots; every
-session needs `counts`. The required fields are `api`, `machine`, each session's `session`
-and `counts`; every other top-level field is optional and accepts `null` as
-absent (`sessions`, `slots`, `findings`, `applied` as empty lists; `campaign`,
-`boot_id`, `zb_version`, `quota_wait_until` as null). A session's `parent`,
-`role`, `state` and `tokens` accept `null` as absent (`role`/`state` keep their
-stored value after the first report; `tokens` stay at zero). `applied` lists
-decided or expired request ids the plugin has handled. `machine`, `boot_id`,
-`campaign`, `zb_version`, `quota_wait_until`, each session's `session`, `parent`,
-`role` and `state`, and each `slots`, `findings` and `applied` entry are capped
-at 1 KiB; the `sessions`, `slots`, `findings`, `applied` and `warnings` lists at
-4096 entries; each warning entry at 16 KiB; over-limit input answers `400`.
+held slots stay and keep renewing. A machine with no subagent cap answers the
+same way as an excluded machine for work (no assignment, no join) and its held
+slots stay and keep renewing. A machine `model` or `quota` stop answers `stop`
+as `{"scope":"machine","machine":"<name>","cause":"model"|"quota","mode":"force","since":"...","interrupt":true}`
+(no `budget`), wins over any campaign stop, and is returned even when the
+machine has no campaign; `campaign.assignment` is `null` if it has joined, and
+its held slots are neither released nor renewed (they expire on their own). A
+`model_error` report sets that stop unless the machine already has one or the
+error `id` was cleared by a resume or model change; the server remembers
+cleared ids and ignores later reports with them. `quota_wait_until` is accepted
+and ignored. An unsupported `api` is `409`, records the machine's `version`
+problem and frees its slots; every session needs `counts`. The required fields
+are `api`, `machine`, each session's `session` and `counts`; every other
+top-level field is optional and accepts `null` as absent (`sessions`, `slots`,
+`findings`, `models`, `applied` as empty lists; `campaign`, `boot_id`,
+`zb_version`, `current_model`, `model_error`, `quota_wait_until` as null). A
+session's `parent`, `role`, `state` and `tokens` accept `null` as absent
+(`role`/`state` keep their stored value after the first report; `tokens` stay
+at zero). `applied` lists decided or expired request ids the plugin has
+handled. `machine`, `boot_id`, `campaign`, `zb_version`, each `ModelRef` field
+(`providerID`, `id`, `variant`), `model_error.id`, each session's `session`,
+`parent`, `role` and `state`, and each `slots`, `findings` and `applied` entry
+are capped at 1 KiB; the `sessions`, `slots`, `findings`, `models`, `applied`
+and `warnings` lists at 4096 entries; each warning entry and
+`model_error.detail` at 16 KiB; over-limit input answers `400`.
 A new `boot_id` (including the first one) frees that machine's slots and marks
 its older pending permissions and questions `stale`; `needs_you` stays.
 Sessions
@@ -2092,13 +2146,15 @@ to repeat: sessions merge by maximum token fields and the latest
 `PUT /plugin/slots/<slot>` takes
 `{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers
 `{"granted":true,"expires_at":"..."}` or
-`{"granted":false,"reason":"fleet_cap"|"machine_cap"|"stopped"|"unhealthy"|"excluded"}`.
+`{"granted":false,"reason":"machine_cap"|"no_cap"|"stopped"|"unhealthy"|"excluded"}`.
 The plugin chooses the slot id, so repeating the same id returns the same
 grant without taking another slot; the refusal checks (stopped campaign,
-applicable stop, machine health, reached cap) run before a repeat is granted.
-A stopped campaign, an applicable stop, an unhealthy machine, an excluded
-machine (for a new slot) or a reached cap refuses (`stopped` wins when a
-stopped campaign or applicable stop applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
+applicable stop, machine model/quota stop, machine health, missing cap, reached
+cap) run before a repeat is granted. A stopped campaign, an applicable stop, a
+machine model/quota stop, an unhealthy machine, an excluded machine (for a new
+slot), a machine without a subagent cap or a reached cap refuses (`stopped`
+wins when a stopped campaign, applicable stop or machine stop applies).
+`DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 `PUT /plugin/requests/<id>` takes a permission, question or needs-you request
 (`id` is `r-<machine>-<OpenCode id>`):
@@ -2187,7 +2243,7 @@ controls: use **Your password** to change it. Each reviewer row has:
 running or stopped one first, then the prepared one and past ones, with
 **Start**, **Stop**/**Resume** and **Discard** as the state allows; its detail
 edits instruction, targets and permission timeout and, while prepared,
-programs and coordinator, and shows stops, limits, waiting, counted findings
+programs and coordinator, and shows stops, limits, counted findings
 and grants with **Revoke**. **Budgets** edits the fleet and per-machine budgets
 and warn grace as one object. **Machines** shows each machine's health,
 check-in, version, assigned work, warnings, **Auto accept** (which asks to
