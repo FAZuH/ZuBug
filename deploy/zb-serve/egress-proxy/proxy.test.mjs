@@ -91,6 +91,15 @@ test("denies a gateway address even when it is public", () => {
   assert.equal(isDenied("203.0.113.10", gateways, new Set()), false)
 })
 
+test("denies non-canonical IPv6 gateway and local addresses", () => {
+  const gateways = new Set(["2606:4700:4700::1"])
+  assert.equal(isDenied("2606:4700:4700:0:0:0:0:1", gateways, new Set()), true)
+  assert.equal(isDenied("2606:4700:4700:0000:0000:0000:0000:0001", gateways, new Set()), true)
+  const locals = new Set(["2606:4700:4700::2"])
+  assert.equal(isDenied("2606:4700:4700:0:0:0:0:2", new Set(), locals), true)
+  assert.equal(isDenied("2606:4700:4700::1", new Set(["2606:4700:4700:0:0:0:0:1"]), new Set()), true)
+})
+
 test("splitHostPort handles IPv6 and hostnames", () => {
   assert.deepEqual(splitHostPort("[::1]:443"), ["::1", "443"])
   assert.deepEqual(splitHostPort("example.test:80"), ["example.test", "80"])
