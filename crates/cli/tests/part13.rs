@@ -538,6 +538,109 @@ fn video_scan_resumes_and_invalidates_on_parameter_change() {
     );
 }
 
+fn mono_font() -> Option<String> {
+    if let Ok(out) = Command::new("fc-match")
+        .args(["-f", "%{file}", "monospace"])
+        .output()
+    {
+        if out.status.success() {
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !path.is_empty() && std::path::Path::new(&path).is_file() {
+                return Some(path);
+            }
+        }
+    }
+    [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+    ]
+    .into_iter()
+    .find(|p| std::path::Path::new(p).is_file())
+    .map(|p| p.to_string())
+}
+
+#[test]
+fn video_scan_reads_dense_terminal_text() {
+    if !tool_present("ffprobe") || !tool_present("ffmpeg") || !tool_present("tesseract") {
+        eprintln!(
+            "skipping video-scan dense-text integration: ffprobe/ffmpeg/tesseract not present"
+        );
+        return;
+    }
+    let Some(font) = mono_font() else {
+        eprintln!("skipping video-scan dense-text integration: no monospace font found");
+        return;
+    };
+    let t = T::new();
+    t.init();
+    let dir = t.tmp.join("scan-dense");
+    fs::create_dir_all(&dir).unwrap();
+    let mut lines = Vec::new();
+    for i in 1..=40 {
+        lines.push(format!(
+            "user@lab-box:~/work$ step {i:02} --run demo-{i:02} --status ok --note synthetic-line-{i:02}"
+        ));
+    }
+    lines[17] = "user@lab-box:~/work$ echo FORBIDDEN-TOKEN-1234".to_string();
+    lines[18] = "FORBIDDEN-TOKEN-1234".to_string();
+    lines[19] = "user@lab-box:~/work$ echo done".to_string();
+    let text_file = dir.join("text.txt");
+    fs::write(&text_file, lines.join("\n")).unwrap();
+    let video = dir.join("clip.mp4");
+    let vf = format!(
+        "drawtext=fontfile={}:textfile={}:fontcolor=0xdcdcdc:fontsize=14:line_spacing=3:x=8:y=8",
+        font,
+        text_file.display()
+    );
+    let gen = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x0c0c0c:size=1280x720:rate=10:duration=3",
+            "-vf",
+            &vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&video)
+        .output()
+        .expect("spawn ffmpeg generate");
+    assert!(
+        gen.status.success(),
+        "generate clip: {}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
+    let patterns = dir.join("patterns.txt");
+    fs::write(&patterns, "synthetic-line-01\n").unwrap();
+    let out = dir.join("scan");
+    let (code, stdout, stderr) = t.run(&[
+        "video",
+        "scan",
+        video.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "--patterns",
+        patterns.to_str().unwrap(),
+        "--every",
+        "1",
+    ]);
+    assert_eq!(
+        code, 1,
+        "dense terminal text must hit: out={} err={}",
+        stdout, stderr
+    );
+    let hits = fs::read_to_string(out.join("hits.txt")).unwrap();
+    assert!(hits.contains("synthetic-line-01"), "hits={}", hits);
+}
+
 #[test]
 fn generic_forged_video_hash_rejected_on_finding_set() {
     let t = T::new();

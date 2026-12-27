@@ -53,6 +53,9 @@ exit 0
 "##;
 
 const TESSERACT: &str = r##"#!/bin/bash
+if [[ -n "${STUB_ARGS_FILE:-}" ]]; then
+  printf '%s\n' "$@" > "$STUB_ARGS_FILE"
+fi
 printf '%s\n' "${STUB_OCR:-}" > "$2.txt"
 exit 0
 "##;
@@ -139,6 +142,69 @@ fn scan_exits_1_on_hits() {
     assert!(stdout.contains("FAIL: 1 hits (hits.txt)"), "{}", stdout);
     let hits = fs::read_to_string(case.out.join("run/hits.txt")).unwrap();
     assert!(hits.contains("LANE-9"), "{}", hits);
+}
+
+#[test]
+fn scan_passes_psm_6_to_tesseract() {
+    let case = case(&[
+        ("ffprobe", FFPROBE),
+        ("ffmpeg", FFMPEG),
+        ("tesseract", TESSERACT),
+    ]);
+    let args_file = case.out.join("tesseract.args");
+    let (code, stdout, stderr) = run(
+        &case,
+        &["video", "scan", &video(&case), &out(&case)],
+        &[
+            ("STUB_OCR", "hello world"),
+            ("STUB_ARGS_FILE", args_file.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    let args = fs::read_to_string(&args_file).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    assert!(
+        lines.windows(2).any(|w| w == ["--psm", "6"]),
+        "tesseract must run with --psm 6, got args: {args}"
+    );
+}
+
+#[test]
+fn scan_rescans_ocr_from_an_old_mode() {
+    let case = case(&[
+        ("ffprobe", FFPROBE),
+        ("ffmpeg", FFMPEG),
+        ("tesseract", TESSERACT),
+    ]);
+    let video_path = video(&case);
+    let run_dir = case.out.join("run");
+    let ocr = run_dir.join("ocr");
+    fs::create_dir_all(&ocr).unwrap();
+    let md = fs::metadata(&video_path).unwrap();
+    let mtime = md
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let old = format!("v1|{}|{}|{}|2|2", video_path, md.len(), mtime);
+    fs::write(ocr.join(".params"), old).unwrap();
+    fs::write(ocr.join("0001.txt"), "stale garbled read").unwrap();
+    let (code, stdout, stderr) = run(
+        &case,
+        &["video", "scan", &video_path, &run_dir.display().to_string()],
+        &[("STUB_OCR", "fresh read")],
+    );
+    assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stdout.contains("0 resumed"),
+        "old-mode OCR must be re-scanned: {}",
+        stdout
+    );
+    assert_eq!(
+        fs::read_to_string(ocr.join("0001.txt")).unwrap().trim(),
+        "fresh read"
+    );
 }
 
 #[test]
