@@ -385,6 +385,18 @@ fn group_tools(prefix: &[&str]) -> Vec<&'static str> {
     tools
 }
 
+/// The MCP tool that replaces a CLI leaf, for messages that point a reader at it.
+pub(crate) fn tool_for(leaf: &[&str]) -> &'static str {
+    let verb = Verb::parse(leaf[0]).expect("known CLI verb");
+    match verb.access(
+        leaf.get(1).copied().unwrap_or(""),
+        leaf.get(2).copied().unwrap_or(""),
+    ) {
+        Access::Records(Some(tool)) => tool,
+        _ => panic!("{} has no MCP tool", leaf.join(" ")),
+    }
+}
+
 fn tool_advice(tool: &str) -> String {
     if is_registered(tool) {
         format!("Use the MCP tool {tool}.")

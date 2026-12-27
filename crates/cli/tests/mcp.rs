@@ -882,7 +882,7 @@ fn mcp_success_stderr_warning_surfaces_in_result_text() {
         .and_then(|block| block["text"].as_str())
         .expect("warning text");
     assert!(
-        text.starts_with("[stderr]") && text.contains("warning:") && text.contains("git-init"),
+        text.starts_with("[stderr]") && text.contains("warning:") && text.contains("commit_finding"),
         "stderr warning must reach the result under a [stderr] heading: {}",
         text
     );

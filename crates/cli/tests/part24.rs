@@ -1464,6 +1464,6 @@ fn finding_remote_prints_the_stable_url() {
     fs::remove_dir_all(t.root.join("findings/hackerone/acme/x/.git")).unwrap();
     let (code, _out, err) = t.run(&["finding", "remote", "x", "--url", "http://h:1"]);
     assert_eq!(code, 1);
-    assert!(err.contains("git-init"), "{}", err);
+    assert!(err.contains("commit_finding"), "{}", err);
 }
 

@@ -916,7 +916,7 @@ fn capture_session(
     check_url(&config.hosts, &state.final_url)?;
     if redirected_to_login_wall(url, &state.final_url) {
         return zb_err(format!(
-            "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+            "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot (loginWall: true)",
             url_text(url),
             url_text(&state.final_url)
         ));
@@ -929,7 +929,7 @@ fn capture_session(
             _ => "a login form",
         };
         return zb_err(format!(
-            "snapshot fetch refused: {} has {} (login wall); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+            "snapshot fetch refused: {} has {} (login wall); file a needs-you request, or mark the saved version with save_snapshot (loginWall: true)",
             url_text(url),
             detail
         ));

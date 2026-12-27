@@ -219,6 +219,61 @@ fn every_leaf_is_either_refused_or_runs() {
     assert_eq!(listed, leaves);
 }
 
+/// A source string that tells a reader to run a refused command must name the
+/// MCP tool instead. The two exact literals below are labels, not instructions:
+/// the legacy view header kept for old hashes, and the price-resolution schema
+/// title.
+#[test]
+fn source_strings_do_not_name_refused_commands() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("crates");
+    let allowed = ["\"zb stages generate\"", "\"zb finding price resolution\""];
+    let leaves: Vec<&str> = REFUSED
+        .iter()
+        .copied()
+        .filter(|leaf| *leaf != "finding remote")
+        .collect();
+    let mut hits = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let name = path.file_name().and_then(|n| n.to_str());
+                if name == Some("tests") || name == Some("tear-model") {
+                    continue;
+                }
+                stack.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                let text = fs::read_to_string(&path).unwrap();
+                for (i, line) in text.lines().enumerate() {
+                    if line.trim_start().starts_with("//") {
+                        continue;
+                    }
+                    let mut rest = line.to_string();
+                    for literal in allowed {
+                        rest = rest.replace(literal, "");
+                    }
+                    for leaf in &leaves {
+                        if rest.contains(&format!("zb {leaf}")) {
+                            hits.push(format!("{}:{}: zb {}", path.display(), i + 1, leaf));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "source strings name refused commands:\n{}",
+        hits.join("\n")
+    );
+}
+
 #[test]
 fn commands_about_this_machine_still_run_in_a_server_workspace() {
     let t = T::new();

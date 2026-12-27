@@ -693,10 +693,11 @@ fn stage_warn_drift(
             warnings,
             code,
             format!(
-                "generated {} view drift ({}): {}; remedy: zb stages generate {}",
+                "generated {} view drift ({}): {}; remedy: use the MCP tool {} for {}",
                 label,
                 view_file,
                 reasons.join("; "),
+                crate::server_guard::tool_for(&["stages"]),
                 reference
             ),
         );
@@ -1382,8 +1383,10 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                 &mut warnings,
                 "B13",
                 format!(
-                    "compliance.version {} is not in the registry (allowed: 1); remedy: fix the compliance block then zb stages generate {}",
-                    version, reference
+                    "compliance.version {} is not in the registry (allowed: 1); remedy: fix the compliance block then use the MCP tool {} for {}",
+                    version,
+                    crate::server_guard::tool_for(&["stages"]),
+                    reference
                 ),
             );
         } else {
@@ -1393,7 +1396,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                 "compliance",
                 "10_HUNTER_COMPLIANCE.md",
                 &dir,
-                &crate::stages::render_compliance(&record),
+                &crate::stages::saved_compliance_view(&record),
                 Some(stage_stored_hash(block)),
                 &reference,
             );
@@ -1443,7 +1446,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
             "draft receipt",
             "60_DRAFTER_RECEIPT.md",
             &dir,
-            &crate::stages::render_draft_receipt(&record),
+            &crate::stages::saved_draft_receipt_view(&record),
             Some(stage_stored_hash(block)),
             &reference,
         );
@@ -1455,9 +1458,10 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                         &mut warnings,
                         "B18",
                         format!(
-                            "stale draft receipt pin: stored {} != current {}; remedy: re-run zb receipt set {} to re-confirm the judgment fields",
+                            "stale draft receipt pin: stored {} != current {}; remedy: re-run the MCP tool {} for {} to re-confirm the judgment fields",
                             crate::stages::pin_text(&stored_pin),
                             crate::stages::pin_text(&current),
+                            crate::server_guard::tool_for(&["receipt"]),
                             reference
                         ),
                     );
@@ -1472,7 +1476,7 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
     }
     if stage_present(&record, "video") {
         let block = record.get("video").expect("present checked");
-        let (script, commands, receipt) = crate::stages::video_views(&record);
+        let (script, commands, receipt) = crate::stages::saved_video_views(&record);
         stage_warn_drift(
             &mut warnings,
             "B21",
@@ -1509,18 +1513,26 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                 &mut warnings,
                 "B21",
                 format!(
-                    "generated video views drift: stored view_sha256 is missing; remedy: zb stages generate {}",
+                    "generated video views drift: stored view_sha256 is missing; remedy: use the MCP tool {} for {}",
+                    crate::server_guard::tool_for(&["stages"]),
                     reference
                 ),
             ),
-            Some(h) if h != expected_hash => warn(
-                &mut warnings,
-                "B21",
-                format!(
-                    "generated video views drift: stored view_sha256 does not match the regenerated views (expected {}); remedy: zb stages generate {}",
-                    expected_hash, reference
-                ),
-            ),
+            Some(h)
+                if h != expected_hash
+                    && h != crate::stages::video_view_hash_legacy(&record) =>
+            {
+                warn(
+                    &mut warnings,
+                    "B21",
+                    format!(
+                        "generated video views drift: stored view_sha256 does not match the regenerated views (expected {}); remedy: use the MCP tool {} for {}",
+                        expected_hash,
+                        crate::server_guard::tool_for(&["stages"]),
+                        reference
+                    ),
+                )
+            }
             _ => {}
         }
         let stored_pin = block.get("form_pin").cloned().unwrap_or(Value::Null);
@@ -1531,10 +1543,12 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                         &mut warnings,
                         "B21",
                         format!(
-                            "stale video FORM pin: stored {} != current {}; remedy: re-run zb video set {} to recapture the pin (zb stages generate does not recapture it)",
+                            "stale video FORM pin: stored {} != current {}; remedy: re-run the MCP tool {} for {} to recapture the pin ({} does not recapture it)",
                             crate::stages::pin_text(&stored_pin),
                             crate::stages::pin_text(&current),
-                            reference
+                            crate::server_guard::tool_for(&["video", "set"]),
+                            reference,
+                            crate::server_guard::tool_for(&["stages"])
                         ),
                     );
                 }
@@ -1553,8 +1567,10 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                 &mut warnings,
                 "B21",
                 format!(
-                    "video commands do not match FORM.md steps: {}; remedy: fix the video block or FORM.md then zb stages generate {}",
-                    e, reference
+                    "video commands do not match FORM.md steps: {}; remedy: fix the video block or FORM.md then use the MCP tool {} for {}",
+                    e,
+                    crate::server_guard::tool_for(&["stages"]),
+                    reference
                 ),
             );
         }
@@ -1569,7 +1585,8 @@ pub fn cmd_check_finding(store: &Store, reference: String) -> Res<i32> {
                 &mut warnings,
                 "B16",
                 format!(
-                    "finding git tree is dirty ({count} uncommitted path(s)); commit with zb finding commit"
+                    "finding git tree is dirty ({count} uncommitted path(s)); commit with the MCP tool {}",
+                    crate::server_guard::tool_for(&["finding", "commit"])
                 ),
             );
         }

@@ -1169,7 +1169,12 @@ fn stage_valid_date(text: &str) -> bool {
     !t.is_empty() && (is_valid_date(t) || parse_ts(t).is_ok())
 }
 
-fn stage_check_view_hash(_record: &Value, block: &Value, name: &str, rendered: String) -> Res<()> {
+fn stage_check_view_hash(
+    _record: &Value,
+    block: &Value,
+    name: &str,
+    rendered: &[String],
+) -> Res<()> {
     match block.get("view_sha256") {
         None | Some(Value::Null) => Ok(()),
         Some(Value::String(s)) => {
@@ -1179,8 +1184,8 @@ fn stage_check_view_hash(_record: &Value, block: &Value, name: &str, rendered: S
                     name
                 ));
             }
-            let expected = sha256_hex(rendered.as_bytes());
-            if *s != expected {
+            let expected = sha256_hex(rendered[0].as_bytes());
+            if !rendered.iter().any(|r| sha256_hex(r.as_bytes()) == *s) {
                 return zb_err(format!(
                     "finding: {}.view_sha256 is a derived read-only field (expected: sha256 of the generated view, {})",
                     name, expected
@@ -1290,7 +1295,7 @@ fn validate_compliance_block(record: &Value, block: &Value) -> Res<()> {
         record,
         block,
         "compliance",
-        crate::stages::render_compliance(record),
+        &[crate::stages::saved_compliance_view(record)],
     )
 }
 
@@ -1520,7 +1525,12 @@ fn validate_poc_block(record: &Value, finding: &Map<String, Value>, block: &Valu
             "finding: poc.verdict PASS is forbidden when poc.tier is needs_validation".to_string(),
         );
     }
-    stage_check_view_hash(record, block, "poc", crate::stages::saved_poc_view(record))
+    stage_check_view_hash(
+        record,
+        block,
+        "poc",
+        &[crate::stages::saved_poc_view(record)],
+    )
 }
 
 fn video_resolve_geometry(position: &str) -> Option<(u64, u64, u64, u64)> {
@@ -1873,7 +1883,10 @@ fn validate_video_block(record: &Value, block: &Value) -> Res<()> {
         record,
         block,
         "video",
-        crate::stages::video_views_combined(record),
+        &[
+            crate::stages::video_views_combined(record),
+            crate::stages::video_views_combined_legacy(record),
+        ],
     )
 }
 fn validate_draft_receipt_block(record: &Value, block: &Value) -> Res<()> {
@@ -2028,7 +2041,7 @@ fn validate_draft_receipt_block(record: &Value, block: &Value) -> Res<()> {
         record,
         block,
         "draft_receipt",
-        crate::stages::render_draft_receipt(record),
+        &[crate::stages::saved_draft_receipt_view(record)],
     )
 }
 fn is_severity_field(value: &Value) -> bool {

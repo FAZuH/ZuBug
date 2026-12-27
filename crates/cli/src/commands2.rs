@@ -311,9 +311,10 @@ pub fn cmd_finding_commit(
     require_own_git_dir(&dir)?;
     if !dir.join(".git").exists() {
         return zb_err(format!(
-            "finding {} is not a git repository ({}); run: zb finding git-init {}",
+            "finding {} is not a git repository ({}); use the MCP tool {} for {}",
             reference,
             dir.display(),
+            crate::server_guard::tool_for(&["finding", "git-init"]),
             reference
         ));
     }
@@ -444,9 +445,10 @@ pub fn cmd_finding_remote(store: &Store, reference: &str, url: Option<String>) -
     let dir = store.resolve_finding(reference)?;
     if !dir.join(".git").exists() {
         return zb_err(format!(
-            "finding {} is not a git repository ({}); run: zb finding git-init {}",
+            "finding {} is not a git repository ({}); use the MCP tool {} for {}",
             reference,
             dir.display(),
+            crate::server_guard::tool_for(&["finding", "git-init"]),
             reference
         ));
     }
@@ -1594,8 +1596,10 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
             let full_ref = format!("{}/{}/{}", platform, handle, slug);
             if let Err(exc) = finding_git_init(store, &directory) {
                 eprintln!(
-                    "warning: {}; run \'zb finding git-init {}\' later",
-                    exc, full_ref
+                    "warning: {}; use the MCP tool {} for {} later",
+                    exc,
+                    crate::server_guard::tool_for(&["finding", "git-init"]),
+                    full_ref
                 );
             } else if let Err(exc) = commit_new_finding(store, &directory, &full_ref) {
                 eprintln!("warning: {}; {} has no first commit", exc, full_ref);
@@ -1824,9 +1828,10 @@ pub fn cmd_finding(store: &Store, sub: &str, params: FindingParams) -> Res<i32> 
                         crate::stages::stale_form_pin(&stage_dir, &given_pin)?
                     {
                         return zb_err(format!(
-                            "finding: video.form_pin {} does not match the current FORM pin {}; the pin is captured at video write time (run zb video set)",
+                            "finding: video.form_pin {} does not match the current FORM pin {}; the pin is captured at video write time (use the MCP tool {})",
                             crate::stages::pin_text(&given_pin),
-                            crate::stages::pin_text(&current_pin)
+                            crate::stages::pin_text(&current_pin),
+                            crate::server_guard::tool_for(&["video", "set"])
                         ));
                     }
                 }
@@ -2235,7 +2240,7 @@ pub fn cmd_schema(record_type: Option<String>) -> Res<i32> {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "zb:price-resolution",
         "title": "zb finding price resolution",
-        "description": "One resolution of a finding to a program payout band: the scope-row match (exact, wildcard, org), the severity cap and the payout-table lookup, computed at read time by finding list --with-price and finding price. A submission snapshot stores a copy with resolved_at added.",
+        "description": "One resolution of a finding to a program payout band: the scope-row match (exact, wildcard, org), the severity cap and the payout-table lookup, computed at read time by list_findings withPrice and get_record kind=price. A submission snapshot stores a copy with resolved_at added.",
         "type": "object",
         "required": ["asset_match", "in_scope", "bounty_eligible", "severity", "effective_severity", "cap", "tier", "band", "source", "confidence", "signals", "status", "warnings"],
         "properties": {
@@ -2976,7 +2981,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
             let (html, final_url) = http_get_final(source)?;
             if redirected_to_login_wall(source, &final_url) {
                 return zb_err(format!(
-                    "policy fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+                    "policy fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot (loginWall: true)",
                     url_text(source),
                     url_text(&final_url)
                 ));
@@ -3741,7 +3746,7 @@ pub fn cmd_snapshot_fetch(
         let (html, final_url) = http_get_final(&url)?;
         if redirected_to_login_wall(&url, &final_url) {
             return zb_err(format!(
-                "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+                "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot (loginWall: true)",
                 url_text(&url),
                 url_text(&final_url)
             ));

@@ -2284,7 +2284,14 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             let parsed = parse_leaf(
                 &sub_rest,
                 spec,
-                leaf_help(&cmd_path, "ref [--round N]", "read-only notify eligibility gate (state verified, PoC PASS, latest video-review PASS, no prior notify for the round); sequence: check -> send via plugin -> zb finding notify-record after a successful send\n"),
+                leaf_help(
+                    &cmd_path,
+                    "ref [--round N]",
+                    &format!(
+                        "read-only notify eligibility gate (state verified, PoC PASS, latest video-review PASS, no prior notify for the round); sequence: check -> send via plugin -> use the MCP tool {} after a successful send\n",
+                        server_guard::tool_for(&["finding", "notify-record"])
+                    ),
+                ),
             )?;
             check_pos_count(&parsed, 1, Some(1), &["ref"])?;
             zb(cmd_finding_notify_check(

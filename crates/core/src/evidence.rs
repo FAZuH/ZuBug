@@ -1079,7 +1079,7 @@ pub fn cmd_evidence_check(store: &Store, reference: &str) -> Res<i32> {
     let entries = parse_zip_central(&zip_bytes, &layout.zip_path)?;
     if let Some(legacy) = entries.iter().find(|e| e.method != 0) {
         return zb_err(format!(
-            "evidence zip entry {} uses unsupported method {} (stored bundles only); repackage with: zb evidence package {}",
+            "evidence zip entry {} uses unsupported method {} (stored bundles only); repackage with the MCP tool package_evidence for {}",
             legacy.name, legacy.method, reference
         ));
     }
