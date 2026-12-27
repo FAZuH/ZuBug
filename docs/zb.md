@@ -2030,7 +2030,7 @@ null` if joined, otherwise `campaign: null`), and a slot request answers
 `{"granted": false, "reason": "stopped"}`. Held slots are neither released nor
 renewed; they expire on their own. A stop wins over unhealthy: a machine that
 is both stopped and unhealthy keeps its held slots (they are not released) and
-does not renew them, so they expire on their own. The server remembers the
+does not renew them, so they run out on their own. The server remembers the
 error id that set a cleared stop and ignores later reports with that id, so a
 stale report cannot undo a resume or model change.
 
