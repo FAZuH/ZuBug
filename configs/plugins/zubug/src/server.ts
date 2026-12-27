@@ -149,6 +149,7 @@ export interface SyntheticInputLike {
   description?: string
   metadata?: Record<string, unknown>
   resume?: boolean
+  delivery?: "steer" | "queue"
 }
 
 export interface SessionCreateLike {
@@ -822,7 +823,7 @@ const server = {
         seams: ctx.options?._board as BoardSeams | undefined,
         mcpFetch: fetchImpl,
         log,
-        ...(campaigns ? { campaignLabel: campaigns.taskLabel } : {}),
+        ...(campaigns ? { campaignLabel: campaigns.taskLabel, isWaiting: campaigns.isWaiting } : {}),
       })
       if (board) registrations.push(board.registration)
     } catch (error) {
@@ -853,6 +854,8 @@ const server = {
             extendBlock: (task, by) => board.extendBlock(task, by),
             unblockTask: (task, by) => board.unblockTask(task, by),
             postTask: (task, by, text) => board.postTask(task, by, text),
+            reserveClaim: (sessionID, input, callID) => board.reserveClaim(sessionID, input, callID),
+            releasePending: (sessionID, task) => board.releasePending(sessionID, task),
           }
         : undefined,
     )

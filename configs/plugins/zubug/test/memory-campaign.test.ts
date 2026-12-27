@@ -19,6 +19,7 @@ const sessionMap = () =>
   new Map<string, { agent?: string; parentID?: string; model?: { id: string; providerID: string } }>([
     ["ses_orc", { agent: "foreman" }],
     ["ses_hunter", { agent: "hunter", parentID: "ses_orc", model: { id: "small-model", providerID: "fake" } }],
+    ["ses_hunter2", { agent: "hunter", parentID: "ses_orc", model: { id: "small-model", providerID: "fake" } }],
     ["ses_critic", { agent: "critic", parentID: "ses_orc", model: { id: "small-model", providerID: "fake" } }],
     ["ses_review_desk", { agent: "review-desk", parentID: "ses_orc" }],
     ["ses_foreman_root", { agent: "foreman", model: { id: "small-model", providerID: "fake" } }],
@@ -72,10 +73,35 @@ async function world() {
   for (const sessionID of ["ses_hunter", "ses_critic", "ses_review_desk"])
     await event("session.created", { sessionID, parentID: "ses_orc", agent: sessionMap().get(sessionID)!.agent })
   await tick()
+  const rootOf = (sessionID: string): string => {
+    let current = sessionID
+    for (;;) {
+      const parent = plugin.sessions.get(current)?.parentID
+      if (!parent) return current
+      current = parent
+    }
+  }
   const task = async (sessionID: string, program: string, focus: string): Promise<string> => {
     const id = await plugin.create("ses_mine", { focus })
     await setLabels(board, id, { set: { program, campaign: "c-3" } })
-    if (sessionID) await plugin.task(sessionID, { action: "claim", id })
+    if (!sessionID) return id
+    const root = rootOf(sessionID)
+    if (root === sessionID) {
+      await plugin.task(sessionID, { action: "claim", id })
+      return id
+    }
+    await plugin.task(root, { action: "claim", id })
+    const input = { agent: plugin.sessions.get(sessionID)?.agent ?? "hunter", sessionID, prompt: `Take #${id}` }
+    const callID = `call_${sessionID}_${id}`
+    await plugin.executeBefore({ sessionID: root, tool: "subagent", input, id: callID })
+    await plugin.executeAfter({
+      sessionID: root,
+      tool: "subagent",
+      id: callID,
+      input,
+      status: "completed",
+      result: { output: { sessionID } },
+    })
     return id
   }
   const seed = async (program: string, text: string): Promise<void> => {
@@ -224,7 +250,7 @@ describe("memory summary child campaign gating", () => {
     await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
     await until("the stopped refusal", () => plugin.errors.find((error) => /no new subagent.*stop applies/.test(error)))
     expect(memoryChild(plugin)).toBeUndefined()
-    expect(server.slotPuts).toEqual([])
+    expect(server.slotPuts.filter((one) => one.slot.startsWith("s-ses_hunter-memory-"))).toEqual([])
 
     server.mode.stop = null
     await tick()
@@ -246,16 +272,17 @@ describe("memory summary child campaign gating", () => {
     await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
     await until("the cap refusal", () => plugin.errors.find((error) => /machine_cap/.test(error)))
     expect(memoryChild(plugin)).toBeUndefined()
-    expect(server.slotPuts).toHaveLength(1)
+    const memorySlots = () => server.slotPuts.filter((one) => one.slot.startsWith("s-ses_hunter-memory-"))
+    expect(memorySlots()).toHaveLength(1)
 
     server.mode.slot = { granted: true }
     await plugin.idle("ses_hunter")
     await until("a memory summary child once a slot is granted", () => memoryChild(plugin))
-    expect(server.slotPuts).toHaveLength(2)
-    const granted = server.slotPuts.at(-1)!.slot
+    expect(memorySlots()).toHaveLength(2)
+    const granted = memorySlots().at(-1)!.slot
     await tick()
     expect(server.last().slots).toContain(granted)
-    expect(server.last().slots).not.toContain(server.slotPuts[0]!.slot)
+    expect(server.last().slots).not.toContain(memorySlots()[0]!.slot)
   })
 
   test("an unhealthy machine with no assignment refuses the child until it is healthy", async () => {
@@ -267,13 +294,13 @@ describe("memory summary child campaign gating", () => {
     await plugin.call("ses_hunter", "zmemory_note", { text: "Second fact" })
     await until("the unhealthy refusal", () => plugin.errors.find((error) => /no assignment/.test(error)))
     expect(memoryChild(plugin)).toBeUndefined()
-    expect(server.slotPuts).toEqual([])
+    expect(server.slotPuts.filter((one) => one.slot.startsWith("s-ses_hunter-memory-"))).toEqual([])
 
     server.mode.campaign = CAMPAIGN
     await tick()
     await plugin.idle("ses_hunter")
     await until("a memory summary child once healthy", () => memoryChild(plugin))
-    expect(server.slotPuts).toHaveLength(1)
+    expect(server.slotPuts.filter((one) => one.slot.startsWith("s-ses_hunter-memory-"))).toHaveLength(1)
   })
 
   test("the slot is freed when the memory child ends", async () => {
@@ -385,15 +412,15 @@ describe("needs-you and program memory", () => {
       /no board work on program/,
     )
 
-    await task("ses_hunter", OTHER, "beta")
+    await task("ses_hunter2", OTHER, "beta")
     const second = contextEvent()
-    await plugin.context("ses_hunter", second)
+    await plugin.context("ses_hunter2", second)
     expect(textOf(second.system)).toContain("Beta memory line")
     expect(textOf(second.system)).not.toContain("Alpha memory line")
-    await expect(plugin.call("ses_hunter", "zmemory_recall", { program: PROGRAM })).rejects.toThrow(
+    await expect(plugin.call("ses_hunter2", "zmemory_recall", { program: PROGRAM })).rejects.toThrow(
       /Its programs: example\/beta/,
     )
-    const recalled = await plugin.call("ses_hunter", "zmemory_recall", { program: OTHER })
+    const recalled = await plugin.call("ses_hunter2", "zmemory_recall", { program: OTHER })
     expect(recalled).toContain("Beta memory line")
     expect(optmem.notes(OTHER).length).toBe(1)
   })

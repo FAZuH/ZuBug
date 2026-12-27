@@ -56,6 +56,8 @@ export interface Slot {
   session: string
   /** The subagent, once it exists. */
   child?: string
+  /** The pending board claim this subagent call reserved, if any. */
+  task?: string
   campaign: string
   /** When it was granted, ms. */
   at: number
@@ -285,6 +287,7 @@ export function parseCampaignState(raw: unknown): CampaignState {
     state.slots[id] = {
       session: slot.session,
       ...(typeof slot.child === "string" ? { child: slot.child } : {}),
+      ...(typeof slot.task === "string" ? { task: slot.task } : {}),
       campaign: slot.campaign,
       at: number(slot.at) ?? 0,
       ends: number(slot.ends) ?? 0,

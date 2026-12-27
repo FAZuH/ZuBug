@@ -57,7 +57,7 @@ async function setup(options: { project?: string; storage?: ReturnType<typeof me
   }
   const open = async (focus = "account"): Promise<{ id: string; card: string; request: string }> => {
     const id = await labelledTask(focus)
-    await plugin.task("ses_hunter", { action: "claim", id })
+    await plugin.startChild("ses_orc", "ses_hunter", id)
     const card = await plugin.call("ses_hunter", "zubug_needs_you", {
       detail: "Needs a second account to continue.",
       task: id,
@@ -121,7 +121,7 @@ describe("needs you", () => {
   test("the detail's secrets are removed from the board block and task thread", async () => {
     const { board, plugin, labelledTask } = await setup()
     const id = await labelledTask("secret")
-    await plugin.task("ses_hunter", { action: "claim", id })
+    await plugin.startChild("ses_orc", "ses_hunter", id)
 
     await plugin.call("ses_hunter", "zubug_needs_you", {
       detail: "Use sk-abcdefgh12345678 for the second account",
@@ -198,7 +198,7 @@ describe("needs you", () => {
   test("a needs-you request whose task cannot be parked is withdrawn, retrying DELETE until it works", async () => {
     const { proxy, server, plugin, tick, labelledTask } = await setup()
     const id = await labelledTask("park-fail")
-    await plugin.task("ses_hunter", { action: "claim", id })
+    await plugin.startChild("ses_orc", "ses_hunter", id)
     proxy.mode.failing = /^POST \/board\/api\/tasks\/\d+\/block$/
     server.mode.requestDeleteFail = 500
 

@@ -32,6 +32,13 @@ async function holder(plugin: Plugin, sessionID: string, focus: string, input: R
   return id
 }
 
+/** A subagent that holds a new task of the program, claimed by its parent. */
+async function childHolder(plugin: Plugin, parentID: string, childID: string, focus: string) {
+  const id = await plugin.create("ses_maker", { focus })
+  await plugin.startChild(parentID, childID, id)
+  return id
+}
+
 const say = (plugin: Plugin, sessionID: string, text: string, input: Record<string, unknown> = {}) =>
   plugin.call(sessionID, "zboard_post", { program: PROGRAM, text, ...input })
 
@@ -325,7 +332,7 @@ describe("program channel", () => {
   test("news for a stopped subagent is dropped, not sent to its parent", async () => {
     const { proxy, plugin } = await world({ sessions: new Map([["ses_child", { agent: "hunter", parentID: "ses_parent" }]]) })
     await plugin.nameOf("ses_parent")
-    await holder(plugin, "ses_child", "b")
+    await childHolder(plugin, "ses_parent", "ses_child", "b")
     await holder(plugin, "ses_a", "a")
 
     await say(plugin, "ses_a", "for whoever runs")
@@ -337,7 +344,7 @@ describe("program channel", () => {
 
   test("a running subagent gets the news", async () => {
     const { plugin } = await world({ sessions: new Map([["ses_child", { agent: "hunter", parentID: "ses_parent" }]]) })
-    await holder(plugin, "ses_child", "b")
+    await childHolder(plugin, "ses_parent", "ses_child", "b")
     await holder(plugin, "ses_a", "a")
     plugin.emit("session.execution.started", "ses_child")
 
@@ -523,7 +530,7 @@ describe("automatic posts", () => {
   test("a task the parent ends for its subagent is posted as done", async () => {
     const { board, plugin } = await world({ sessions: new Map([["ses_child", { agent: "hunter", parentID: "ses_parent" }]]) })
     const id = await plugin.create("ses_maker")
-    await plugin.task("ses_child", { action: "claim", id })
+    await plugin.startChild("ses_parent", "ses_child", id)
 
     await plugin.task("ses_parent", { action: "complete", id, note: "done" })
 

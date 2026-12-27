@@ -182,6 +182,25 @@ describe("create and claim", () => {
     await expect(plugin.task("ses_four", { action: "claim", id: elsewhere })).rejects.toThrow(/machine box-z, and this is box-a/)
   })
 
+  test("a subagent's claim or create is refused without asking the board", async () => {
+    const sessions = new Map([
+      ["ses_parent", { agent: "foreman" }],
+      ["ses_child", { agent: "hunter", parentID: "ses_parent" }],
+    ])
+    const { proxy, plugin } = await world({ sessions })
+    const id = await plugin.create("ses_parent")
+    const child = await plugin.nameOf("ses_child")
+    const before = proxy.requests.length
+
+    for (const action of ["claim", "create"]) {
+      await expect(
+        plugin.task("ses_child", { action, id, hunt: HUNT, kind: "poc-video", text: "x" }),
+      ).rejects.toThrow("A subagent may only renew or release its task, or request another from its parent.")
+    }
+
+    expect(proxy.requests.slice(before).filter((one) => one.profile === child && one.method === "POST")).toEqual([])
+  })
+
   test("the claim labels the task, and ending it takes the name off and notes who ended", async () => {
     const { board, plugin } = await world()
     const id = await plugin.create("ses_one")

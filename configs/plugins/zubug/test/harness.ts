@@ -156,6 +156,8 @@ export interface HarnessOptions {
   onInterrupt?: (sessionID: string) => Promise<void>
   // Runs inside session.prompt, to see what has happened before a prompt is sent.
   onPrompt?: (sessionID: string) => Promise<void> | void
+  // Runs inside session.get, to see or delay a lookup.
+  onSessionGet?: (sessionID: string) => Promise<void> | void
 }
 
 export async function setupPlugin(options: HarnessOptions = {}) {
@@ -231,6 +233,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
       get: async (input?: { sessionID: string }) => {
         if (options.sessionGetFails) throw new Error("session unavailable")
         if (options.sessionNotFound?.has(input?.sessionID ?? "")) throw new Error("Session not found")
+        await options.onSessionGet?.(input?.sessionID ?? "")
         const facts = sessions.get(input?.sessionID ?? "")
         return { data: { ...facts, location: { directory: options.sessionDirectory ?? "/work/repo" } } }
       },

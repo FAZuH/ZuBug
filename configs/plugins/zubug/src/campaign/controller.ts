@@ -236,23 +236,40 @@ export function createController(deps: ControllerDeps) {
     if (!(resumed ? resumed.counts : countsAsChild(entry, agent))) return
     // A follow-up to a subagent that still runs joins its run.
     if (target && Object.values(state.slots).some((slot) => slot.child === target)) return
-    if (Object.keys(state.slots).length >= MAX_LIST_ITEMS)
-      throw new Error(
-        `ZuBug campaign: no subagent slot, ${MAX_LIST_ITEMS} subagent slots are already held on this machine. Nothing new starts.`,
-      )
-    const id = `s-${sessionID}-${callID}`
-    const problem = slotSendProblem({ id, campaign: entry.campaign, machine: deps.machine, session: sessionID })
-    if (problem) throw new Error(`ZuBug campaign: no subagent slot, ${problem} Nothing new starts.`)
-    const ends = target ? run(target).ends : 0
-    let answer
-    try {
-      answer = await client.putSlot(id, { campaign: entry.campaign, machine: deps.machine, session: sessionID })
-    } catch (error) {
-      throw new Error(`ZuBug campaign: no subagent slot, the server did not answer (${words(error)}). Nothing new starts.`)
+    const board = deps.board()
+    const pending = await board?.reserveClaim(sessionID, input, callID)
+    const dropPending = async (): Promise<void> => {
+      if (pending && board) await board.releasePending(sessionID, pending.task).catch(() => undefined)
     }
-    if (!answer.granted) throw new Error(slotRefusal(answer.reason))
-    state.slots[id] = { session: sessionID, ...(target ? { child: target } : {}), campaign: entry.campaign, at: now(), ends }
-    await persist()
+    try {
+      if (Object.keys(state.slots).length >= MAX_LIST_ITEMS)
+        throw new Error(
+          `ZuBug campaign: no subagent slot, ${MAX_LIST_ITEMS} subagent slots are already held on this machine. Nothing new starts.`,
+        )
+      const id = `s-${sessionID}-${callID}`
+      const problem = slotSendProblem({ id, campaign: entry.campaign, machine: deps.machine, session: sessionID })
+      if (problem) throw new Error(`ZuBug campaign: no subagent slot, ${problem} Nothing new starts.`)
+      const ends = target ? run(target).ends : 0
+      let answer
+      try {
+        answer = await client.putSlot(id, { campaign: entry.campaign, machine: deps.machine, session: sessionID })
+      } catch (error) {
+        throw new Error(`ZuBug campaign: no subagent slot, the server did not answer (${words(error)}). Nothing new starts.`)
+      }
+      if (!answer.granted) throw new Error(slotRefusal(answer.reason))
+      state.slots[id] = {
+        session: sessionID,
+        ...(target ? { child: target } : {}),
+        ...(pending ? { task: pending.task } : {}),
+        campaign: entry.campaign,
+        at: now(),
+        ends,
+      }
+      await persist()
+    } catch (error) {
+      await dropPending()
+      throw error
+    }
   }
 
   const rememberCall = <T>(map: Map<string, T>, id: string, value: T): void => {
@@ -915,6 +932,7 @@ export function createController(deps: ControllerDeps) {
     /** Lists permissions and questions OpenCode already holds for campaign sessions. */
     scan: async (): Promise<void> => void (await flow.scan()),
     needsYou: (sessionID: string, input: unknown) => flow.needsYou(sessionID, input),
+    isWaiting: (sessionID: string) => flow.isWaiting(sessionID),
     close: (): void => flow.close(),
     /** For the board: `undefined` for a session outside any campaign. */
     async taskLabel(sessionID: string): Promise<{ key: string; value: string } | undefined> {

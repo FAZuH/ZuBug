@@ -80,6 +80,29 @@ describe("keeping the subagent cap filled", () => {
     expect(harness.told(foreman)).toEqual([])
   })
 
+  test("a slot that carries a board task still counts toward the cap", async () => {
+    const server = fakeCampaignServer()
+    server.mode.limits = [machineCap(1)]
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    const foreman = await first.foreman()
+    await first.run(foreman)
+    await first.spawn(foreman, "ses_hunter")
+    const key = [...storage.data.keys()].find((one) => one.startsWith("zubug.campaign.v1:"))!
+    const state = storage.data.get(key) as { slots: Record<string, Record<string, unknown>> }
+    Object.values(state.slots)[0]!.task = "7"
+    storage.data.set(key, state)
+
+    const again = await startCampaign(server, { storage, project: first.project, sessions: first.sessions })
+    again.clock.now = first.clock.now
+    again.syntheticCalls.length = 0
+    await again.tick()
+
+    expect(again.told(foreman)).toEqual([])
+    const restored = (storage.data.get(key) as { slots: Record<string, { task?: string }> }).slots
+    expect(Object.values(restored)[0]?.task).toBe("7")
+  })
+
   test("no refill when a stop applies", async () => {
     const server = fakeCampaignServer()
     server.mode.limits = [machineCap(2)]

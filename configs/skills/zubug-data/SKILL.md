@@ -306,30 +306,41 @@ Creating:
 - Give a task a `focus` slug (`idor`, `poc-video`) unlike that of any task on
   that program that has not ended (ready, waiting, claimed, blocked); nothing
   warns about a duplicate.
-- The foreman creates the task (hunt, kind, focus, text), names its number
-  in the brief, and does not claim it.
+- The foreman creates the task (hunt, kind, focus, text), claims it, and names
+  its number in the brief before starting the subagent.
 - Work that needs files on one machine: set `machine`. Work for one agent: set
   `for`.
 - At most 20 parts. Complete a part nobody needs any more with the result
   "dropped": a canceled part leaves the whole task waiting for ever.
 - A finished task keeps its key. Doing the work again takes a new `round`.
 - A verified PoC needs a recording: create a `poc-video` task that names the
-  finding, leave it unclaimed for the video worker, and stay on your own
-  task.
+  finding, claim it for the video worker, and stay on your own task.
 
 Working:
 
-- Claim the number in your brief before anything else.
+- The parent claims the number in the brief before starting the subagent; the
+  subagent works under that claim and never sees its token.
+- A subagent may only renew its task with a progress note, release it early
+  with a handoff note, or let it expire. It cannot claim, create, complete,
+  fail, block, assign, cancel, reopen or unblock: it reports the result to its
+  parent, which ends the task. It asks its parent for another task of the same
+  program with `zboard_task({"action": "request", "note": "..."})`; one program
+  and one task per subagent. A task without a `program` label lets the child
+  hold only that task.
+- A subagent reads its task thread and posts in it and in its program's
+  channel, and follows its task thread while tied. The parent hears when the
+  child ends and when the claim expires; the claim warning stays with the
+  child.
 - A claim lasts the board's claim length (at most 1 h). Renew at each checkpoint,
   with a note when there is news, and on the warning before the end. Never renew
   in a loop or on a timer: a claim that runs out is how a stuck session shows.
 - A block lasts the board's block length, or `hours` (1 to 720); it warns before
   it ends and reopens on its own. `renew` extends it. After a block ends, claim
   it only by number.
-- Write results to `zb`, then complete the task with a short result and the
-  finding ids.
-- Stopping half way: release with a note. The next holder reads the thread
-  (`zboard_read`) first.
+- Write results to `zb`, then report them to your parent, which completes the
+  task with a short result and the finding ids.
+- Stopping half way: release with a handoff note (a subagent posts it as
+  itself). The next holder reads the thread (`zboard_read`) first.
 
 ### Program channel
 
