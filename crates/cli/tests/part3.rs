@@ -955,13 +955,28 @@ fn policy_fetch_stderr(path: &str) -> String {
 }
 
 #[test]
-fn test_policy_fetch_warns_when_the_page_has_no_text() {
-    let err = policy_fetch_stderr("/empty");
-    assert!(
-        err.contains("warning: the fetched policy text is empty"),
-        "{}",
-        err
+fn test_policy_fetch_refuses_a_script_only_page_without_visible_text() {
+    let t = T::new();
+    let (url, _agents) = spawn_policy_stub();
+    t.init();
+    t.program("bugcrowd/acme", &[]);
+    let directory = t.root.join("programs/bugcrowd/acme");
+    let (code, out, err) = t.run_env(
+        &[
+            "policy",
+            "fetch",
+            "acme",
+            "--url",
+            &format!("{}/empty", url),
+        ],
+        &[("no_proxy", "127.0.0.1"), ("NO_PROXY", "127.0.0.1")],
     );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(!out.contains("policy fetched"), "{}", out);
+    assert!(err.contains("page yielded no visible text"), "{}", err);
+    assert!(err.contains("capture the page in a browser"), "{}", err);
+    assert!(!directory.join("policy.md").exists());
+    assert!(policy_snapshots(&t, "bugcrowd/acme").is_empty());
 }
 
 #[test]
@@ -1023,6 +1038,7 @@ fn test_policy_fetch_empty_and_whitespace_fail_closed_without_overwriting_good_p
         ("ZB_BUGCROWD_API_BASE", &url),
     ];
     let blank_url = format!("{}/blank", url);
+    let script_url = format!("{}/empty", url);
     for (args, env) in [
         (
             vec!["policy", "fetch", "empty"],
@@ -1032,6 +1048,10 @@ fn test_policy_fetch_empty_and_whitespace_fail_closed_without_overwriting_good_p
             vec!["policy", "fetch", "empty", "--url", blank_url.as_str()],
             None,
         ),
+        (
+            vec!["policy", "fetch", "empty", "--url", script_url.as_str()],
+            None,
+        ),
     ] {
         let (code, out, err) = match env {
             Some(env) => t.run_env(&args, env),
@@ -1039,6 +1059,8 @@ fn test_policy_fetch_empty_and_whitespace_fail_closed_without_overwriting_good_p
         };
         assert_eq!(code, 1, "out={} err={}", out, err);
         assert!(!out.contains("policy fetched"), "{}", out);
+        assert!(err.contains("page yielded no visible text"), "{}", err);
+        assert!(err.contains("capture the page in a browser"), "{}", err);
         assert!(err.contains("check the page"), "{}", err);
         assert!(err.contains("save it as not stated"), "{}", err);
         assert!(err.contains("if it truly states nothing"), "{}", err);
@@ -1143,6 +1165,7 @@ fn test_policy_fetch_empty_and_whitespace_keep_gate_blocked() {
         ("ZB_BUGCROWD_API_BASE", &url),
     ];
     let blank_url = format!("{}/blank", url);
+    let script_url = format!("{}/empty", url);
     for (args, env) in [
         (
             vec!["policy", "fetch", "empty"],
@@ -1152,12 +1175,18 @@ fn test_policy_fetch_empty_and_whitespace_keep_gate_blocked() {
             vec!["policy", "fetch", "empty", "--url", blank_url.as_str()],
             None,
         ),
+        (
+            vec!["policy", "fetch", "empty", "--url", script_url.as_str()],
+            None,
+        ),
     ] {
         let (code, out, err) = match env {
             Some(env) => t.run_env(&args, env),
             None => t.run(&args),
         };
         assert_eq!(code, 1, "out={} err={}", out, err);
+        assert!(err.contains("page yielded no visible text"), "{}", err);
+        assert!(err.contains("capture the page in a browser"), "{}", err);
         assert!(err.contains("check the page"), "{}", err);
         assert!(
             !policy_snapshots(&t, "bugcrowd/empty")

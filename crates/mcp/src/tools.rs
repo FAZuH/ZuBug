@@ -897,9 +897,9 @@ static TOOLS: &[Tool] = &[
         |a| Ok(run("gc_register", a.clone()))),
 
     // Program snapshots (scout-only writes).
-    tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot from a browser-written {text, html} JSON capture file, or mark a checked kind notStated when the page does not state it. Over HTTP pass the file through zb mcp proxy; the server never reads the path.",
+    tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot from a browser-written {text, html} capture file, or mark a checked kind notStated when the page does not state it. Visible text required; HTML alone is refused. Over HTTP pass the file through zb mcp proxy, not a server path.",
         &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("source").req(), s("file").about("JSON capture file {text, html} under the workspace .scratch or cache work folder; the browser writes it with files.write and save_snapshot reads it on the hunting machine"), b("notStated").about("the page was checked and does not state this kind; stores no text or html")], save_snapshot),
-    tool("fetch_snapshot", PROGRAMS, WRITE_OPEN, "Fetch a public page over HTTP on the server and save its text and HTML snapshot for a program or platform. Logged-in pages use save_snapshot.",
+    tool("fetch_snapshot", PROGRAMS, WRITE_OPEN, "Fetch a public page over HTTP on the server and save its text and HTML snapshot for a program or platform. A page with no visible text is refused; capture it in the browser. Logged-in pages use save_snapshot.",
         &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("url").req()], fetch_snapshot),
 
     // Operator administration.

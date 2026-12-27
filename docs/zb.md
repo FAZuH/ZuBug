@@ -397,11 +397,12 @@ Every route also saves the fetched policy as the program snapshot
 routes store empty HTML). That snapshot counts as the program `rules` kind
 only; every program needs the full snapshot set and platform rules at the
 gate (see Snapshots), with no legacy policy-only exemption. When the derived
-policy text and raw HTML are both empty or whitespace-only, the fetch fails
-without writing or overwriting `policy.md`, its metadata or the snapshot;
-check the page and save it as not stated with `save_snapshot` (`zb snapshot
-save --not-stated`) if it truly states nothing. An automatic fetch never
-marks a snapshot not stated.
+policy text is empty or whitespace-only (even when the page returned raw
+HTML), the fetch fails without writing or overwriting `policy.md`, its
+metadata or the snapshot, saying the page yielded no visible text and to
+capture it in a browser; if the page was checked and truly states nothing,
+save it as not stated with `save_snapshot` (`zb snapshot save --not-stated`).
+An automatic fetch never marks a snapshot not stated.
 
 Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
 `scope` rows, and a derived `offers_bounties` (any non-null reward band end
@@ -426,12 +427,14 @@ exist.
   `excluded`, `safe_harbor`, `testing` and platform `code_of_conduct`,
   `disclosure`, `severity`, `excluded`.
 - `text` is the visible page text and `html` is the page HTML. Each field is
-  limited to 8 MiB; at least one must be non-empty (whitespace-only counts as
-  empty) unless the snapshot is checked, not stated (below). A public page
-  that needs no login or JavaScript
+  limited to 8 MiB. A snapshot that is not checked, not stated (below) must
+  have a non-empty `text` (whitespace-only counts as empty); `html` alone is
+  not enough, and a save or fetch whose page yields no visible text fails
+  closed without writing or overwriting a snapshot and says to capture the
+  page in a browser. A public page that needs no login or JavaScript
   is fetched with `fetch_snapshot` first (and `zb snapshot fetch`): it fetches
   over HTTP on the server, refuses a response over 8 MiB, saves its text and
-  raw HTML, and never logs in. Any
+  raw HTML when the page has visible text, and never logs in. Any
   other page — JavaScript-rendered or login-gated — is rendered in the
   client's browser through `browse execute` (`browse_execute` MCP tool): it
   visits only the program's and platform's own pages, writes a `{text, html}`
@@ -467,7 +470,7 @@ exist.
   list output as `not_stated: true`. Never mark a kind `notStated` because
   capture or fetch failed (missing or disabled browser, fetch failure, path
   outside the file roots); an automatic fetch never creates one. Normal saves
-  refuse both fields empty or whitespace-only.
+  refuse empty or whitespace-only visible text even when HTML is present.
 - Content is normalized before hashing (a leading UTF-8 BOM is stripped;
   CRLF and bare CR become LF). `sha256` is the SHA-256 of normalized `text`,
   one NUL byte, then normalized `html` (with `not_stated\0` in front for a
@@ -501,7 +504,10 @@ ineligible programs), and `zb snapshot gaps` lists all programs without
 filtering. Upgrade effect: previously huntable policy-only programs fail the
 gate with BLOCKED until their pages and platform rules are captured;
 `rules/policy` saved by `zb policy fetch` counts only as the `rules` kind and
-does not cover the other kinds.
+does not cover the other kinds. A stored snapshot with no visible text that is
+not a checked not-stated row does not satisfy its kind, and `doctor` and
+`zb snapshot gaps` report that kind missing until a page with visible text (or
+a checked not-stated row) is saved.
 
 `fetch_snapshot` and the generic `fetch_policy --url` / `policy_url` route
 fetch only `http`/`https` URLs, including after redirects (at most 10

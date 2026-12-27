@@ -587,7 +587,7 @@ fn snapshots_version_prune_validate_and_enforce_limits() {
         assert_eq!(code, 1, "{}", err);
         assert!(
             err.contains("exceeds the 8388608 byte limit")
-                || err.contains("does not state this kind"),
+                || err.contains("page yielded no visible text"),
             "{}",
             err
         );
@@ -607,6 +607,229 @@ fn snapshots_version_prune_validate_and_enforce_limits() {
             .iter()
             .any(|e| e["kind"] == json!("attachments") && e["name"] == json!("over")),
         "refused snapshots must not be stored: {}",
+        after
+    );
+}
+
+#[test]
+fn snapshot_save_refuses_empty_visible_text_even_with_html() {
+    let t = T::new();
+    open_program(&t);
+    snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "scope",
+        "page",
+        "https://hackerone.test/scope",
+        "Visible scope text",
+        "<p>Visible scope text</p>",
+    );
+    let before_list = t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]);
+    let before_body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+    ]);
+
+    let (code, out, err) = t.run(&[
+        "snapshot",
+        "save",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "scope",
+        "--name",
+        "page",
+        "--source",
+        "https://hackerone.test/scope",
+        "--text",
+        " \n\t ",
+        "--html",
+        "<script>boot()</script>",
+    ]);
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("page yielded no visible text"), "{}", err);
+    assert!(err.contains("capture the page in a browser"), "{}", err);
+    assert_eq!(
+        t.zb_ok(&[
+            "snapshot",
+            "list",
+            "--program",
+            "hackerone/acme",
+            "--json"
+        ]),
+        before_list
+    );
+    assert_eq!(
+        t.zb_ok(&[
+            "snapshot",
+            "show",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "scope",
+            "--name",
+            "page"
+        ]),
+        before_body
+    );
+
+    let payload = json!({"text": "", "html": "<p>Only HTML, no visible text</p>"}).to_string();
+    let (code, out, err) = run_with_stdin(
+        &t,
+        &[
+            "snapshot",
+            "save",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "scope",
+            "--name",
+            "page",
+            "--source",
+            "https://hackerone.test/scope",
+            "--payload-stdin",
+        ],
+        &payload,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("page yielded no visible text"), "{}", err);
+    assert!(err.contains("capture the page in a browser"), "{}", err);
+    assert_eq!(
+        t.zb_ok(&[
+            "snapshot",
+            "list",
+            "--program",
+            "hackerone/acme",
+            "--json"
+        ]),
+        before_list
+    );
+    assert_eq!(
+        t.zb_ok(&[
+            "snapshot",
+            "show",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "scope",
+            "--name",
+            "page"
+        ]),
+        before_body
+    );
+}
+
+#[test]
+fn snapshot_fetch_refuses_a_page_without_visible_text_and_preserves_existing() {
+    let t = T::new();
+    open_program(&t);
+    snapshot_save(
+        &t,
+        &["--program", "hackerone/acme"],
+        "announcements",
+        "page",
+        "https://hackerone.test/announcements",
+        "Visible announcement text",
+        "<p>Visible announcement text</p>",
+    );
+    let before_list = t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]);
+    let before_body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "page",
+    ]);
+
+    let script_only = html_stub("<html><body><script>boot()</script></body></html>");
+    let (code, out, err) = t.run(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "page",
+        "--url",
+        &script_only,
+    ]);
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("page yielded no visible text"), "{}", err);
+    assert!(err.contains("capture the page in a browser"), "{}", err);
+    assert_eq!(
+        t.zb_ok(&[
+            "snapshot",
+            "list",
+            "--program",
+            "hackerone/acme",
+            "--json"
+        ]),
+        before_list
+    );
+    assert_eq!(
+        t.zb_ok(&[
+            "snapshot",
+            "show",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page"
+        ]),
+        before_body
+    );
+
+    let (code, out, err) = t.run(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "new",
+        "--url",
+        &script_only,
+    ]);
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    let after: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert!(
+        !after
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == json!("announcements") && e["name"] == json!("new")),
+        "refused fetch must not be stored: {}",
         after
     );
 }
@@ -673,6 +896,68 @@ fn checked_not_stated_snapshot_satisfies_its_kind() {
     assert_eq!(payload["result"], json!("PASS"), "{}", payload);
     assert_eq!(payload["reasons"], json!([]), "{}", payload);
     assert_eq!(snapshot_gaps(&t), json!([]));
+}
+
+#[test]
+fn stored_textless_snapshots_do_not_satisfy_required_kinds() {
+    let t = T::new();
+    open_program(&t);
+    t.seed_snapshots("hackerone/acme");
+    let script_html = "<html><body><script>boot()</script></body></html>";
+    let html_only = "<p>Only HTML</p>";
+    let whitespace = " \n\t ";
+    {
+        let conn = t.db();
+        conn.execute(
+            "UPDATE snapshots SET text = ?1, html = ?2, text_bytes = ?3, html_bytes = ?4 WHERE subject_kind = 'program' AND subject = 'hackerone/acme' AND kind = 'testing' AND name = 'page'",
+            rusqlite::params!["", script_html, 0i64, script_html.len() as i64],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE snapshots SET text = ?1, html = ?2, text_bytes = ?3, html_bytes = ?4 WHERE subject_kind = 'program' AND subject = 'hackerone/acme' AND kind = 'scope' AND name = 'page'",
+            rusqlite::params![
+                whitespace,
+                html_only,
+                whitespace.len() as i64,
+                html_only.len() as i64
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE snapshots SET text = '', html = '', text_bytes = 0, html_bytes = 0 WHERE subject_kind = 'program' AND subject = 'hackerone/acme' AND kind = 'rules' AND name = 'page'",
+            rusqlite::params![],
+        )
+        .unwrap();
+    }
+
+    let (code, payload) = gate(&t, "hackerone/acme", "api.acme.com");
+    assert_eq!(code, 2, "{}", payload);
+    assert_eq!(payload["result"], json!("BLOCKED"), "{}", payload);
+    let reasons = texts(&payload["reasons"]);
+    assert!(
+        reasons.contains(&"missing program snapshots: scope, testing".to_string()),
+        "{:?}",
+        reasons
+    );
+    let gaps = snapshot_gaps(&t);
+    let entry = gaps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["program"] == json!("hackerone/acme"))
+        .expect("gap entry for the program");
+    assert_eq!(
+        entry["missing_program_snapshots"],
+        json!(["scope", "testing"])
+    );
+    let warnings = doctor_warnings(&t);
+    assert!(
+        warnings.iter().any(|w| {
+            w.contains("programs/hackerone/acme: missing program snapshots: scope, testing")
+        }),
+        "{:?}",
+        warnings
+    );
 }
 
 #[test]
@@ -978,6 +1263,48 @@ impl HttpMcp {
         serde_json::from_str(&raw)
             .unwrap_or_else(|e| panic!("{} {}: not JSON ({}): {}", name, arguments, e, raw))
     }
+}
+
+#[test]
+fn serve_mcp_save_and_fetch_refuse_a_page_without_visible_text() {
+    let t = T::new();
+    open_program(&t);
+    let server = Serve::start(&t);
+    let mcp = HttpMcp::start(server.port);
+
+    let (saved, failed) = mcp.call(
+        "save_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://hackerone.test/scope",
+            "payloadB64": payload_b64(" \n\t ", "<script>boot()</script>"),
+        }),
+    );
+    assert!(failed, "{}", saved);
+    let message = saved["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(message.contains("page yielded no visible text"), "{}", saved);
+    assert!(message.contains("capture the page in a browser"), "{}", saved);
+
+    let stub = html_stub("<html><body><script>boot()</script></body></html>");
+    let (fetched, failed) = mcp.call(
+        "fetch_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "scope",
+            "name": "fetched",
+            "url": stub,
+        }),
+    );
+    assert!(failed, "{}", fetched);
+    let message = fetched["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(message.contains("page yielded no visible text"), "{}", fetched);
+    assert!(message.contains("capture the page in a browser"), "{}", fetched);
+
+    let listed = mcp.ok_json("list_snapshots", json!({"program": "hackerone/acme"}));
+    assert_eq!(listed["total"], json!(0), "{}", listed);
+    assert_eq!(server.shutdown(), 0);
 }
 
 #[test]

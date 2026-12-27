@@ -202,9 +202,9 @@ fn validate_snapshot(
                 "a checked, not stated snapshot carries no text or html; omit them instead",
             );
         }
-    } else if text.trim().is_empty() && html.trim().is_empty() {
+    } else if normalize_snapshot_content(text).trim().is_empty() {
         return zb_err(
-            "snapshot text and html are both empty; if the page was checked and does not state this kind, save it as not stated",
+            "snapshot text is empty: the page yielded no visible text (whitespace-only counts as empty); capture the page in a browser, or check the page and save it as not stated with save_snapshot/--not-stated if it truly states nothing",
         );
     }
     Ok(())
@@ -563,7 +563,8 @@ pub fn platform_gap(
     Ok((true, missing, None))
 }
 
-/// Required snapshot kinds that have no saved version.
+/// Required snapshot kinds that have no saved version with visible text or a
+/// checked not-stated marker.
 pub fn missing_required_snapshots(
     store: &Store,
     subject_kind: SubjectKind,
@@ -571,16 +572,25 @@ pub fn missing_required_snapshots(
 ) -> Res<Vec<&'static str>> {
     let conn = store.open_db()?;
     let mut stmt = conn
-        .prepare("SELECT DISTINCT kind FROM snapshots WHERE subject_kind = ?1 AND subject = ?2")
+        .prepare("SELECT kind, text, html FROM snapshots WHERE subject_kind = ?1 AND subject = ?2")
         .map_err(|e| format!("snapshots: {}", e))?;
     let rows = stmt
         .query_map(rusqlite::params![subject_kind.name(), subject], |row| {
-            row.get::<_, String>(0)
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .map_err(|e| format!("snapshots: {}", e))?;
     let mut have: Vec<String> = vec![];
     for row in rows {
-        have.push(row.map_err(|e| format!("snapshots: {}", e))?);
+        let (kind, text, html) = row.map_err(|e| format!("snapshots: {}", e))?;
+        let has_visible_text = !text.trim().is_empty();
+        let checked_not_stated = text.is_empty() && html.is_empty();
+        if (has_visible_text || checked_not_stated) && !have.contains(&kind) {
+            have.push(kind);
+        }
     }
     Ok(subject_kind
         .required()
