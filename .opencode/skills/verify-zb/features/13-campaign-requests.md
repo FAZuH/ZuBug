@@ -1,6 +1,6 @@
 # Campaign requests, decisions, grants, excluded machines and Discord
 
-`zb serve` keeps campaign requests (permissions, questions, `needs_you`), campaign grants, excluded machines and Discord notifications in `store.db` (current schema v8; requests arrived in schema v6, `crates/core/src/store.rs:33`). Web routes are admin-only behind the `zb_session` cookie and mutation `Origin` check; plugin routes use the bearer token and refuse a browser `Origin`. This feature proves that surface, plus a local fake Discord webhook, against a disposable run on loopback.
+`zb serve` keeps campaign requests (permissions, questions, `needs_you`), campaign grants, excluded machines and Discord notifications in `store.db` (current schema v9; requests arrived in schema v6, `crates/core/src/store.rs:33`). Web routes are admin-only behind the `zb_session` cookie and mutation `Origin` check; plugin routes use the bearer token and refuse a browser `Origin`. This feature proves that surface, plus a local fake Discord webhook, against a disposable run on loopback.
 
 ## Sub-features
 
@@ -27,7 +27,7 @@
 Preconditions:
 
 - `RUN=$(scripts/control-zb new-run)`; use a fresh run. The probe expects campaign ids to start at `c-1`, request ids it chooses, and no existing machines/campaigns.
-- The binary under test needs schema v6 or higher (PR #436 campaigns plus the part-2 requests/grants/excluded work; current builds are schema 8): `scripts/control-zb build`, or `ZB_BINARY_PATH` to such a build. A build whose store schema is below 6 prints the SKIP line, starts no server and exits 0; `doctor` is not required before running this probe.
+- The binary under test needs schema v6 or higher (PR #436 campaigns plus the part-2 requests/grants/excluded work; current builds are schema 9): `scripts/control-zb build`, or `ZB_BINARY_PATH` to such a build. A build whose store schema is below 6 prints the SKIP line, starts no server and exits 0; `doctor` is not required before running this probe.
 - The probe prechecks `python3` and `curl`; the expiry fixture uses Python's stdlib `sqlite3` module. Token, auth-header, cookie and fake-webhook files live under `<run>/instance/` (0600) and never in evidence.
 - Discord is exercised only against a local fake HTTP server started by the probe on loopback, with a `0600` webhook file under `<run>/instance/` and `server.origin=http://public.example/zb`; no real Discord host or webhook is contacted. The probe does not start Docker, Compose, Caddy or the board server.
 - Expiry uses no clock hook in `zb serve`: the probe backdates `deadline` on chosen `campaign_requests` rows in the run's `store.db` with Python `sqlite3`, then drives web read/check-in/decision to make the server apply expiry.

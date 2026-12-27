@@ -1,6 +1,6 @@
 # Campaigns, budgets, machines and plugin routes
 
-`zb serve` keeps campaign settings, campaign lifecycle, machine health and plugin check-ins in `store.db` (current schema v8; campaigns arrived in schema v5, `crates/core/src/store.rs:33`) and exposes them with two credentials: `/api/budgets`, `/api/campaigns*` and `/api/machines*` are admin-only web routes behind a `zb_session` cookie, while `/plugin/check-in` and `/plugin/slots/{slot}` use the MCP bearer token and refuse a browser `Origin`. The same listener answers `GET /api/auth/check`, the role check the deployment proxy uses in front of `/board/*`. This feature proves that API surface against a disposable run on loopback.
+`zb serve` keeps campaign settings, campaign lifecycle, machine health and plugin check-ins in `store.db` (current schema v9; campaigns arrived in schema v5, `crates/core/src/store.rs:33`) and exposes them with two credentials: `/api/budgets`, `/api/campaigns*` and `/api/machines*` are admin-only web routes behind a `zb_session` cookie, while `/plugin/check-in` and `/plugin/slots/{slot}` use the MCP bearer token and refuse a browser `Origin`. The same listener answers `GET /api/auth/check`, the role check the deployment proxy uses in front of `/board/*`. This feature proves that API surface against a disposable run on loopback.
 
 ## Sub-features
 
@@ -25,7 +25,7 @@
 Preconditions:
 
 - `RUN=$(scripts/control-zb new-run)`; use a fresh run. The probe seeds `hackerone/acme` and `hackerone/acme/cache-poison` itself when it runs the routes and expects the run's campaign ids to start at `c-1` and stored budgets to be empty.
-- The probe decides by build capability with `zb doctor --json` on the run store. A build whose store schema version is below 5 (before PR #436's campaigns routes and schema v5) prints `SKIP campaigns: store schema version N is below 5 ...`, writes no route assertion lines and exits 0. Schema 5 or higher (current builds are schema 8) runs every route assertion (a missing route `404` fails); a schema version that cannot be read fails. `scripts/control-zb build`, or `ZB_BINARY_PATH` to such a build, is the input. `doctor` is not required before running this probe.
+- The probe decides by build capability with `zb doctor --json` on the run store. A build whose store schema version is below 5 (before PR #436's campaigns routes and schema v5) prints `SKIP campaigns: store schema version N is below 5 ...`, writes no route assertion lines and exits 0. Schema 5 or higher (current builds are schema 9) runs every route assertion (a missing route `404` fails); a schema version that cannot be read fails. `scripts/control-zb build`, or `ZB_BINARY_PATH` to such a build, is the input. `doctor` is not required before running this probe.
 - The probe starts its own `zb serve` on an ephemeral loopback port with a run-local `0600` token file only when the schema gate passes; token, curl header file and cookie jars live under `<run>/instance/`, never in evidence.
 - `python3` and `curl` are available (the skill's dependencies); the probe prechecks both and treats any non-`ok` assertion line as a failure. It does not start Docker, Compose, Caddy, the board server or any deployed lab instance.
 
