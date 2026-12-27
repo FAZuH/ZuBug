@@ -276,6 +276,7 @@ pub(crate) static OPS: &[Op] = &[
             str_opt("html", "--html", false),
             bool_flag("payloadStdin", "--payload-stdin"),
             bool_flag("notStated", "--not-stated"),
+            bool_flag("loginWall", "--login-wall"),
         ],
         false,
     ),

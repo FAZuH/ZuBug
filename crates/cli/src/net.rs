@@ -445,6 +445,17 @@ pub fn http_get(url: &str) -> Res<String> {
     )
 }
 
+/// Fetch a URL and return the body with the final URL after redirects.
+pub fn http_get_final(url: &str) -> Res<(String, String)> {
+    http_get_with_final(
+        url,
+        crate::snapshots::SNAPSHOT_HTML_MAX_BYTES,
+        private_network_allowed(),
+        &resolve_addrs,
+        "curl",
+    )
+}
+
 fn http_get_with<'a>(
     url: &str,
     max_bytes: usize,
@@ -452,6 +463,16 @@ fn http_get_with<'a>(
     resolve: &ResolveFn<'a>,
     curl_program: &str,
 ) -> Res<String> {
+    Ok(http_get_with_final(url, max_bytes, allow_private, resolve, curl_program)?.0)
+}
+
+fn http_get_with_final<'a>(
+    url: &str,
+    max_bytes: usize,
+    allow_private: bool,
+    resolve: &ResolveFn<'a>,
+    curl_program: &str,
+) -> Res<(String, String)> {
     let mut current = check_url_allowed_with(url, allow_private, resolve)?;
     for _ in 0..10 {
         let reply = curl_get_once(&current.url, max_bytes, current.pin.as_ref(), curl_program)?;
@@ -480,7 +501,7 @@ fn http_get_with<'a>(
                 reply.exit_code
             ));
         }
-        return Ok(reply.body);
+        return Ok((reply.body, current.url));
     }
     zb_err(format!("too many redirects fetching {}", url_text(url)))
 }

@@ -114,6 +114,7 @@ pub struct SnapshotSave<'a> {
     pub text: &'a str,
     pub html: &'a str,
     pub not_stated: bool,
+    pub login_wall: bool,
     pub keep_versions: usize,
 }
 
@@ -191,6 +192,7 @@ fn validate_snapshot(
     text: &str,
     html: &str,
     not_stated: bool,
+    login_wall: bool,
 ) -> Res<()> {
     if !subject_kind.kinds().contains(&kind) {
         return zb_err(format!(
@@ -221,7 +223,13 @@ fn validate_snapshot(
             SNAPSHOT_HTML_MAX_BYTES
         ));
     }
-    if not_stated {
+    if login_wall {
+        if not_stated || !text.is_empty() || !html.is_empty() {
+            return zb_err(
+                "a login wall mark carries no text, html or not-stated flag; omit them instead",
+            );
+        }
+    } else if not_stated {
         if !text.is_empty() || !html.is_empty() {
             return zb_err(
                 "a checked, not stated snapshot carries no text or html; omit them instead",
@@ -267,6 +275,7 @@ pub fn save_snapshot(store: &Store, save: &SnapshotSave) -> Res<SnapshotOutcome>
         save.text,
         save.html,
         save.not_stated,
+        save.login_wall,
     )?;
     if save.keep_versions < 1 {
         return zb_err("snapshots.versions must be at least 1");
@@ -287,6 +296,42 @@ pub fn save_snapshot(store: &Store, save: &SnapshotSave) -> Res<SnapshotOutcome>
         )
         .optional()
         .map_err(|e| format!("snapshots: {}", e))?;
+    if save.login_wall {
+        let Some((latest_version, latest_sha)) = latest else {
+            return zb_err(format!(
+                "snapshot not found for {} {}: kind={} name={} (no saved version to mark as a login wall)",
+                save.subject_kind.name(),
+                name_text_str(save.subject),
+                mask_value_str(save.kind),
+                mask_value_str(save.name)
+            ));
+        };
+        tx.execute(
+            "UPDATE snapshots SET login_wall = 1 WHERE subject_kind = ?1 AND subject = ?2 AND kind = ?3 AND name = ?4 AND version = ?5",
+            rusqlite::params![
+                save.subject_kind.name(),
+                save.subject,
+                save.kind,
+                save.name,
+                latest_version
+            ],
+        )
+        .map_err(|e| format!("snapshots: {}", e))?;
+        let kept: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 AND kind = ?3 AND name = ?4",
+                rusqlite::params![save.subject_kind.name(), save.subject, save.kind, save.name],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("snapshots: {}", e))?;
+        tx.commit().map_err(|e| format!("snapshots: {}", e))?;
+        return Ok(SnapshotOutcome {
+            version: latest_version,
+            changed: false,
+            sha256: latest_sha,
+            kept_versions: kept,
+        });
+    }
     let (version, changed) = match latest {
         None => {
             tx.execute(
@@ -310,7 +355,7 @@ pub fn save_snapshot(store: &Store, save: &SnapshotSave) -> Res<SnapshotOutcome>
         }
         Some((latest_version, latest_sha)) if latest_sha == sha => {
             tx.execute(
-                "UPDATE snapshots SET source = ?1, fetched_at = ?2 WHERE subject_kind = ?3 AND subject = ?4 AND kind = ?5 AND name = ?6 AND version = ?7",
+                "UPDATE snapshots SET source = ?1, fetched_at = ?2, login_wall = 0 WHERE subject_kind = ?3 AND subject = ?4 AND kind = ?5 AND name = ?6 AND version = ?7",
                 rusqlite::params![
                     save.source,
                     fetched_at,
@@ -344,12 +389,27 @@ pub fn save_snapshot(store: &Store, save: &SnapshotSave) -> Res<SnapshotOutcome>
                 ],
             )
             .map_err(|e| format!("snapshots: {}", e))?;
-            let cutoff = next - save.keep_versions as i64;
-            tx.execute(
-                "DELETE FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 AND kind = ?3 AND name = ?4 AND version <= ?5",
-                rusqlite::params![save.subject_kind.name(), save.subject, save.kind, save.name, cutoff],
-            )
-            .map_err(|e| format!("snapshots: {}", e))?;
+            let cutoff: Option<i64> = tx
+                .query_row(
+                    "SELECT version FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 AND kind = ?3 AND name = ?4 AND login_wall = 0 ORDER BY version DESC LIMIT 1 OFFSET ?5",
+                    rusqlite::params![
+                        save.subject_kind.name(),
+                        save.subject,
+                        save.kind,
+                        save.name,
+                        (save.keep_versions - 1) as i64
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("snapshots: {}", e))?;
+            if let Some(cutoff) = cutoff {
+                tx.execute(
+                    "DELETE FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 AND kind = ?3 AND name = ?4 AND version < ?5",
+                    rusqlite::params![save.subject_kind.name(), save.subject, save.kind, save.name, cutoff],
+                )
+                .map_err(|e| format!("snapshots: {}", e))?;
+            }
             (next, true)
         }
     };
@@ -369,7 +429,7 @@ pub fn save_snapshot(store: &Store, save: &SnapshotSave) -> Res<SnapshotOutcome>
     })
 }
 
-type VersionMeta = (i64, String, String, String, i64, i64, bool);
+type VersionMeta = (i64, String, String, String, i64, i64, bool, bool);
 
 /// Current metadata for every snapshot of a subject, ordered by kind and name.
 pub fn list_snapshots(store: &Store, subject_kind: SubjectKind, subject: &str) -> Res<Vec<Value>> {
@@ -377,7 +437,7 @@ pub fn list_snapshots(store: &Store, subject_kind: SubjectKind, subject: &str) -
     let conn = store.open_db()?;
     let mut stmt = conn
         .prepare(
-            "SELECT kind, name, version, source, fetched_at, sha256, text_bytes, html_bytes FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 ORDER BY kind, name, version DESC",
+            "SELECT kind, name, version, source, fetched_at, sha256, text_bytes, html_bytes, login_wall FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 ORDER BY kind, name, version DESC",
         )
         .map_err(|e| format!("snapshots: {}", e))?;
     let rows = stmt
@@ -391,12 +451,13 @@ pub fn list_snapshots(store: &Store, subject_kind: SubjectKind, subject: &str) -
                 row.get::<_, String>(5)?,
                 row.get::<_, i64>(6)?,
                 row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
             ))
         })
         .map_err(|e| format!("snapshots: {}", e))?;
     let mut grouped: Vec<(String, String, Vec<VersionMeta>)> = vec![];
     for row in rows {
-        let (kind, name, version, source, fetched_at, sha256, text_bytes, html_bytes) =
+        let (kind, name, version, source, fetched_at, sha256, text_bytes, html_bytes, login_wall) =
             row.map_err(|e| format!("snapshots: {}", e))?;
         let entry = (
             version,
@@ -406,6 +467,7 @@ pub fn list_snapshots(store: &Store, subject_kind: SubjectKind, subject: &str) -
             text_bytes,
             html_bytes,
             text_bytes == 0 && html_bytes == 0,
+            login_wall != 0,
         );
         match grouped
             .iter_mut()
@@ -418,8 +480,16 @@ pub fn list_snapshots(store: &Store, subject_kind: SubjectKind, subject: &str) -
     let mut out = vec![];
     for (kind, name, mut versions) in grouped {
         versions.sort_by_key(|a| std::cmp::Reverse(a.0));
-        let Some((version, source, fetched_at, sha256, text_bytes, html_bytes, not_stated)) =
-            versions.first().cloned()
+        let Some((
+            version,
+            source,
+            fetched_at,
+            sha256,
+            text_bytes,
+            html_bytes,
+            not_stated,
+            login_wall,
+        )) = versions.first().cloned()
         else {
             continue;
         };
@@ -436,6 +506,7 @@ pub fn list_snapshots(store: &Store, subject_kind: SubjectKind, subject: &str) -
             "text_bytes": text_bytes,
             "html_bytes": html_bytes,
             "not_stated": not_stated,
+            "login_wall": login_wall,
         }));
     }
     let order = |kind: &str| {
@@ -598,7 +669,7 @@ pub fn missing_required_snapshots(
     let conn = store.open_db()?;
     let mut stmt = conn
         .prepare(
-            "SELECT kind, name, text, html FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 ORDER BY kind, name, version DESC",
+            "SELECT kind, name, text, html, login_wall FROM snapshots WHERE subject_kind = ?1 AND subject = ?2 ORDER BY kind, name, version DESC",
         )
         .map_err(|e| format!("snapshots: {}", e))?;
     let rows = stmt
@@ -608,13 +679,17 @@ pub fn missing_required_snapshots(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
             ))
         })
         .map_err(|e| format!("snapshots: {}", e))?;
     let mut seen: Vec<(String, String)> = vec![];
     let mut have: Vec<String> = vec![];
     for row in rows {
-        let (kind, name, text, html) = row.map_err(|e| format!("snapshots: {}", e))?;
+        let (kind, name, text, html, login_wall) = row.map_err(|e| format!("snapshots: {}", e))?;
+        if login_wall != 0 {
+            continue;
+        }
         if seen.iter().any(|(k, n)| *k == kind && *n == name) {
             continue;
         }

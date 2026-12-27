@@ -416,11 +416,11 @@ row/group; when priority 4 is present, priority 5 amounts are dropped.
 
 ### Snapshots (program and platform pages)
 
-Full page snapshots are stored in the `snapshots` table (schema v7) for a
+Full page snapshots are stored in the `snapshots` table (schema v8) for a
 program (`subject` is `platform/handle`) or a platform (`subject` is the
 platform id). Each row keeps `kind`, `name`, `version`, `source`, `fetched_at`,
-`sha256`, `text`, `html`, `text_bytes` and `html_bytes`; the subject must
-exist.
+`sha256`, `text`, `html`, `text_bytes`, `html_bytes` and `login_wall`; the
+subject must exist.
 
 - Program kinds: `scope`, `program`, `rules`, `rewards`, `excluded`,
   `safe_harbor`, `testing`, `announcements`, `attachments`, `security`.
@@ -478,6 +478,13 @@ exist.
   refuse empty or whitespace-only or invisible-only visible text even when HTML
   is present, and fetched HTML with only non-rendered content (for example a
   title-only shell) counts as no visible text.
+- A saved latest version that is a login wall is marked with `loginWall: true`
+  (CLI `--login-wall`): it takes `source` only, no `file`/`notStated`, marks
+  the latest version of that `(subject, kind, name)` as `login_wall = 1`
+  without adding a version or changing its content, and refuses when no
+  version exists. `list_snapshots` exposes `login_wall`; `read_snapshot` still
+  reads the content. A later normal save of real content clears the mark
+  (including an identical-content save against the marked version).
 - Content is normalized before hashing (a leading UTF-8 BOM is stripped;
   CRLF and bare CR become LF). `sha256` is the SHA-256 of normalized `text`,
   one NUL byte, then normalized `html` (with `not_stated\0` in front for a
@@ -485,6 +492,8 @@ exist.
   of the latest version without adding one; changed content adds the next
   version and prunes older versions beyond `snapshots.versions` in
   `config.json` (default 5, at least 1; `zb config set snapshots.versions=N`).
+  Retention counts only non-wall versions toward `snapshots.versions`, so a
+  marked version never causes the newest good version to be dropped.
 - `zb snapshot save|fetch|list|show|gaps` are the CLI leaves behind
   `save_snapshot` and `fetch_snapshot` (`programs` toolset) and
   `list_snapshots` and `read_snapshot` (`default` toolset); `gaps` is
@@ -514,7 +523,9 @@ gate with BLOCKED until their pages and platform rules are captured;
 does not cover the other kinds. The latest version of each `(kind, name)`
 snapshot counts for its kind only when it has visible text (not whitespace-only
 or invisible-only) or is a checked not-stated row; an older version with text
-does not cover a newer textless version. `doctor` and `zb snapshot gaps` report
+does not cover a newer textless version. Versions marked `login_wall = 1` are
+ignored by the gate: an earlier good version still counts for the kind, and if
+there is none the kind is missing. `doctor` and `zb snapshot gaps` report
 that kind missing until a page with visible text or a checked not-stated row is
 saved.
 
@@ -524,6 +535,10 @@ requests: the initial fetch plus up to 9 followed redirects; each hop
 revalidated and pinned to the checked address), and refuse a host
 resolving to loopback, private, link-local, unspecified, multicast or other
 local addresses.
+`snapshot fetch`/`fetch_snapshot` also refuses, writing nothing, when a
+redirect lands on a login wall: the final URL has a path segment exactly
+`login`, `signin` or `sign-in` (case-insensitive) and the requested URL did
+not. There are no other URL or content heuristics.
 `ZB_HTTP_ALLOW_PRIVATE=1` overrides that refusal for local test servers only.
 `zb policy fetch`'s fixed HackerOne and Bugcrowd API routes are not
 user-supplied URLs and also restrict curl to http/https. A non-2xx response
@@ -1772,7 +1787,7 @@ Limits:
 
 #### Campaigns, budgets, machines and plugin routes
 
-Campaigns, budgets and machine state are durable in `store.db` (schema v7).
+Campaigns, budgets and machine state are durable in `store.db` (schema v8).
 The `/api/campaigns`, `/api/budgets`, `/api/machines` and `/api/requests` routes are admin-only:
 they need the admin web session cookie (a reviewer gets `403` and no cookie is
 `401`), and a present `Origin` on a mutation (`POST`, `PUT` or `DELETE`) must

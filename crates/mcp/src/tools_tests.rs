@@ -500,6 +500,17 @@ fn snapshot_samples() -> Vec<(&'static str, Value, String)> {
         ));
     }
     out.push((
+        "save_snapshot",
+        json!({
+            "program": "a/b",
+            "kind": "scope",
+            "name": "page",
+            "source": "https://example.invalid/page",
+            "loginWall": true,
+        }),
+        "snapshot save --program a/b --kind scope --name page --source https://example.invalid/page --login-wall".to_string(),
+    ));
+    out.push((
         "read_snapshot",
         json!({"program": "a/b", "kind": "scope", "name": "page", "version": 2, "form": "html"}),
         "snapshot show --program a/b --kind scope --name page --version 2 --form html".to_string(),

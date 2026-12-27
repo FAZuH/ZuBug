@@ -443,16 +443,27 @@ fn snapshot_subject(a: &Args) -> Result<&'static str, String> {
 fn save_snapshot(a: &Args) -> Result<Plan, String> {
     snapshot_subject(a)?;
     let not_stated = a.get("notStated").and_then(Value::as_bool).unwrap_or(false);
+    let login_wall = a.get("loginWall").and_then(Value::as_bool).unwrap_or(false);
     let has_payload = a.contains_key("file") || a.contains_key(PAYLOAD_READY);
     if not_stated && has_payload {
         return Err("pass `file` or `notStated`, not both".to_string());
     }
-    if !not_stated && !has_payload {
-        return Err("save_snapshot needs `file` (JSON {text, html}) or `notStated: true`".to_string());
+    if login_wall && (not_stated || has_payload) {
+        return Err("pass `loginWall` alone, not with `file` or `notStated`".to_string());
+    }
+    if !not_stated && !login_wall && !has_payload {
+        return Err(
+            "save_snapshot needs `file` (JSON {text, html}), `notStated: true` or `loginWall: true`"
+                .to_string(),
+        );
     }
     let mut args = take(a, &["program", "platform", "kind", "name", "source"]);
     if not_stated {
         args.insert("notStated".to_string(), json!(true));
+        return Ok(run("snapshot_save", args));
+    }
+    if login_wall {
+        args.insert("loginWall".to_string(), json!(true));
         return Ok(run("snapshot_save", args));
     }
     args.insert("payloadStdin".to_string(), json!(true));
@@ -897,8 +908,8 @@ static TOOLS: &[Tool] = &[
         |a| Ok(run("gc_register", a.clone()))),
 
     // Program snapshots (scout-only writes).
-    tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot from a browser-written {text, html} capture file, or mark a checked kind notStated when the page does not state it. Visible text required; HTML alone is refused. Over HTTP pass the file through zb mcp proxy, not a server path.",
-        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("source").req(), s("file").about("JSON capture file {text, html} under the workspace .scratch or cache work folder; the browser writes it with files.write and save_snapshot reads it on the hunting machine"), b("notStated").about("the page was checked and does not state this kind; stores no text or html")], save_snapshot),
+    tool("save_snapshot", PROGRAMS, WRITE, "Save a page snapshot from a browser-written {text, html} capture file, mark a checked kind notStated, or mark the latest version loginWall. Visible text required; HTML alone is refused. Over HTTP pass the file via zb mcp proxy, not a server path.",
+        &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("source").req(), s("file").about("JSON capture file {text, html} under the workspace .scratch or cache work folder; the browser writes it with files.write and save_snapshot reads it on the hunting machine"), b("notStated").about("the page was checked and does not state this kind; stores no text or html"), b("loginWall").about("mark the latest saved version as a login wall without changing its content")], save_snapshot),
     tool("fetch_snapshot", PROGRAMS, WRITE_OPEN, "Fetch a public page over HTTP on the server and save its text and HTML snapshot for a program or platform. A page with no visible text is refused; capture it in the browser. Logged-in pages use save_snapshot.",
         &[s("program"), s("platform"), e("kind", SNAPSHOT_KINDS).req().about(SNAPSHOT_KINDS_ABOUT), s("name").req(), s("url").req()], fetch_snapshot),
 
@@ -1405,6 +1416,9 @@ pub(crate) fn handle_call(
         {
             if args.get("notStated").and_then(Value::as_bool) == Some(true) {
                 return Err(invalid("pass `file` or `notStated`, not both"));
+            }
+            if args.get("loginWall").and_then(Value::as_bool) == Some(true) {
+                return Err(invalid("pass `file` or `loginWall`, not both"));
             }
             let roots = zb_core::snapshots::snapshot_payload_roots(
                 root.map(std::path::Path::new),
