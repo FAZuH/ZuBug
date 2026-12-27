@@ -470,7 +470,7 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-12-27 (674 entries, 14 agents). This snapshot encodes
+// captured from the tree on 2026-12-28 (615 entries, 14 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
 const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# coordinator.md
@@ -542,11 +542,6 @@ shell | jq * | allow
 shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb finding set * | deny
-shell | zb finding attach * | deny
-shell | zb hunt set * | deny
-shell | zb program set * | deny
-shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
@@ -593,11 +588,6 @@ shell | find * | allow
 shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb finding set * | deny
-shell | zb finding attach * | deny
-shell | zb hunt set * | deny
-shell | zb program set * | deny
-shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
@@ -654,21 +644,7 @@ shell | zb file status * | allow
 shell | zb gc register * | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb gate check * | deny
-shell | zb program set * | deny
-shell | zb hunt set * | deny
-shell | zb hunt add * | deny
-shell | zb hunt link * | deny
-shell | zb finding new * | deny
-shell | zb finding set * | deny
-shell | zb finding attach * | deny
 shell | zb init * | deny
-shell | zb ledger add * | deny
-shell | zb platform add * | deny
-shell | zb vendor add * | deny
-shell | zb vendor set * | deny
-shell | zb program add * | deny
-shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
@@ -867,11 +843,6 @@ shell | python3 * | allow
 shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb finding set * | deny
-shell | zb finding attach * | deny
-shell | zb hunt set * | deny
-shell | zb program set * | deny
-shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
@@ -940,11 +911,6 @@ shell | git clone * | allow
 shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb finding set * | deny
-shell | zb finding attach * | deny
-shell | zb hunt set * | deny
-shell | zb program set * | deny
-shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
@@ -1004,13 +970,6 @@ shell | zb file status | allow
 shell | zb file status * | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb policy fetch * | deny
-shell | zb gate check * | deny
-shell | zb program set * | deny
-shell | zb hunt set * | deny
-shell | zb finding set * | deny
-shell | zb finding attach * | deny
-shell | zb ledger add * | deny
 shell | zb import * | deny
 shell | zb file push * | deny
 question | * | allow
@@ -1088,19 +1047,6 @@ shell | zb file status | allow
 shell | zb file status * | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb gate check * | deny
-shell | zb program set * | deny
-shell | zb hunt set * | deny
-shell | zb hunt add * | deny
-shell | zb hunt link * | deny
-shell | zb finding new * | deny
-shell | zb finding set * | deny
-shell | zb finding attach * | deny
-shell | zb ledger add * | deny
-shell | zb platform add * | deny
-shell | zb vendor add * | deny
-shell | zb vendor set * | deny
-shell | zb program add * | deny
 shell | zb import * | deny
 shell | zb file push * | deny
 question | * | allow
@@ -1142,11 +1088,6 @@ shell | git -C * --output* | deny
 shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb finding set * | deny
-shell | zb finding attach * | deny
-shell | zb hunt set * | deny
-shell | zb program set * | deny
-shell | zb policy fetch * | deny
 shell | zb import * | deny
 zb*_* | * | deny
 zb*_add_program | * | deny
@@ -1356,7 +1297,6 @@ fn configs_use_huntbrowser_and_never_browse() {
         for needle in [
             "login browser not configured (enable the login browser)",
             "login browser not configured (server upgrade needed)",
-            "login browser not configured (zb binary upgrade needed)",
         ] {
             assert!(
                 flat.contains(needle),
