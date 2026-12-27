@@ -289,6 +289,20 @@ class Page {
     await sleep(80);
   }
 
+  async key(key, code, windowsVirtualKeyCode) {
+    await this.cdp.send(
+      "Input.dispatchKeyEvent",
+      { type: "keyDown", key, code, windowsVirtualKeyCode },
+      this.sessionId,
+    );
+    await this.cdp.send(
+      "Input.dispatchKeyEvent",
+      { type: "keyUp", key, code, windowsVirtualKeyCode },
+      this.sessionId,
+    );
+    await sleep(80);
+  }
+
   async fill(spec, value) {
     const filled = await this.eval((spec, value) => {
       const el = __locate(spec);
@@ -1026,14 +1040,32 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
           "healthy machine " + name,
         );
         expect(
-          await adminPage.isVisible({ selector: 'button[aria-label="Auto accept for ' + name + '"]' }),
-          "auto accept switch missing for " + name,
+          await adminPage.isVisible({ selector: 'button[aria-label="Configure ' + name + '"]' }),
+          "configure button missing for " + name,
         );
-        expect(
-          await adminPage.isVisible({ selector: 'button[aria-label="Excluded for ' + name + '"]' }),
-          "excluded switch missing for " + name,
-        );
+        const cardOnly = await adminPage.eval((name) => {
+          const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === name);
+          if (!article) return false;
+          return ![...article.querySelectorAll("button")].some((el) => {
+            const label = el.getAttribute("aria-label") || "";
+            return (
+              label.startsWith("Auto accept for ") ||
+              label.startsWith("Excluded for ") ||
+              label.startsWith("Model for ") ||
+              __text(el) === "Resume"
+            );
+          });
+        }, name);
+        expect(cardOnly, "card for " + name + " still shows controls");
       }
+      const cardText = await adminPage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-1");
+        return article ? __text(article) : "";
+      });
+      expect(
+        cardText.includes("checked in") && cardText.includes("zb ") && cardText.includes("coordinator, foreman"),
+        `hunt-box-1 card text=${cardText}`,
+      );
       const noCap = await adminPage.eval(() => {
         const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-2");
         return Boolean(article && __text(article).includes("no subagent cap"));
@@ -1044,26 +1076,47 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         return Boolean(article && __text(article).includes("no subagent cap"));
       });
       expect(!capped, "hunt-box-1 has a cap but shows no subagent cap");
+      const stoppedCard = await adminPage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-3");
+        return article ? __text(article) : "";
+      });
+      expect(stoppedCard.includes("model stopped working"), "hunt-box-3 card missing stop reason");
+      expect(!stoppedCard.includes("switch failed: model unavailable"), "hunt-box-3 card shows stop detail");
+      expect(!stoppedCard.includes("Resume"), "hunt-box-3 card shows Resume");
+
+      await adminPage.click({ selector: 'button[aria-label="Configure hunt-box-1"]' });
+      await adminPage.waitFor(
+        () => {
+          const dialog = document.querySelector('[role="dialog"]');
+          const title = dialog && dialog.querySelector('[data-slot="dialog-title"]');
+          return Boolean(dialog && __visible(dialog) && title && __text(title) === "hunt-box-1");
+        },
+        [],
+        "machine dialog hunt-box-1",
+      );
       expect(
-        await adminPage.isVisible({ selector: 'button[aria-label="Model for hunt-box-1"]' }),
-        "model picker missing for hunt-box-1",
+        await adminPage.isVisible({ selector: '[role="dialog"] button[aria-label="Model for hunt-box-1"]' }),
+        "dialog model picker missing for hunt-box-1",
+      );
+      expect(
+        await adminPage.isVisible({ selector: '[role="dialog"] button[aria-label="Auto accept for hunt-box-1"]' }),
+        "dialog auto accept switch missing for hunt-box-1",
+      );
+      expect(
+        await adminPage.isVisible({ selector: '[role="dialog"] button[aria-label="Excluded for hunt-box-1"]' }),
+        "dialog excluded switch missing for hunt-box-1",
       );
       const inUse = await adminPage.eval(() => {
-        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-1");
-        return Boolean(article && __text(article).includes("in use: example-provider/example-model-a"));
+        const dialog = document.querySelector('[role="dialog"]');
+        return Boolean(dialog && __text(dialog).includes("in use: example-provider/example-model-a"));
       });
-      expect(inUse, "hunt-box-1 missing model in use");
-      const stopped = await adminPage.eval(() => {
-        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-3");
-        return Boolean(
-          article &&
-            __text(article).includes("model stopped working") &&
-            __text(article).includes("switch failed: model unavailable") &&
-            [...article.querySelectorAll("button")].some((el) => __text(el) === "Resume"),
-        );
+      expect(inUse, "dialog missing model in use");
+      const noResume = await adminPage.eval(() => {
+        const dialog = document.querySelector('[role="dialog"]');
+        return Boolean(dialog && ![...dialog.querySelectorAll("button")].some((el) => __text(el) === "Resume"));
       });
-      expect(stopped, "hunt-box-3 missing stop reason, detail or Resume");
-      await adminPage.click({ selector: 'button[aria-label="Model for hunt-box-1"]' });
+      expect(noResume, "healthy machine dialog shows Resume");
+      await adminPage.click({ selector: '[role="dialog"] button[aria-label="Model for hunt-box-1"]' });
       await adminPage.waitFor(
         () => {
           const options = [...document.querySelectorAll('[role="option"]')].filter(__visible).map(__text);
@@ -1077,6 +1130,11 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         "model picker options",
       );
       await adminPage.click({ selector: '[role="option"]', text: "example-provider/example-model-b#high", exact: true });
+      await adminPage.waitFor(
+        () => !document.querySelector('[role="listbox"]'),
+        [],
+        "model dropdown closed after pick",
+      );
       await waitUntil(async () => {
         const res = await api("/api/machines");
         const machine = res.data.machines.find((item) => item.name === "hunt-box-1");
@@ -1090,23 +1148,40 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       }, "hunt-box-1 model saved");
       await adminPage.waitFor(
         () => {
-          const trigger = document.querySelector('button[aria-label="Model for hunt-box-1"]');
-          const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-1");
+          const dialog = document.querySelector('[role="dialog"]');
+          const trigger = dialog && dialog.querySelector('button[aria-label="Model for hunt-box-1"]');
           return Boolean(
-            trigger &&
+            dialog &&
+              trigger &&
               __text(trigger).includes("example-provider/example-model-b#high") &&
-              article &&
-              __text(article).includes("in use: example-provider/example-model-a"),
+              __text(dialog).includes("in use: example-provider/example-model-a"),
           );
         },
         [],
         "hunt-box-1 model picker and in use after save",
       );
-      return "3 healthy machine rows with switches, no subagent cap badge, model picker and stop";
+      await adminPage.key("Escape", "Escape", 27);
+      await adminPage.waitFor(() => !document.querySelector('[role="dialog"]'), [], "dialog closed with Esc");
+      await adminPage.waitFor(
+        () => document.activeElement?.getAttribute("aria-label") === "Configure hunt-box-1",
+        [],
+        "focus returned to Configure hunt-box-1",
+      );
+      return "3 machine cards with Configure, dialog model picker and in use, model saved, Esc closes and returns focus";
     });
 
     await step("machines_auto_accept", async () => {
-      const toggle = { selector: 'button[aria-label="Auto accept for hunt-box-1"]' };
+      await adminPage.click({ selector: 'button[aria-label="Configure hunt-box-1"]' });
+      await adminPage.waitFor(
+        () => {
+          const dialog = document.querySelector('[role="dialog"]');
+          const title = dialog && dialog.querySelector('[data-slot="dialog-title"]');
+          return Boolean(dialog && __visible(dialog) && title && __text(title) === "hunt-box-1");
+        },
+        [],
+        "machine dialog hunt-box-1",
+      );
+      const toggle = { selector: '[role="dialog"] button[aria-label="Auto accept for hunt-box-1"]' };
       await adminPage.click(toggle);
       await adminPage.waitFor(
         () => document.body.innerText.includes("Allow auto accept for hunt-box-1?"),
@@ -1115,7 +1190,7 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       );
       await adminPage.click({ selector: "button", text: "Turn on", exact: true });
       await adminPage.waitFor(
-        () => document.querySelector('button[aria-label="Auto accept for hunt-box-1"]')?.getAttribute("aria-checked") === "true",
+        () => document.querySelector('[role="dialog"] button[aria-label="Auto accept for hunt-box-1"]')?.getAttribute("aria-checked") === "true",
         [],
         "auto accept on",
       );
@@ -1126,7 +1201,7 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       }, "auto_accept true on server");
       await adminPage.click(toggle);
       await adminPage.waitFor(
-        () => document.querySelector('button[aria-label="Auto accept for hunt-box-1"]')?.getAttribute("aria-checked") === "false",
+        () => document.querySelector('[role="dialog"] button[aria-label="Auto accept for hunt-box-1"]')?.getAttribute("aria-checked") === "false",
         [],
         "auto accept off",
       );
@@ -1135,14 +1210,36 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         const machine = res.data.machines.find((item) => item.name === "hunt-box-1");
         return machine && machine.auto_accept === false;
       }, "auto_accept false on server");
-      return "auto accept on (confirm) then off";
+      await adminPage.click({ selector: '[data-slot="dialog-close"]' });
+      await adminPage.waitFor(() => !document.querySelector('[role="dialog"]'), [], "dialog closed with close button");
+      await adminPage.waitFor(
+        () => document.activeElement?.getAttribute("aria-label") === "Configure hunt-box-1",
+        [],
+        "focus returned to Configure hunt-box-1",
+      );
+      return "auto accept on (confirm) then off in dialog, close button returns focus";
     });
 
     await step("machines_excluded", async () => {
-      const toggle = { selector: 'button[aria-label="Excluded for hunt-box-3"]' };
+      await adminPage.click({ selector: 'button[aria-label="Configure hunt-box-3"]' });
+      await adminPage.waitFor(
+        () => {
+          const dialog = document.querySelector('[role="dialog"]');
+          return Boolean(
+            dialog &&
+              __visible(dialog) &&
+              __text(dialog).includes("model stopped working") &&
+              __text(dialog).includes("switch failed: model unavailable") &&
+              [...dialog.querySelectorAll("button")].some((el) => __text(el) === "Resume"),
+          );
+        },
+        [],
+        "machine dialog hunt-box-3 stop",
+      );
+      const toggle = { selector: '[role="dialog"] button[aria-label="Excluded for hunt-box-3"]' };
       await adminPage.click(toggle);
       await adminPage.waitFor(
-        () => document.querySelector('button[aria-label="Excluded for hunt-box-3"]')?.getAttribute("aria-checked") === "true",
+        () => document.querySelector('[role="dialog"] button[aria-label="Excluded for hunt-box-3"]')?.getAttribute("aria-checked") === "true",
         [],
         "excluded on",
       );
@@ -1153,7 +1250,7 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       }, "excluded true on server");
       await adminPage.click(toggle);
       await adminPage.waitFor(
-        () => document.querySelector('button[aria-label="Excluded for hunt-box-3"]')?.getAttribute("aria-checked") === "false",
+        () => document.querySelector('[role="dialog"] button[aria-label="Excluded for hunt-box-3"]')?.getAttribute("aria-checked") === "false",
         [],
         "excluded off",
       );
@@ -1162,7 +1259,14 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         const machine = res.data.machines.find((item) => item.name === "hunt-box-3");
         return machine && machine.excluded === false;
       }, "excluded false on server");
-      return "excluded on then off";
+      await adminPage.key("Escape", "Escape", 27);
+      await adminPage.waitFor(() => !document.querySelector('[role="dialog"]'), [], "dialog closed");
+      await adminPage.waitFor(
+        () => document.activeElement?.getAttribute("aria-label") === "Configure hunt-box-3",
+        [],
+        "focus returned to Configure hunt-box-3",
+      );
+      return "excluded on then off in stopped machine dialog, stop detail and Resume shown";
     });
 
     const requests = {
@@ -1517,19 +1621,97 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       });
       expect(noCap, "phone hunt-box-2 missing no subagent cap badge");
       expect(
-        await phonePage.isVisible({ selector: 'button[aria-label="Model for hunt-box-1"]' }),
-        "phone model picker missing for hunt-box-1",
+        await phonePage.isVisible({ selector: 'button[aria-label="Configure hunt-box-1"]' }),
+        "phone configure button missing for hunt-box-1",
       );
-      const stopped = await phonePage.eval(() => {
-        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-3");
-        return Boolean(
-          article &&
-            __text(article).includes("model stopped working") &&
-            [...article.querySelectorAll("button")].some((el) => __text(el) === "Resume"),
-        );
+      const cardOnly = await phonePage.eval(() => {
+        const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-1");
+        if (!article) return false;
+        return ![...article.querySelectorAll("button")].some((el) => {
+          const label = el.getAttribute("aria-label") || "";
+          return (
+            label.startsWith("Auto accept for ") ||
+            label.startsWith("Excluded for ") ||
+            label.startsWith("Model for ") ||
+            __text(el) === "Resume"
+          );
+        });
       });
-      expect(stopped, "phone hunt-box-3 missing stop reason or Resume");
-      await phonePage.click({ cardText: "hunt-box-3", selector: "button", text: "Resume", exact: true });
+      expect(cardOnly, "phone card still shows controls");
+
+      await phonePage.click({ selector: 'button[aria-label="Configure hunt-box-1"]' });
+      await phonePage.waitFor(
+        () => {
+          const dialog = document.querySelector('[role="dialog"]');
+          const title = dialog && dialog.querySelector('[data-slot="dialog-title"]');
+          return Boolean(dialog && __visible(dialog) && title && __text(title) === "hunt-box-1");
+        },
+        [],
+        "phone machine dialog hunt-box-1",
+      );
+      expect(
+        await phonePage.isVisible({ selector: '[role="dialog"] button[aria-label="Model for hunt-box-1"]' }),
+        "phone dialog model picker missing for hunt-box-1",
+      );
+      expect(
+        await phonePage.isVisible({ selector: '[role="dialog"] button[aria-label="Auto accept for hunt-box-1"]' }),
+        "phone dialog auto accept switch missing for hunt-box-1",
+      );
+      expect(
+        await phonePage.isVisible({ selector: '[role="dialog"] button[aria-label="Excluded for hunt-box-1"]' }),
+        "phone dialog excluded switch missing for hunt-box-1",
+      );
+      await phonePage.click({ selector: '[role="dialog"] button[aria-label="Model for hunt-box-1"]' });
+      await phonePage.waitFor(
+        () => {
+          const options = [...document.querySelectorAll('[role="option"]')].filter(__visible);
+          return (
+            options.length >= 3 &&
+            options.every((el) => {
+              const rect = el.getBoundingClientRect();
+              return rect.left >= 0 && rect.right <= window.innerWidth + 1;
+            })
+          );
+        },
+        [],
+        "phone model options inside dialog",
+      );
+      await phonePage.key("Escape", "Escape", 27);
+      await phonePage.waitFor(
+        () => [...document.querySelectorAll('[role="option"]')].filter(__visible).length === 0,
+        [],
+        "phone model dropdown closed",
+      );
+      await phonePage.waitFor(
+        () => Boolean(document.querySelector('[role="dialog"]')),
+        [],
+        "phone dialog still open after dropdown Escape",
+      );
+      const dialogLayout = await assertNoSideScroll(phonePage, "phone machines dialog");
+      await phonePage.click({ selector: '[data-slot="dialog-close"]' });
+      await phonePage.waitFor(() => !document.querySelector('[role="dialog"]'), [], "phone dialog closed");
+      await phonePage.waitFor(
+        () => document.activeElement?.getAttribute("aria-label") === "Configure hunt-box-1",
+        [],
+        "phone focus returned to Configure hunt-box-1",
+      );
+
+      await phonePage.click({ selector: 'button[aria-label="Configure hunt-box-3"]' });
+      await phonePage.waitFor(
+        () => {
+          const dialog = document.querySelector('[role="dialog"]');
+          return Boolean(
+            dialog &&
+              __visible(dialog) &&
+              __text(dialog).includes("model stopped working") &&
+              __text(dialog).includes("switch failed: model unavailable") &&
+              [...dialog.querySelectorAll("button")].some((el) => __text(el) === "Resume"),
+          );
+        },
+        [],
+        "phone machine dialog hunt-box-3 stop",
+      );
+      await phonePage.click({ selector: '[role="dialog"] button', text: "Resume", exact: true });
       await waitUntil(async () => {
         const res = await api("/api/machines");
         const machine = res.data.machines.find((item) => item.name === "hunt-box-3");
@@ -1537,14 +1719,24 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
       }, "hunt-box-3 resumed");
       await phonePage.waitFor(
         () => {
+          const dialog = document.querySelector('[role="dialog"]');
+          return Boolean(dialog && !__text(dialog).includes("model stopped working"));
+        },
+        [],
+        "phone hunt-box-3 stop cleared in dialog",
+      );
+      await phonePage.click({ selector: '[data-slot="dialog-close"]' });
+      await phonePage.waitFor(() => !document.querySelector('[role="dialog"]'), [], "phone dialog closed after resume");
+      await phonePage.waitFor(
+        () => {
           const article = [...document.querySelectorAll("article")].find((el) => el.getAttribute("aria-label") === "hunt-box-3");
           return Boolean(article && !__text(article).includes("model stopped working"));
         },
         [],
-        "phone hunt-box-3 stop cleared",
+        "phone hunt-box-3 stop cleared on card",
       );
       const layout = await assertNoSideScroll(phonePage, "phone machines");
-      return layout;
+      return `${dialogLayout}; ${layout}`;
     });
 
     await step("phone_permissions", async () => {
