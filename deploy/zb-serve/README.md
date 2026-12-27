@@ -1,11 +1,12 @@
 # zb-serve deployment
 
-`compose.yaml` runs five containers by default:
+`compose.yaml` runs six containers by default:
 
 - `zb-serve` runs `zb serve`.
 - `board` runs the Agent Board (`board/`, `@vercel/board`) at `/board/`.
-- `huntbrowser` runs Playwright MCP with Chromium (`huntbrowser/`) at
-  `/huntbrowser/`.
+- `huntbrowser` runs Playwright MCP with Chromium (`huntbrowser/`).
+- `huntbrowser-relay` (`huntbrowser-relay/`) gives each OpenCode session its
+  own Playwright MCP session and browser context at `/huntbrowser/`.
 - `egress-proxy` runs the filtering forward proxy (`egress-proxy/`) that is
   `huntbrowser`'s and `login-browser`'s only way out.
 - `proxy` (`proxy/`, Caddy with its `Caddyfile` inside) holds the only published
@@ -22,8 +23,9 @@ Chromium for `zb snapshot fetch --login` and the remote view at
 The `zb-serve` image alone still works without the others. It then has no
 board, no clean browser, and nothing serves `/memory/` unless the proxy is
 running; with the proxy but no optmem, the proxy answers `/memory/` with `502`.
-With the proxy but no `huntbrowser`, `/huntbrowser/` answers `502`; with the
-proxy but no `login-browser`, `/login-browser/` answers `502`.
+With the proxy but no `huntbrowser-relay` or `huntbrowser`, `/huntbrowser/`
+answers `502`; with the proxy but no `login-browser`, `/login-browser/` answers
+`502`.
 
 The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
 web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`), plugin routes
@@ -94,6 +96,8 @@ regardless of the host shell:
 | `ZB_SERVE_OPTMEM_ALLOWED_HOST` | `OPTMEM_ALLOWED_HOST` (optmem) | empty (add the public Host behind the proxy) |
 | `ZB_SERVE_OPTMEM_UPSTREAM` | `ZB_OPTMEM_UPSTREAM` (proxy) | `optmem:8787` |
 | `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` | `HUNTBROWSER_ALLOWED_HOST` (huntbrowser) | empty (add the public Host behind the proxy) |
+| `ZB_SERVE_HUNTBROWSER_RELAY_IDLE_MS` | `HUNTBROWSER_RELAY_IDLE_MS` (huntbrowser-relay) | `900000` (15 minutes) |
+| `ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS` | `HUNTBROWSER_RELAY_MAX_CONTEXTS` (huntbrowser-relay) | `8` |
 | `ZB_SERVE_LOGIN_BROWSER_CDP_URL` | `ZB_LOGIN_BROWSER_CDP_URL` (zb-serve) | `http://login-browser:9223` |
 | `ZB_SERVE_LOGIN_BROWSER_HOSTS` | `ZB_LOGIN_BROWSER_HOSTS` (zb-serve) | empty (comma-separated allowlist; empty refuses every login capture) |
 
@@ -107,8 +111,8 @@ message.
 
 `ZB_SERVE_IMAGE_TAG` (default `dev`) selects the Compose image tags
 `zb-serve:<tag>`, `zb-board:<tag>`, `zb-proxy:<tag>`, `zb-huntbrowser:<tag>`,
-`zb-egress-proxy:<tag>` and `zb-login-browser:<tag>` and is not passed into the
-containers.
+`zb-huntbrowser-relay:<tag>`, `zb-egress-proxy:<tag>` and
+`zb-login-browser:<tag>` and is not passed into the containers.
 `ZB_SERVE_BIND` (default `127.0.0.1`) selects only the host publish address;
 the published host port is `${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}`.
 The named volume `data` is mounted at `ZUBUG_DATA`
@@ -154,12 +158,13 @@ this build.
 
 ## Your own compose file
 
-A release publishes six images. Always run all six at the same version:
+A release publishes seven images. Always run all seven at the same version:
 
 - `ghcr.io/fazuh/zubug-serve`
 - `ghcr.io/fazuh/zubug-board`
 - `ghcr.io/fazuh/zubug-proxy`
 - `ghcr.io/fazuh/zubug-huntbrowser`
+- `ghcr.io/fazuh/zubug-huntbrowser-relay`
 - `ghcr.io/fazuh/zubug-egress-proxy`
 - `ghcr.io/fazuh/zubug-login-browser`
 
@@ -167,14 +172,16 @@ A release publishes six images. Always run all six at the same version:
 |---|---|---|---|
 | `zb-serve` | as described above | `data` at `/data` | no published port; listens on `0.0.0.0` |
 | `board` | none | `board-data` at `/data`, `board-socket` at `/run/board` | `network_mode: none` |
-| `huntbrowser` | `HUNTBROWSER_ALLOWED_HOST` (the public Host behind the proxy) | none | `huntbrowser-proxy` and `huntbrowser-egress` only; no published port |
+| `huntbrowser` | `HUNTBROWSER_ALLOWED_HOST` (the public Host behind the proxy) | none | `huntbrowser-relay` and `huntbrowser-egress` only; no published port |
+| `huntbrowser-relay` | `HUNTBROWSER_URL`, `HUNTBROWSER_RELAY_PORT`, `HUNTBROWSER_RELAY_IDLE_MS`, `HUNTBROWSER_RELAY_MAX_CONTEXTS` | none | `huntbrowser-proxy` and `huntbrowser-relay` only; no published port |
 | `egress-proxy` | none | none | `huntbrowser-egress`, `login-egress` and `egress`; no published port |
 | `login-browser` | `ZB_LOGIN_BROWSER_HOSTS` on `zb-serve` (the allowlist) | `login-profile` at `/config` | `login-cdp`, `login-view` and `login-egress` only; no published port |
-| `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve`, `huntbrowser` and `login-browser` |
+| `proxy` | `PROXY_PORT` (default `7700`), `ZB_UPSTREAM` (default `zb-serve:7700`) | `board-socket` at `/run/board` | the only published port; on a network with `zb-serve`, `huntbrowser-relay` and `login-browser` |
 
 A backup has to include the new volume `board-data`, `login-profile` when the
 optional login browser is enabled, and `optmem-data` when the optional OptMem
-service is enabled, see below. `huntbrowser` and `egress-proxy` keep no data.
+service is enabled, see below. `huntbrowser`, `huntbrowser-relay` and
+`egress-proxy` keep no data.
 
 Add these services to a file that has `zb-serve`, remove the `ports` of
 `zb-serve`, and set `ZUBUG_VERSION` to the release and `ZUBUG_HOST` to the
@@ -219,9 +226,9 @@ services:
     environment:
       HUNTBROWSER_ALLOWED_HOST: ${ZUBUG_HOST:?set the public host}
     networks:
-      - huntbrowser-proxy
+      - huntbrowser-relay
       - huntbrowser-egress
-    mem_limit: 768m
+    mem_limit: 3g
     pids_limit: 512
     shm_size: 512m
     healthcheck:
@@ -234,6 +241,29 @@ services:
             .connect(8931, "127.0.0.1")
             .on("connect", () => process.exit(0))
             .on("error", () => process.exit(1))
+
+  huntbrowser-relay:
+    image: ghcr.io/fazuh/zubug-huntbrowser-relay:${ZUBUG_VERSION:?set the release version}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HUNTBROWSER_URL: http://huntbrowser:8931/mcp
+      HUNTBROWSER_RELAY_PORT: "8932"
+      HUNTBROWSER_RELAY_IDLE_MS: "900000"
+      HUNTBROWSER_RELAY_MAX_CONTEXTS: "8"
+    networks:
+      - huntbrowser-proxy
+      - huntbrowser-relay
+    mem_limit: 128m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8932/healthz"]
 
   egress-proxy:
     image: ghcr.io/fazuh/zubug-egress-proxy:${ZUBUG_VERSION:?set the release version}
@@ -289,6 +319,11 @@ networks:
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
       com.docker.network.bridge.gateway_mode_ipv6: isolated
+  huntbrowser-relay:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
   huntbrowser-egress:
     internal: true
     driver_opts:
@@ -305,9 +340,10 @@ The internal networks need Docker Engine 28.0 or newer (`gateway_mode_*:
 isolated`). The browser's only egress is `egress-proxy` over
 `huntbrowser-egress`: it reaches the internet only through that filtering
 proxy, and has no direct route to the internet, private networks, the host,
-`zb-serve`, `board` or `proxy`. A process in the `huntbrowser` container can
-also reach `proxy` (Caddy) on `huntbrowser-proxy`; it has no direct route to
-`zb-serve`, `board`, the host or the internet.
+`zb-serve`, `board` or `proxy`. Only `huntbrowser-relay` reaches `huntbrowser`
+over `huntbrowser-relay`; the relay reaches `proxy` (Caddy) on
+`huntbrowser-proxy` and has no direct route to `zb-serve`, `board`, the host or
+the internet.
 
 To enable optional agent memory, also copy the `optmem` service and
 `optmem-data` volume from `compose.yaml`, build `zb-optmem` locally from
@@ -583,9 +619,10 @@ and does not set `block-ended`.
 
 ## The clean browser
 
-`huntbrowser` is a headless Chromium driven by Playwright MCP at
-`/huntbrowser/`. `proxy` asks `zb serve` (`GET /api/auth/check`) before it
-passes a request on, the same check `/board/` uses:
+`huntbrowser` is a headless Chromium driven by Playwright MCP, reached only
+through `huntbrowser-relay` at `/huntbrowser/`. `proxy` asks `zb serve`
+(`GET /api/auth/check`) before it passes a request on, the same check `/board/`
+uses:
 
 | Caller | May |
 |---|---|
@@ -595,22 +632,36 @@ passes a request on, the same check `/board/` uses:
 | neither | nothing: `401` |
 
 `proxy` strips `Authorization` and `Cookie` before the request reaches
-`huntbrowser`, so the browser never sees the ZuBug token or cookie. Set
-`ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` to the public `Host` value clients and the
-proxy send (for example `zubug.example.test`) or Playwright MCP answers `403`
-to the host check.
+`huntbrowser-relay`, so the relay and browser never see the ZuBug token or
+cookie. Set `ZB_SERVE_HUNTBROWSER_ALLOWED_HOST` to the public `Host` value
+clients and the proxy send (for example `zubug.example.test`) or Playwright MCP
+answers `403` to the host check.
 
-`huntbrowser` is attached only to the internal networks `huntbrowser-proxy`
-(with `proxy`) and `huntbrowser-egress` (with `egress-proxy`). It has no
-published port and no host mount. The browser itself reaches only
+`huntbrowser-relay` keeps one upstream Playwright MCP session, and so one
+browser context, per OpenCode session ID carried in
+`_meta["ai.opencode/sessionID"]` on `tools/call`. OpenCode pools one MCP
+connection per folder, so without the relay every session in a folder shares
+one browser context. A call with a missing or malformed session ID is refused;
+there is no shared fallback. The session ID is correlation only, not
+authentication, and is never logged. `browser_run_code_unsafe` is not listed
+and is refused. A context closes after 15 minutes idle
+(`ZB_SERVE_HUNTBROWSER_RELAY_IDLE_MS`, default `900000`). At most 8 contexts
+run at once (`ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS`, default `8`): a new
+session evicts the least recently used idle context, a busy context is never
+closed, and when all 8 are busy the call is refused with a message saying the
+relay ran out of browser contexts. The next call after a context closes says
+its earlier pages and cookies are gone.
+
+`huntbrowser` is attached only to the internal networks `huntbrowser-relay`
+(with `huntbrowser-relay`) and `huntbrowser-egress` (with `egress-proxy`). It
+has no published port and no host mount. The browser itself reaches only
 `egress-proxy`: Playwright sends all browser traffic through it, and
 `egress-proxy` denies private destinations, so the browser reaches the
 internet only through that filtering proxy and has no direct route to private
-networks, the host, `zb-serve`, `board` or `proxy`. Any process in the
-`huntbrowser` container can also reach `proxy` (Caddy) on `huntbrowser-proxy`;
-Caddy answers `/api/health` publicly and `401`/`403` for every other path
-without credentials. It has no direct route to `zb-serve`, `board`, the host
-or the internet.
+networks, the host, `zb-serve`, `board` or `proxy`. `huntbrowser-relay` is
+attached only to `huntbrowser-proxy` (with `proxy`) and `huntbrowser-relay`
+(with `huntbrowser`); it is the only ingress to `huntbrowser` and has no direct
+route to `zb-serve`, `board`, the host or the internet.
 
 `egress-proxy` is a filtering forward proxy that resolves the target hostname,
 checks every resolved address, and connects to the checked IP (no re-resolve).
@@ -620,12 +671,18 @@ IPv4-compatible, NAT64, Teredo and 6to4 forms), and allows only TCP 80 and
 443; UDP and QUIC cannot leave. DNS rebinding and hostname tricks do not
 bypass it.
 
-Each MCP HTTP session gets its own browser context (`--isolated`), so two
-agent sessions do not share cookies or storage. The browser is headless with
-`--no-sandbox`, `--disable-dev-shm-usage` and `--disable-quic`; the container
-is read-only with `/tmp` as tmpfs, `cap_drop: ALL`,
-`no-new-privileges:true`, `mem_limit: 768m`, `pids_limit: 512` and
-`shm_size: 512m`. `egress-proxy` has `mem_limit: 128m` and `pids_limit: 128`.
+Each upstream MCP session gets its own browser context (`--isolated`), so two
+agent sessions do not share cookies or storage. Measured memory for Chromium
+contexts in the `huntbrowser` container: about 237 MiB for one context, 275 MiB
+for two, 363 MiB for four, 553 MiB for eight simple pages, and 1.15 GiB steady
+(1.97 GiB peak) for eight heavy pages of 2000 rows by 200 characters. The
+default limit of 8 contexts fits `mem_limit: 3g`; 768m was OOM-killed at eight
+heavy contexts. The browser is headless with `--no-sandbox`,
+`--disable-dev-shm-usage` and `--disable-quic`; the container is read-only with
+`/tmp` as tmpfs, `cap_drop: ALL`, `no-new-privileges:true`, `mem_limit: 3g`,
+`pids_limit: 512` and `shm_size: 512m`. `huntbrowser-relay` has
+`mem_limit: 128m` and `pids_limit: 128`; `egress-proxy` has `mem_limit: 128m`
+and `pids_limit: 128`.
 
 On a hunting machine, configure the `huntbrowser` MCP entry with the same
 ZuBug server token used by `zb mcp connect --http` / `zb mcp proxy`:
@@ -633,8 +690,8 @@ ZuBug server token used by `zb mcp connect --http` / `zb mcp proxy`:
     http://<public-host>/huntbrowser/mcp
 
 with `Authorization: Bearer {file:<token>}` and `oauth: false`. No new token
-is needed. If `huntbrowser` is down, `/huntbrowser/` answers `502`; if
-`egress-proxy` is down, the browser cannot reach any site.
+is needed. If `huntbrowser-relay` or `huntbrowser` is down, `/huntbrowser/`
+answers `502`; if `egress-proxy` is down, the browser cannot reach any site.
 
 ## The login browser
 
@@ -806,8 +863,8 @@ reports the schema as behind and `/api/agents` cannot read the table.
 
 To go back to a version without the board or the clean browser, run
 `docker compose down` before you check out the old files, so that `proxy`
-frees the port. The `board-data` volume stays; `huntbrowser` and
-`egress-proxy` keep no data.
+frees the port. The `board-data` volume stays; `huntbrowser`,
+`huntbrowser-relay` and `egress-proxy` keep no data.
 
 Stop the container (`docker compose down`, keep the volume) and restart
 the previous `zb serve` with the same root and token file (and any
@@ -845,20 +902,21 @@ binary ignores.
 - Only `proxy` publishes a port. `board` has no network; `board` and `proxy`
   share the volume `board-socket`.
 - `huntbrowser` listens on `8931` inside the compose network only, on the
-  internal networks `huntbrowser-proxy` and `huntbrowser-egress`; `proxy`
-  exposes `/huntbrowser/*` to `huntbrowser:8931` after `/api/auth/check` and
-  strips `Authorization` and `Cookie`. The browser's only egress is
-  `egress-proxy`; a process in the container can also reach `proxy` on
-  `huntbrowser-proxy` (public `/api/health`, `401`/`403` elsewhere without
-  credentials). `egress-proxy` listens on `3128` on `huntbrowser-egress` and
-  `egress`; it denies private, CGNAT, loopback, link-local, host/gateway,
-  unspecified, multicast and non-global IPv6 destinations (including
-  IPv4-embedding forms) and allows only TCP 80/443. Neither publishes a port
-  or mounts a volume.
+  internal networks `huntbrowser-relay` and `huntbrowser-egress`.
+  `huntbrowser-relay` listens on `8932` on `huntbrowser-proxy` and
+  `huntbrowser-relay`; `proxy` exposes `/huntbrowser/*` to
+  `huntbrowser-relay:8932` after `/api/auth/check` and strips `Authorization`
+  and `Cookie`. Only `huntbrowser-relay` reaches `huntbrowser`; the relay
+  reaches `proxy` on `huntbrowser-proxy` (public `/api/health`, `401`/`403`
+  elsewhere without credentials). The browser's only egress is `egress-proxy`.
+  `egress-proxy` listens on `3128` on `huntbrowser-egress` and `egress`; it
+  denies private, CGNAT, loopback, link-local, host/gateway, unspecified,
+  multicast and non-global IPv6 destinations (including IPv4-embedding forms)
+  and allows only TCP 80/443. None publishes a port or mounts a volume.
 - Healthchecks of `board` (`/healthz`, inside the container), `huntbrowser`
-  (TCP connect to `127.0.0.1:8931`), `egress-proxy` (`/healthz` on
-  `127.0.0.1:3128`) and `proxy` (`/api/health` through itself, so it also
-  needs `zb-serve`).
+  (TCP connect to `127.0.0.1:8931`), `huntbrowser-relay` (`/healthz` on
+  `127.0.0.1:8932`), `egress-proxy` (`/healthz` on `127.0.0.1:3128`) and
+  `proxy` (`/api/health` through itself, so it also needs `zb-serve`).
 - Healthcheck of `zb-serve`: authenticated MCP protocol probe (`initialize` with
   `zb_api.protocol=1`, requiring HTTP 200 and `Mcp-Session-Id`, then DELETE
   cleanup) using the resolved token file and port from env; protocol-only,
