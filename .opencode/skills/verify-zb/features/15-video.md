@@ -28,20 +28,9 @@ Preconditions:
 - `ffmpeg`, `ffprobe`, `Xvfb`, `xterm`, `xdotool`, `xsetroot` and `tesseract` are on `PATH` (check with `command -v`). If a tool is missing, report the affected sub-feature as unreachable with the missing tool name.
 - All fixtures live under `$RUN/instance/video`; the run store is not needed for the media checks.
 
-- **Plan check.** Write `$RUN/instance/video/plan.txt`:
+- **Plan check.** Write `$RUN/instance/video/plan.txt` with `printf 'size 640x360\npane attacker left\npane victim right\nprompt attacker $ \nprompt victim $ \nrun attacker echo hello\n' > "$RUN/instance/video/plan.txt"` (the space after `$` is the literal prompt; `split_word` trims only leading whitespace, `crates/core/src/video.rs:98-103,271`). Run `scripts/control-zb zb "$RUN" -- video record --check "$RUN/instance/video/plan.txt"`. Exit code `0`; stdout has `frame 640x360, font 14px monospace`, `pane attacker 320x360+0+0`, `pane victim 320x360+320+0`, `coverage: 230400 of 230400 px`, `steps: 0 setup, 1 run, 0 send, 0 pause` and `plan ok`. The explicit `prompt ... $ ` lines keep the prompt at 2 columns: the default `attacker@lab:\W$ ` prompt reserves 16 columns for an unknown directory, which alone exceeds a 320px pane's 24 columns and makes every on-camera line wrap.
 
-```text
-size 640x360
-pane attacker left
-pane victim right
-prompt attacker $ 
-prompt victim $ 
-run attacker echo hello
-```
-
-Run `scripts/control-zb zb "$RUN" -- video record --check "$RUN/instance/video/plan.txt"`. Exit code `0`; stdout has `frame 640x360, font 14px monospace`, `pane attacker 320x360+0+0`, `pane victim 320x360+320+0`, `coverage: 230400 of 230400 px`, `steps: 0 setup, 1 run, 0 send, 0 pause` and `plan ok`. The explicit `prompt ... $ ` lines keep the prompt at 2 columns: the default `attacker@lab:\W$ ` prompt reserves 16 columns for an unknown directory, which alone exceeds a 320px pane's 24 columns and makes every on-camera line wrap.
-
-- **Bad plan.** Write `$RUN/instance/video/bad.txt` with only `pane attacker left` and `run attacker echo hello`. Run `scripts/control-zb zb "$RUN" -- video record --check "$RUN/instance/video/bad.txt"`. Exit code `1`; stderr says the panes must tile the frame exactly. A plan whose typed line is wider than its pane (for example the same plan without the `prompt` lines) also exits `1` with `typed lines wrap`.
+- **Bad plan.** Write `$RUN/instance/video/bad.txt` with only `pane attacker left` and `run attacker echo hello`. Run `scripts/control-zb zb "$RUN" -- video record --check "$RUN/instance/video/bad.txt"`. Exit code `1`; stderr says the panes must tile the frame exactly. A plan whose typed line is wider than its pane (for example the same plan without the `prompt` lines) also exits `1` with `typed lines wrap`. A plan with only `setup` steps exits `1` with `plan has no on-camera step`. `scripts/control-zb zb "$RUN" -- video record --check --dry-run "$RUN/instance/video/plan.txt"` exits `2` with `--check and --dry-run are mutually exclusive`. A plan with `pane attacker full sh` and `run attacker echo hello` exits `0` and prints `warning: pane attacker uses its own shell command; without 'shared' its account must write <out-dir>/state`.
 
 - **Dry run.** Create the output directory first (`mkdir -p "$RUN/instance/video/dry"`; `video record` refuses a missing out-dir with `output directory not found`). Run `scripts/control-zb zb "$RUN" -- video record --dry-run "$RUN/instance/video/plan.txt" "$RUN/instance/video/dry"`. Exit code `0`; stdout ends `dry run done: .../still-start.png .../still-end.png`; both PNGs exist and neither `raw.mp4` nor `final.mp4` exists.
 

@@ -4,7 +4,7 @@ An operator packages a finding's `.scratch/evidence/` directory into a determini
 
 ## Sub-features
 
-- `evidence-package` builds `.scratch/<slug>-evidence.zip` and `.scratch/<slug>-evidence.zip.sha256` from `<finding>/.scratch/evidence/`; prints the sidecar line and byte count; is deterministic across mtimes; refuses a missing evidence directory, newline/CR filenames, links out of the finding and oversized bundles.
+- `evidence-package` builds `.scratch/<slug>-evidence.zip` and `.scratch/<slug>-evidence.zip.sha256` from `<finding>/.scratch/evidence/`; prints the sidecar line and byte count; is deterministic across mtimes; refuses a missing evidence directory, newline/CR filenames and links out of the finding. The CLI passes `limit: None` (`crates/core/src/evidence.rs:872-878`), so it has no bundle size cap; only the server's `evidence-zip` route passes `Some(MAX_FILE_BYTES)` (256 MiB, `crates/server/src/review.rs:1071`).
 - `evidence-check` verifies the sidecar hash, `SHA256SUMS.txt` against the evidence directory, and rebuilt-bytes equality; exits 0 with `OK: <zip> sha256:<hash> bytes:<n>`; fails on tampered evidence, a stale sidecar, a missing zip, a missing `SHA256SUMS.txt` entry or a legacy deflate entry (naming `zb evidence package <finding>` as the remedy).
 
 ## How to get to it (user POV)
@@ -41,7 +41,7 @@ Preconditions:
 ## Gotchas
 
 - The zip is stored-entry only (method 0), deterministic across mtimes, and contains `SHA256SUMS.txt` plus `evidence/<relative path>` entries. A legacy deflate bundle fails `check`; the remedy is `zb evidence package <finding>`, which changes the recorded hashes.
-- `evidence package` refuses a missing `.scratch/evidence/` directory, a filename containing a newline or CR, a `.scratch` or evidence folder that is a link out of the finding, and a bundle over the size limit. Links inside the evidence folder are skipped.
+- `evidence package` refuses a missing `.scratch/evidence/` directory, a filename containing a newline or CR, and a `.scratch` or evidence folder that is a link out of the finding. It does not enforce a bundle size limit: `cmd_evidence_package` passes `limit: None` (`crates/core/src/evidence.rs:872-878`), and `check_zip_limit` only enforces `Some(limit)` (`:627-632`). Links inside the evidence folder are skipped.
 - `evidence check` requires both the zip and its `.sha256` sidecar; a missing zip or sidecar is an error, not a pass. It compares the sidecar hash, the `SHA256SUMS.txt` entry against the current evidence directory, and the rebuilt zip bytes against the stored zip, so any evidence change after packaging fails as stale.
 - The zip path is `.scratch/<slug>-evidence.zip` and the sidecar is `.scratch/<slug>-evidence.zip.sha256`; the sidecar line is `<sha256>  <absolute zip path>`. Use the full `platform/handle/slug` ref when the store has more than one finding with the same slug.
-- `zb evidence package` and `zb evidence check` are CLI-only operator commands; the server's `POST /api/findings/<platform>/<handle>/<slug>/evidence-zip` rebuild route is covered by feature 07.
+- `zb evidence package` and `zb evidence check` are CLI-only operator commands; the server's `POST /api/findings/<platform>/<handle>/<slug>/evidence-zip` rebuild route is not covered by feature 07 or this feature.
