@@ -3,10 +3,23 @@ import { asRecord } from "../json.js"
 
 export type Mode = "warn" | "soft" | "force"
 
+export interface ModelRef {
+  providerID: string
+  id: string
+  variant?: string
+}
+
+export interface ModelError {
+  id: string
+  reason: "model" | "quota"
+  detail: string
+}
+
 export interface Stop {
   scope: "fleet" | "machine"
-  cause: "admin" | "budget"
+  cause: "admin" | "budget" | "model" | "quota"
   budget?: string
+  machine?: string
   mode: Mode
   since?: string
   interrupt: boolean
@@ -80,7 +93,9 @@ export interface CheckIn {
   sessions: SessionReport[]
   slots: string[]
   findings: string[]
-  quota_wait_until: null
+  models: ModelRef[]
+  current_model: ModelRef | null
+  model_error: ModelError | null
   warnings: Warning[]
   applied: string[]
 }
@@ -108,6 +123,8 @@ export interface Answer {
   goneSlots: string[]
   openRequests: OpenRequest[]
   decisions: Decision[]
+  /** Absent when the server does not support the per-machine model. */
+  model?: ModelRef | null
 }
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined)
@@ -140,14 +157,42 @@ export function parseCampaign(raw: unknown): Campaign | undefined {
   }
 }
 
+export function parseModelRef(raw: unknown): ModelRef | undefined {
+  const record = asRecord(raw)
+  const providerID = text(record?.providerID)
+  const id = text(record?.id)
+  if (!record || !providerID || !id) return undefined
+  const variant = text(record.variant)
+  return { providerID, id, ...(variant ? { variant } : {}) }
+}
+
+export function parseModelError(raw: unknown): ModelError | undefined {
+  const record = asRecord(raw)
+  const id = text(record?.id)
+  const reason = record?.reason
+  const detail = typeof record?.detail === "string" ? record.detail : undefined
+  if (!record || !id || (reason !== "model" && reason !== "quota") || detail === undefined) return undefined
+  return { id, reason, detail }
+}
+
 export function parseStop(raw: unknown): Stop | undefined {
   const record = asRecord(raw)
   if (!record) return undefined
   const budget = text(record.budget)
+  const machine = text(record.machine)
+  const cause =
+    record.cause === "budget"
+      ? "budget"
+      : record.cause === "model"
+        ? "model"
+        : record.cause === "quota"
+          ? "quota"
+          : "admin"
   return {
     scope: record.scope === "machine" ? "machine" : "fleet",
-    cause: record.cause === "budget" ? "budget" : "admin",
+    cause,
     ...(budget ? { budget } : {}),
+    ...(machine ? { machine } : {}),
     // A mode this version does not know is taken as the strictest one.
     mode: mode(record.mode) ?? "force",
     ...(text(record.since) ? { since: text(record.since)! } : {}),
@@ -227,6 +272,7 @@ export function parseAnswer(raw: unknown): Answer | undefined {
   if (!record || !("campaign" in record)) return undefined
   const campaign = record.campaign === null ? null : parseCampaign(record.campaign)
   if (campaign === undefined) return undefined
+  const model = "model" in record ? (record.model === null ? null : parseModelRef(record.model)) : undefined
   return {
     campaign,
     stop: parseStop(record.stop) ?? null,
@@ -236,6 +282,7 @@ export function parseAnswer(raw: unknown): Answer | undefined {
     goneSlots: texts(record.gone_slots),
     openRequests: parseOpenRequests(record.open_requests),
     decisions: parseDecisions(record.decisions),
+    ...(model !== undefined ? { model } : {}),
   }
 }
 

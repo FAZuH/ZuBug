@@ -1,4 +1,4 @@
-%% Design (#381).
+%% Design (#381, #428).
 sequenceDiagram
   actor U as You
   participant S as Server
@@ -7,7 +7,7 @@ sequenceDiagram
   participant C as Coordinator
   participant Sc as Scout
   participant O as Foreman
-  Note over P,S: Budgets and stop state are durable server state the plugin reads on every check-in
+  Note over P,S: Budgets, stop state and the chosen model are durable server state the plugin reads on every check-in
   U->>S: Set fleet and machine budgets, stop modes, per-machine subagent caps and machine model
   U->>S: Create campaign (programs, instructions, targets)
   S->>P: Pick a coordinator machine (your choice or a random healthy one that gets work)
@@ -17,7 +17,8 @@ sequenceDiagram
   C->>B: Create hunts and tasks
   P->>O: Start one on each healthy machine with a subagent cap
   loop Until a budget is reached (a machine budget or model/quota stop stops only that machine)
-    P->>S: Check in with models, current model and model errors, read budgets and stop state
+    P->>S: Check in with models, current model and model errors, read budgets, stop state and chosen model
+    P->>O: Apply the chosen model to sessions when it changes
     O->>P: Ask for the next task
     P->>B: Take the claim
     P->>S: Take a subagent slot
@@ -31,6 +32,6 @@ sequenceDiagram
     P->>C: Wake the coordinator
     C->>B: Add more tasks
   end
-  P->>S: Check in with models, current model and model errors, read budgets and stop state
-  S-->>P: Chosen model and stop state reached
-  P->>O: Apply stop mode (a model/quota stop lasts until you change the model or resume)
+  P->>S: Check in with models, current model and model errors, read budgets, stop state and chosen model
+  S-->>P: Chosen model and stop state reached (budget, model or quota)
+  P->>O: Apply stop mode (model or quota keeps claims; a model/quota stop lasts until you change the model or resume)

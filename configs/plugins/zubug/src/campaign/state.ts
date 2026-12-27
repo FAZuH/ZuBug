@@ -6,9 +6,13 @@ import {
   parseCampaign,
   parseGrace,
   parseLimits,
+  parseModelError,
+  parseModelRef,
   parseStop,
   type Campaign,
   type Limit,
+  type ModelError,
+  type ModelRef,
   type Stop,
   type Tokens,
   type WarnGrace,
@@ -142,6 +146,14 @@ export interface CampaignState {
   autoAccept: boolean
   /** Keeping the machine's subagent cap filled. */
   refill?: RefillState
+  /** The chosen model the server last sent; absent until it sends one. */
+  chosenModel?: ModelRef | null
+  /** The model last applied to each session, by session id. */
+  modelApplied: Record<string, string>
+  /** A model/quota failure not yet acknowledged by a machine stop. */
+  modelError?: ModelError
+  /** The model the plugin last applied, for check-in. */
+  currentModel?: ModelRef
 }
 
 export const emptyState = (): CampaignState => ({
@@ -157,6 +169,7 @@ export const emptyState = (): CampaignState => ({
   applied: [],
   pending: {},
   autoAccept: false,
+  modelApplied: {},
 })
 
 const number = (value: unknown): number | undefined =>
@@ -192,6 +205,14 @@ export function parseCampaignState(raw: unknown): CampaignState {
     if (Object.keys(roots).length > 0) state.roots[campaign] = roots
   }
   state.autoAccept = record.autoAccept === true
+  if ("chosenModel" in record) {
+    state.chosenModel = record.chosenModel === null ? null : parseModelRef(record.chosenModel)
+  }
+  for (const [sessionID, value] of Object.entries(asRecord(record.modelApplied) ?? {})) {
+    if (typeof value === "string" && value) state.modelApplied[sessionID] = value
+  }
+  state.modelError = parseModelError(record.modelError)
+  state.currentModel = parseModelRef(record.currentModel)
   const refill = asRecord(record.refill)
   if (refill && typeof refill.campaign === "string" && refill.campaign) {
     state.refill = {

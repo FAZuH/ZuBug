@@ -171,10 +171,11 @@ export interface SessionLike {
   synthetic(input: SyntheticInputLike): Promise<unknown>
   // Used by campaigns only.
   interrupt?(input: { sessionID: string }): Promise<unknown>
-  list?(input: { parentID: string }): Promise<unknown>
-  create?(input: { title?: string; agent?: string }): Promise<unknown>
+  list?(input?: { parentID?: string; directory?: string; cursor?: string; limit?: number }): Promise<unknown>
+  create?(input: { title?: string; agent?: string; model?: { id: string; providerID: string; variant?: string } }): Promise<unknown>
   prompt?(input: { sessionID: string; text: string }): Promise<unknown>
   switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
+  switchModel?(input: { sessionID: string; model: { id: string; providerID: string; variant?: string } }): Promise<unknown>
   form?: FormDomainLike
   hook(
     name: "prompt",
@@ -213,7 +214,10 @@ export interface PluginContextLike {
   // The memory subagent's model and what campaigns report about the machine.
   agent?: AgentDomainLike
   permission?: PermissionDomainLike
-  model?: { default?: () => Promise<unknown> }
+  model?: {
+    list?: (input?: { location?: { directory?: string } }) => Promise<unknown>
+    default?: (input?: { location?: { directory?: string } }) => Promise<unknown>
+  }
   plugin?: { list?: () => Promise<unknown> }
 }
 

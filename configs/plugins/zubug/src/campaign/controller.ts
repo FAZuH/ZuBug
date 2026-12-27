@@ -4,6 +4,7 @@ import { asRecord } from "../json.js"
 import type { FormDomainLike, PermissionDomainLike } from "../server.js"
 import type { CampaignClient } from "./client.js"
 import { countedTokens, effectiveStop, nextDelay } from "./limits.js"
+import type { ModelActions } from "./model.js"
 import { raiseTokens, type Answer, type Campaign, type CheckIn, type Ready, type SessionReport, type Stop, type Warning } from "./protocol.js"
 import { countsAsChild, type Registry } from "./registry.js"
 import { createRequestFlow, type BoardActions } from "./request-flow.js"
@@ -33,6 +34,7 @@ const SESSION_TOOLS = new Set([
 export interface SessionActions {
   get?(input: { sessionID: string }): Promise<unknown>
   switchAgent?(input: { sessionID: string; agent: string }): Promise<unknown>
+  switchModel?(input: { sessionID: string; model: { id: string; providerID: string; variant?: string } }): Promise<unknown>
   interrupt?(input: { sessionID: string }): Promise<unknown>
   synthetic(input: {
     sessionID: string
@@ -66,6 +68,7 @@ export interface ControllerDeps {
   zbVersion: () => Promise<string>
   releaseClaims: (sessionID: string, note: string) => Promise<void>
   sessions: { ensure(campaign: Campaign, withdraw: () => Promise<void>): Promise<void> }
+  model: ModelActions
   log: (error: unknown) => void
 }
 
@@ -76,15 +79,26 @@ export interface ToolCall {
   input?: unknown
 }
 
-const describe = (stop: Stop): string =>
-  `${stop.cause === "budget" ? `the ${stop.budget ?? "campaign"} budget is reached` : "the operator stopped the campaign"} (${stop.scope === "machine" ? "this machine" : "the whole fleet"})`
+const describe = (stop: Stop): string => {
+  const cause =
+    stop.cause === "budget"
+      ? `the ${stop.budget ?? "campaign"} budget is reached`
+      : stop.cause === "model"
+        ? "the machine's model is unavailable"
+        : stop.cause === "quota"
+          ? "the provider quota is exhausted"
+          : "the operator stopped the campaign"
+  return `${cause} (${stop.scope === "machine" ? "this machine" : "the whole fleet"})`
+}
 
 const words = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 const slotRefusal = (reason: string): string =>
   reason === "no_cap"
     ? "ZuBug campaign: no subagent slot (no_cap). This machine has no subagent cap set, so nothing new starts."
-    : `ZuBug campaign: no subagent slot (${reason}). Nothing new starts until the server grants one.`
+    : reason === "stopped"
+      ? "ZuBug campaign: no subagent slot (stopped). This machine is stopped; nothing new starts until the operator resumes it."
+      : `ZuBug campaign: no subagent slot (${reason}). Nothing new starts until the server grants one.`
 
 /** A finding ref as the server counts it: `platform/handle/slug`. */
 const THREE_PARTS = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/
@@ -394,12 +408,23 @@ export function createController(deps: ControllerDeps) {
 
   /** Before a user prompt is turned into a model request: the agent can still be switched. */
   const beforePrompt = async (sessionID: string): Promise<void> => {
-    await ensureRootAgent(sessionID)
+    await deps.model.applyToSession(sessionID)
+    const entry = await registry.resolve(sessionID)
+    if (entry) {
+      const modelRefusal = deps.model.refusal()
+      if (modelRefusal)
+        throw new Error(`ZuBug campaign: ${modelRefusal}. No further model turns until the operator fixes it.`)
+      if (huntingRoot(sessionID, entry)) await ensureForeman(sessionID)
+    }
   }
 
   const beforeTurn = async (sessionID: string): Promise<void> => {
+    await deps.model.applyToSession(sessionID)
     const entry = await registry.resolve(sessionID)
     if (!entry) return
+    const modelRefusal = deps.model.refusal()
+    if (modelRefusal)
+      throw new Error(`ZuBug campaign: ${modelRefusal}. No further model turns until the operator fixes it.`)
     if (latched(entry))
       throw new Error(
         `ZuBug campaign: this session is stopped (${entry.over ? `campaign ${entry.campaign} is over` : "a stop applies"}). No further model turns.`,
@@ -430,9 +455,14 @@ export function createController(deps: ControllerDeps) {
     }
     const sessionID = data.sessionID
     if (typeof sessionID !== "string") return
+    if (type === "session.step.failed" || type === "session.execution.failed") {
+      await deps.model.observeFailure(data.error)
+      if (type === "session.step.failed") return
+    }
     if (type === "session.created") {
       if (typeof data.parentID === "string")
         registry.child(sessionID, data.parentID, typeof data.agent === "string" ? data.agent : undefined)
+      await deps.model.applyToSessionQuietly(sessionID)
       return
     }
     if (type === "session.deleted") {
@@ -446,6 +476,7 @@ export function createController(deps: ControllerDeps) {
       delete state.sessions[sessionID]
       delivered.delete(sessionID)
       runtime.runs.delete(sessionID)
+      deps.model.forget(sessionID)
       await flow.sessionDeleted(sessionID)
       return persist()
     }
@@ -468,6 +499,7 @@ export function createController(deps: ControllerDeps) {
   const tell = async (sessionID: string, description: string, text: string, resume: boolean): Promise<boolean> => {
     try {
       // A synthetic message has no prompt hook: switch before asking for a turn.
+      await deps.model.applyToSession(sessionID)
       await ensureRootAgent(sessionID)
       await session.synthetic({ sessionID, description, text, metadata: { source: "zubug", kind: "campaign" }, resume })
       return true
@@ -519,9 +551,13 @@ export function createController(deps: ControllerDeps) {
       }
       killShells(runtime, sessionID)
       const why = entry.over || !active ? `campaign ${entry.campaign} is over` : describe(active)
-      await deps
-        .releaseClaims(sessionID, `Stopped by the campaign: ${why}. The work is not finished.`)
-        .catch((error: unknown) => deps.log(new Error(`campaign release failed: ${words(error)}`)))
+      // A model/quota stop pauses the machine's tasks: claims stay until they expire.
+      const keepClaims = !entry.over && (active?.cause === "model" || active?.cause === "quota")
+      if (!keepClaims) {
+        await deps
+          .releaseClaims(sessionID, `Stopped by the campaign: ${why}. The work is not finished.`)
+          .catch((error: unknown) => deps.log(new Error(`campaign release failed: ${words(error)}`)))
+      }
       releaseSlots((slot) => slot.child === sessionID || slot.session === sessionID)
     }
   }
@@ -740,7 +776,7 @@ export function createController(deps: ControllerDeps) {
     if (findings.length !== state.findings.length) state.findings = findings
     const applied = state.applied.filter(fitsId)
     if (applied.length !== state.applied.length) state.applied = applied
-    const [ready, zbVersion] = await Promise.all([deps.ready(), deps.zbVersion()])
+    const [ready, zbVersion, model] = await Promise.all([deps.ready(), deps.zbVersion(), deps.model.report()])
     return {
       api: 1,
       machine: deps.machine,
@@ -751,13 +787,15 @@ export function createController(deps: ControllerDeps) {
       sessions,
       slots: slotIds.slice(0, MAX_LIST_ITEMS),
       findings: findings.slice(0, MAX_LIST_ITEMS),
-      quota_wait_until: null,
+      models: model.models,
+      current_model: model.currentModel,
+      model_error: model.modelError,
       warnings: warnings(),
       applied: applied.slice(0, MAX_LIST_ITEMS),
     }
   }
 
-  const accept = (answer: Answer, sent: CheckIn): void => {
+  const accept = async (answer: Answer, sent: CheckIn): Promise<void> => {
     online = true
     failing = false
     const previous = state.campaign?.id ?? null
@@ -787,6 +825,8 @@ export function createController(deps: ControllerDeps) {
     state.syncedAt = now()
     state.syncedTokens = countedTokens(state)
     delete state.localSince
+    await deps.model.acknowledgeStop(answer.stop)
+    await deps.model.accept(answer.model)
     if (deliveredCampaign) {
       for (const report of sent.sessions) {
         const entry = state.sessions[report.session]
@@ -833,7 +873,7 @@ export function createController(deps: ControllerDeps) {
     try {
       const result = await client.checkIn(sent)
       if (result.supported) {
-        accept(result.answer, sent)
+        await accept(result.answer, sent)
         accepted = result.answer
         gone = result.answer.goneSlots
         ok = true

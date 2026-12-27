@@ -200,8 +200,10 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   let createFailures = 0
   let promptFailures = 0
   let switchFailures = 0
+  let switchModelFailures = 0
   let createdCount = 0
   const switchCalls: Array<Record<string, unknown>> = []
+  const switchModelCalls: Array<Record<string, unknown>> = []
   // Pending permissions and question forms by session, and the plugin's answers.
   const permissions = new Map<string, Array<Record<string, unknown>>>(
     Object.entries(options.permissions ?? {}).map(([id, items]) => [id, items.map((one) => ({ ...one }))]),
@@ -293,16 +295,33 @@ export async function setupPlugin(options: HarnessOptions = {}) {
         if (facts) facts.agent = agent
         else sessions.set(sessionID, { agent })
       },
+      switchModel: async (input?: Record<string, unknown>) => {
+        sessionCalls.push("switchModel")
+        if (switchModelFailures > 0) {
+          switchModelFailures -= 1
+          throw new Error("model switch rejected")
+        }
+        switchModelCalls.push(input ?? {})
+        const sessionID = String(input?.sessionID ?? "")
+        const model = input?.model as { id: string; providerID: string; variant?: string } | undefined
+        if (!model) return
+        const facts = sessions.get(sessionID)
+        if (facts) facts.model = model
+        else sessions.set(sessionID, { model })
+      },
       interrupt: async (input?: { sessionID: string }) => {
         sessionCalls.push("interrupt")
         interrupts.push(input?.sessionID ?? "")
         await options.onInterrupt?.(input?.sessionID ?? "")
       },
-      list: async (input?: { parentID?: string }) => ({
-        data: [...sessions]
-          .filter(([, facts]) => facts.parentID === input?.parentID)
-          .map(([id, facts]) => ({ id, ...facts })),
-      }),
+      list: async (input?: { parentID?: string; directory?: string }) => {
+        const directory = options.sessionDirectory ?? "/work/repo"
+        if (input?.directory !== undefined && input.directory !== directory) return { data: [] }
+        const all = [...sessions].map(([id, facts]) => ({ id, ...facts, location: { directory } }))
+        const data =
+          input?.parentID !== undefined ? all.filter((one) => one.parentID === input.parentID) : all
+        return { data }
+      },
       form: {
         list: async (input?: { sessionID: string }) => {
           formLists.push(input?.sessionID ?? "")
@@ -408,8 +427,12 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     createdSessions,
     userPrompts,
     switchCalls,
+    switchModelCalls,
     failSwitchAgent: (times = 1) => {
       switchFailures = times
+    },
+    failSwitchModel: (times = 1) => {
+      switchModelFailures = times
     },
     failCreate: (times = 1) => {
       createFailures = times

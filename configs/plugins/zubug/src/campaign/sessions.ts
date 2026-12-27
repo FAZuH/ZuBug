@@ -1,20 +1,26 @@
 // The campaign root sessions: created once per campaign and told what the
 // campaign asks for. Restored state stops a restart from creating them again.
 import { asRecord } from "../json.js"
-import type { Campaign } from "./protocol.js"
+import type { Campaign, ModelRef } from "./protocol.js"
 import type { Registry } from "./registry.js"
 import type { CampaignState, RootRole } from "./state.js"
 
 export interface SessionCreator {
-  create?(input: { title: string; agent?: string }): Promise<unknown>
+  create?(input: { title: string; agent?: string; model?: ModelRef }): Promise<unknown>
   prompt?(input: { sessionID: string; text: string }): Promise<unknown>
   get?(input: { sessionID: string }): Promise<unknown>
+}
+
+export interface SessionModelSource {
+  chosen(): ModelRef | undefined
+  recordApplied(sessionID: string, model: ModelRef): void
 }
 
 export interface SessionStarterDeps {
   state: CampaignState
   registry: Registry
   session: SessionCreator
+  model?: SessionModelSource
   /** Whether the workspace's OpenCode exposes this agent id. */
   hasAgent?: (agent: string) => Promise<boolean>
   persist: () => Promise<void>
@@ -106,11 +112,13 @@ export function createSessionStarter(deps: SessionStarterDeps) {
             fail(`${key}:agent`, `campaign ${name} session not created`, new Error(`the ${agent} agent is not available in this workspace`))
             continue
           }
+          const model = deps.model?.chosen()
           let created: unknown
           try {
             created = await deps.session.create({
               title: `ZuBug campaign ${campaign.id} ${name}`,
               agent,
+              ...(model ? { model } : {}),
             })
           } catch (error) {
             fail(`${key}:create`, `campaign ${name} session not created`, error)
@@ -126,6 +134,7 @@ export function createSessionStarter(deps: SessionStarterDeps) {
           roots[role] = root
           deps.state.roots[campaign.id] = roots
           deps.registry.register(id, role, campaign.id)
+          if (model) deps.model?.recordApplied(id, model)
           await deps.persist()
         }
         if (root.briefed) continue
