@@ -5,6 +5,9 @@ permissions:
   - action: "*"
     resource: "*"
     effect: allow
+  - action: huntbrowser_browser_run_code_unsafe
+    resource: "*"
+    effect: deny
   - action: zb*_add_program
     resource: "*"
     effect: deny

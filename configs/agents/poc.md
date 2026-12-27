@@ -5,6 +5,9 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
+  - action: huntbrowser_browser_run_code_unsafe
+    resource: "*"
+    effect: deny
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
@@ -340,6 +343,6 @@ logs, no transcript dumps.
   receipt states the reduction. It never passes an execution claim for a real
   deployment.
 - Scratch under the finding's `.scratch/` (AGENTS.md hard rules).
-- Shared browser rules: AGENTS.md.
+- Shared `huntbrowser` rules: AGENTS.md.
 - Never submit, never fill a platform form, never contact the vendor. The
   user performs the final submit.
