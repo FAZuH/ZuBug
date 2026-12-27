@@ -101,6 +101,26 @@ and `target/local-dev/smoke-evidence/`.
 It needs `target/debug/zb` and a built frontend; run `scripts/local-dev.sh`
 once first.
 
+## Login browser capture tests
+
+The fake-CDP tests in `crates/cli/tests/program_snapshots.rs` run without a
+browser. They shorten the capture timings with test-only environment
+overrides: `ZB_LOGIN_BROWSER_CAP_MS` (hard cap, default 45000),
+`ZB_LOGIN_BROWSER_SETTLE_MS` (settle window, default 2000) and
+`ZB_LOGIN_BROWSER_LOCK_WAIT_MS` (lock wait, default 30000).
+
+The real-browser test is `#[ignore]` and gated on `ZB_TEST_CHROMIUM_CDP_URL`.
+Start a headless Chromium with an isolated profile and pass its CDP endpoint:
+
+```bash
+chromium --headless=new --no-sandbox --remote-debugging-port=0 \
+  --user-data-dir=.scratch/chromium-profile about:blank &
+# read the port from .scratch/chromium-profile/DevToolsActivePort
+ZB_TEST_CHROMIUM_CDP_URL=http://127.0.0.1:<port> \
+  cargo test -p zb-cli --test program_snapshots \
+  chromium_login_capture_renders_a_local_page -- --ignored
+```
+
 ## Other dev commands
 
 `./dev.sh help` lists the repo helper commands: `format` (writes), `lint`

@@ -289,6 +289,7 @@ zb snapshot save --program example --kind scope --name scope --source https://ex
 zb snapshot save --program example --kind scope --name scope --source https://example.com/scope --payload-stdin   # {text, html} JSON on stdin
 zb snapshot save --program example --kind testing --name page --source https://example.com/testing --not-stated   # checked, page does not state this kind
 zb snapshot fetch --program example --kind scope --name scope --url https://example.com/scope
+zb snapshot fetch --program example --kind announcements --name page --url https://example.com/page --login   # render in the server's login browser
 zb snapshot fetch --platform hackerone --kind disclosure --name disclosure --url https://example.com/disclosure
 zb snapshot list --program example [--json]          # latest version, kept versions and sizes per kind and name
 zb snapshot gaps [--json]                            # programs missing required program snapshots or platform rules
@@ -439,8 +440,12 @@ subject must exist.
   public page that needs no login or JavaScript
   is fetched with `fetch_snapshot` first (and `zb snapshot fetch`): it fetches
   over HTTP on the server, refuses a response over 8 MiB, saves its text and
-  raw HTML when the page has visible text, and never logs in. Any
-  other page — JavaScript-rendered or login-gated — is rendered in the
+  raw HTML when the page has visible text, and never logs in. A page that
+  needs the server's login browser (JavaScript-rendered or login-gated) is
+  fetched with `fetch_snapshot` `login: true` (CLI `zb snapshot fetch
+  --login`): it renders in the login browser over CDP, allowlisted hosts only,
+  and refuses a visible password input (see "Login browser capture" below).
+  Any other page — JavaScript-rendered or login-gated — is rendered in the
   client's browser through `browse execute` (`browse_execute` MCP tool): it
   visits only the program's and platform's own pages, writes a `{text, html}`
   JSON capture file with `files.write` to an absolute path under an allowed
@@ -484,7 +489,8 @@ subject must exist.
   without adding a version or changing its content, and refuses when no
   version exists. `list_snapshots` exposes `login_wall`; `read_snapshot` still
   reads the content. A later normal save of real content clears the mark
-  (including an identical-content save against the marked version).
+  (including an identical-content save against the marked version); a
+  `notStated` save of identical content also clears it.
 - Content is normalized before hashing (a leading UTF-8 BOM is stripped;
   CRLF and bare CR become LF). `sha256` is the SHA-256 of normalized `text`,
   one NUL byte, then normalized `html` (with `not_stated\0` in front for a
@@ -534,18 +540,76 @@ fetch only `http`/`https` URLs, including after redirects (at most 10
 requests: the initial fetch plus up to 9 followed redirects; each hop
 revalidated and pinned to the checked address), and refuse a host
 resolving to loopback, private, link-local, unspecified, multicast or other
-local addresses.
+local addresses. `ZB_HTTP_ALLOW_PRIVATE=1` overrides that private-address
+refusal for local test servers only.
 `snapshot fetch`/`fetch_snapshot` also refuses, writing nothing, when a
-redirect lands on a login wall: the final URL has a path segment exactly
-`login`, `signin` or `sign-in` (case-insensitive) and the requested URL did
-not. There are no other URL or content heuristics.
-`ZB_HTTP_ALLOW_PRIVATE=1` overrides that refusal for local test servers only.
+redirect lands on a login wall: the final URL has a whole path segment or host
+label matching a login-ish token (`login`, `signin`, `sign-in`, `sign_in`,
+`auth`, `authenticate`, `sso`, `oauth`, `authorize`, `session-expired`,
+`session_expired`, `expired`, `account`, `accounts`; case-insensitive) and the
+requested URL did not. Substrings such as `/authors` or
+`/authorization-testing-rules` do not match. This URL check is a heuristic;
+plain fetch has no content heuristics, while login capture adds the
+rendered-page checks below.
 `zb policy fetch`'s fixed HackerOne and Bugcrowd API routes are not
 user-supplied URLs and also restrict curl to http/https. A non-2xx response
 fails the fetch before any snapshot or policy file is written; `policy fetch`
 records a `policy_fetch_failed` event, and `snapshot fetch`/`fetch_snapshot`
 write nothing. Bugcrowd's official 401 falls back to the public brief route,
 and if that also fails nothing is saved.
+
+#### Login browser capture
+
+`fetch_snapshot` with `login: true` (CLI `zb snapshot fetch --login`) renders
+the page in the server's login browser over CDP and saves its visible text and
+HTML. It is configured only by the zb server process environment:
+
+- `ZB_LOGIN_BROWSER_CDP_URL`: the browser's CDP HTTP base URL (for example
+  `http://127.0.0.1:9222`). Plain `http://`/`ws://` only; no TLS.
+- `ZB_LOGIN_BROWSER_HOSTS`: comma-separated hostnames, case-insensitive, port
+  ignored. An entry matches that exact host; a leading dot (`.example`) matches
+  subdomains only, not the bare host. There is no tool argument or store config
+  key for it.
+
+When either variable is missing or empty, `login: true` fails closed before
+any CDP connection with `login browser not configured: set
+ZB_LOGIN_BROWSER_CDP_URL and ZB_LOGIN_BROWSER_HOSTS on the zb server` and
+writes nothing. `login` absent or false is the plain HTTP fetch above.
+
+The allowlist is checked before navigation on the requested URL, on every
+redirect hop and on the final URL; non-`http`/`https` schemes (`file:`,
+`chrome:`, `view-source:`, `data:`) are refused before navigation. Any
+violation aborts the target and saves nothing. The allowlist is not a network
+boundary; egress filtering is the deployer's job.
+
+After load, capture waits until the visible text (`document.body.innerText`)
+is unchanged for about 2 s and no document/XHR/fetch request is pending,
+polling about every 250 ms within a 45 s hard cap per call. Hitting the cap
+fails and saves nothing. Timeouts: navigation 30 s, evaluate 5 s, CDP connect
+5 s. Capture also refuses, writing nothing, when the final rendered URL is a
+login-wall redirect (same URL check as plain fetch, applied after JavaScript
+and meta redirects), when the rendered page has a visible password input
+(including inside open shadow roots and same-origin iframes) or a visible
+username-first login form (`autocomplete=username` or an identifier-style
+`name`/`id` such as `username`, `user`, `login`, `identifier`, `account`), a
+page with no visible text, text or HTML over 8 MiB (not truncated), a missing
+HTTP status for the main document, or a non-2xx response or navigation error.
+The rendered-page check is a heuristic: closed shadow roots and cross-origin
+iframes are not inspected, and a public page with an email field or a "Sign
+in" link is not refused. Login captures save HTML with script elements,
+hidden input `value` attributes and CSRF/token `<meta>` tags removed; visible
+text extraction is unchanged.
+
+One capture runs at a time: captures serialize on a cross-process lock file
+under the store (`.locks/login-browser.lock`), wait up to 30 s, then fail
+`login browser busy`. Each capture opens its own target in the default browser
+context, navigates, reads and closes it; it never reuses or closes the user's
+existing tabs.
+
+If an older zb server rejects `login` or returns "login browser not
+configured", report `Needs: snapshot capture failed: login browser not
+configured (server upgrade needed)`; never fall back to inline page text,
+`notStated`, or `browse`.
 
 #### Browser capture setup (desktop and headless)
 

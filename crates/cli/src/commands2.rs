@@ -3193,7 +3193,14 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
         let mut password_field = false;
         let mut raw_html: Option<String> = None;
         let mut fetch_page = |source: &str| -> Res<String> {
-            let html = http_get(source)?;
+            let (html, final_url) = http_get_final(source)?;
+            if redirected_to_login_wall(source, &final_url) {
+                return zb_err(format!(
+                    "policy fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+                    url_text(source),
+                    url_text(&final_url)
+                ));
+            }
             password_field = has_password_field(&html);
             let text = html_to_text(&html);
             raw_html = Some(html);
@@ -3944,17 +3951,24 @@ pub fn cmd_snapshot_fetch(
     kind: String,
     name: String,
     url: String,
+    login: bool,
 ) -> Res<i32> {
     let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
-    let (html, final_url) = http_get_final(&url)?;
-    if redirected_to_login_wall(&url, &final_url) {
-        return zb_err(format!(
-            "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
-            url_text(&url),
-            url_text(&final_url)
-        ));
-    }
-    let text = html_to_text(&html);
+    let (html, text) = if login {
+        let capture = crate::cdp::capture(store, &url)?;
+        (capture.html, capture.text)
+    } else {
+        let (html, final_url) = http_get_final(&url)?;
+        if redirected_to_login_wall(&url, &final_url) {
+            return zb_err(format!(
+                "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot loginWall/--login-wall",
+                url_text(&url),
+                url_text(&final_url)
+            ));
+        }
+        let text = html_to_text(&html);
+        (html, text)
+    };
     let outcome = crate::snapshots::save_snapshot(
         store,
         &crate::snapshots::SnapshotSave {
@@ -3974,27 +3988,6 @@ pub fn cmd_snapshot_fetch(
         subject_kind, &subject, &kind, &name, &outcome,
     ));
     Ok(0)
-}
-
-fn has_login_wall_segment(url: &str) -> bool {
-    let Ok(parsed) = zb_http::parse_url(url) else {
-        return false;
-    };
-    let path = parsed
-        .path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("");
-    path.split('/').any(|segment| {
-        matches!(
-            segment.to_ascii_lowercase().as_str(),
-            "login" | "signin" | "sign-in"
-        )
-    })
-}
-
-fn redirected_to_login_wall(requested: &str, final_url: &str) -> bool {
-    has_login_wall_segment(final_url) && !has_login_wall_segment(requested)
 }
 
 pub fn cmd_snapshot_list(

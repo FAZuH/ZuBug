@@ -1,5 +1,6 @@
 mod artifact;
 mod auth;
+mod cdp;
 mod check;
 mod client;
 mod commands;
@@ -1735,7 +1736,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
         ("snapshot", "fetch") => {
             let spec = Spec {
                 values: &["program", "platform", "kind", "name", "url"],
-                bools: &[],
+                bools: &["login"],
                 multis: &[],
             };
             let parsed = parse_leaf(
@@ -1743,8 +1744,8 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "[--program REF | --platform ID] --kind KIND --name NAME --url URL",
-                    "fetches a public page over HTTP and saves its visible text and HTML snapshot; a page with no visible text (for example a script-only, title-only or noscript-only page) fails closed\n",
+                    "[--program REF | --platform ID] --kind KIND --name NAME --url URL [--login]",
+                    "fetches a public page over HTTP and saves its visible text and HTML snapshot; a page with no visible text (for example a script-only, title-only or noscript-only page) fails closed; --login renders the page in the server's login browser over CDP (allowlisted hosts only, refuses a visible password input)\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
@@ -1758,6 +1759,7 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 kind,
                 name,
                 url,
+                parsed.flag("login"),
             ))
         }
         ("snapshot", "gaps") => {

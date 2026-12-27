@@ -466,7 +466,7 @@ pub fn list_snapshots(store: &Store, subject_kind: SubjectKind, subject: &str) -
             sha256,
             text_bytes,
             html_bytes,
-            text_bytes == 0 && html_bytes == 0,
+            text_bytes == 0 && html_bytes == 0 && login_wall == 0,
             login_wall != 0,
         );
         match grouped

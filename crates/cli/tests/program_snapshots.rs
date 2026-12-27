@@ -5,8 +5,12 @@ mod common;
 use std::io::Read;
 use std::io::Write;
 use std::net::TcpListener;
+use std::net::TcpStream;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::*;
 use serde_json::json;
@@ -194,6 +198,477 @@ fn redirect_stub(location: &str) -> String {
         }
     });
     url
+}
+
+#[derive(Clone)]
+struct FakeCdpConfig {
+    final_url: String,
+    status: u16,
+    omit_status: bool,
+    redirect_hops: Vec<String>,
+    text_polls: Vec<String>,
+    html: String,
+    password_visible: bool,
+    username_visible: bool,
+    send_ping: bool,
+    pending_xhr_polls: Option<usize>,
+    never_finish_xhr: bool,
+    never_settle: bool,
+    navigate_error: Option<String>,
+}
+
+impl FakeCdpConfig {
+    fn new() -> Self {
+        Self {
+            final_url: String::new(),
+            status: 200,
+            omit_status: false,
+            redirect_hops: vec![],
+            text_polls: vec!["Visible page text".to_string()],
+            html: "<html><body><p>Visible page text</p></body></html>".to_string(),
+            password_visible: false,
+            username_visible: false,
+            send_ping: false,
+            pending_xhr_polls: None,
+            never_finish_xhr: false,
+            never_settle: false,
+            navigate_error: None,
+        }
+    }
+}
+
+struct FakeCdpHandle {
+    port: u16,
+    host_headers: Arc<Mutex<Vec<String>>>,
+    target_closed: Arc<AtomicBool>,
+    pong_received: Arc<AtomicBool>,
+}
+
+impl FakeCdpHandle {
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
+#[derive(Default)]
+struct FakeCdpState {
+    text_polls: usize,
+    xhr_finished: bool,
+}
+
+fn spawn_fake_cdp(config: FakeCdpConfig) -> FakeCdpHandle {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host_headers = Arc::new(Mutex::new(Vec::new()));
+    let target_closed = Arc::new(AtomicBool::new(false));
+    let pong_received = Arc::new(AtomicBool::new(false));
+    let text_polls = Arc::new(AtomicUsize::new(0));
+    let host_headers2 = host_headers.clone();
+    let target_closed2 = target_closed.clone();
+    let pong_received2 = pong_received.clone();
+    let text_polls2 = text_polls.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let Some(request) = read_http_request(&mut stream) else {
+                continue;
+            };
+            let first_line = request.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("");
+            let host = request
+                .lines()
+                .find_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    if key.eq_ignore_ascii_case("host") {
+                        Some(value.trim().to_string())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
+            host_headers2.lock().unwrap().push(host);
+            if path == "/json/version" {
+                let body = json!({
+                    "webSocketDebuggerUrl": "ws://localhost:1/devtools/browser/fake"
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+                continue;
+            }
+            if path == "/devtools/browser/fake" {
+                let key = request
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        if key.eq_ignore_ascii_case("sec-websocket-key") {
+                            Some(value.trim().to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
+                let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+                let response = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                    accept
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+                let mut state = FakeCdpState::default();
+                loop {
+                    match read_ws_frame(&mut stream) {
+                        Ok(Some((opcode, payload))) => match opcode {
+                            1 => {
+                                if let Ok(message) = serde_json::from_slice::<Value>(&payload) {
+                                    if handle_fake_cdp_command(
+                                        &mut stream,
+                                        &config,
+                                        &mut state,
+                                        &message,
+                                        &target_closed2,
+                                        &pong_received2,
+                                        &text_polls2,
+                                    )
+                                    .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                            8 => {
+                                let _ = write_ws_frame(&mut stream, 8, &[]);
+                                break;
+                            }
+                            9 => {
+                                let _ = write_ws_frame(&mut stream, 10, &payload);
+                            }
+                            _ => {}
+                        },
+                        _ => break,
+                    }
+                }
+                continue;
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    FakeCdpHandle {
+        port,
+        host_headers,
+        target_closed,
+        pong_received,
+    }
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if buf.is_empty() {
+        None
+    } else {
+        Some(String::from_utf8_lossy(&buf).to_string())
+    }
+}
+
+fn read_ws_frame(stream: &mut TcpStream) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+    let mut header = [0u8; 2];
+    match stream.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let opcode = header[0] & 0x0f;
+    let masked = header[1] & 0x80 != 0;
+    let mut len = (header[1] & 0x7f) as u64;
+    if len == 126 {
+        let mut ext = [0u8; 2];
+        stream.read_exact(&mut ext)?;
+        len = u16::from_be_bytes(ext) as u64;
+    } else if len == 127 {
+        let mut ext = [0u8; 8];
+        stream.read_exact(&mut ext)?;
+        len = u64::from_be_bytes(ext);
+    }
+    let mut mask = [0u8; 4];
+    if masked {
+        stream.read_exact(&mut mask)?;
+    }
+    let mut payload = vec![0u8; len as usize];
+    stream.read_exact(&mut payload)?;
+    if masked {
+        for (index, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[index % 4];
+        }
+    }
+    Ok(Some((opcode, payload)))
+}
+
+fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+    let mut frame = Vec::with_capacity(payload.len() + 10);
+    frame.push(0x80 | (opcode & 0x0f));
+    if payload.len() < 126 {
+        frame.push(payload.len() as u8);
+    } else if payload.len() <= u16::MAX as usize {
+        frame.push(126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        frame.push(127);
+        frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(payload);
+    stream.write_all(&frame)?;
+    stream.flush()
+}
+
+fn send_cdp_result(stream: &mut TcpStream, id: u64, result: Value) -> std::io::Result<()> {
+    let message = json!({"id": id, "result": result});
+    write_ws_frame(stream, 1, message.to_string().as_bytes())
+}
+
+fn send_cdp_event(stream: &mut TcpStream, event: &Value) -> std::io::Result<()> {
+    write_ws_frame(stream, 1, event.to_string().as_bytes())
+}
+
+fn handle_fake_cdp_command(
+    stream: &mut TcpStream,
+    config: &FakeCdpConfig,
+    state: &mut FakeCdpState,
+    message: &Value,
+    target_closed: &AtomicBool,
+    pong_received: &AtomicBool,
+    text_polls_counter: &AtomicUsize,
+) -> std::io::Result<()> {
+    let id = message.get("id").and_then(Value::as_u64).unwrap_or(0);
+    let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+    match method {
+        "Target.createTarget" => send_cdp_result(stream, id, json!({"targetId": "T1"}))?,
+        "Target.attachToTarget" => send_cdp_result(stream, id, json!({"sessionId": "S1"}))?,
+        "Target.closeTarget" => {
+            target_closed.store(true, Ordering::SeqCst);
+            send_cdp_result(stream, id, json!({"success": true}))?;
+        }
+        "Page.enable" => {
+            if config.send_ping {
+                write_ws_frame(stream, 9, b"ping")?;
+                if let Ok(Some((opcode, payload))) = read_ws_frame(stream) {
+                    if opcode == 10 && payload == b"ping" {
+                        pong_received.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            send_cdp_result(stream, id, json!({}))?;
+        }
+        "Network.enable" => send_cdp_result(stream, id, json!({}))?,
+        "Page.navigate" => {
+            let requested_url = message
+                .get("params")
+                .and_then(|params| params.get("url"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if let Some(error) = &config.navigate_error {
+                send_cdp_result(stream, id, json!({"frameId": "F1", "errorText": error}))?;
+                return Ok(());
+            }
+            send_cdp_result(stream, id, json!({"frameId": "F1"}))?;
+            let final_url = if !config.final_url.is_empty() {
+                config.final_url.clone()
+            } else {
+                config
+                    .redirect_hops
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| requested_url.clone())
+            };
+            send_cdp_event(
+                stream,
+                &json!({
+                    "method": "Network.requestWillBeSent",
+                    "params": {
+                        "requestId": "D1",
+                        "type": "Document",
+                        "request": {"url": requested_url},
+                    }
+                }),
+            )?;
+            for hop in &config.redirect_hops {
+                send_cdp_event(
+                    stream,
+                    &json!({
+                        "method": "Network.requestWillBeSent",
+                        "params": {
+                            "requestId": "D1",
+                            "type": "Document",
+                            "request": {"url": hop},
+                            "redirectResponse": {"url": requested_url, "status": 302},
+                        }
+                    }),
+                )?;
+            }
+            let mut response = json!({"url": final_url.clone()});
+            if !config.omit_status {
+                response["status"] = json!(config.status);
+            }
+            send_cdp_event(
+                stream,
+                &json!({
+                    "method": "Network.responseReceived",
+                    "params": {
+                        "requestId": "D1",
+                        "type": "Document",
+                        "response": response,
+                    }
+                }),
+            )?;
+            send_cdp_event(
+                stream,
+                &json!({
+                    "method": "Network.loadingFinished",
+                    "params": {"requestId": "D1"},
+                }),
+            )?;
+            send_cdp_event(
+                stream,
+                &json!({
+                    "method": "Page.frameNavigated",
+                    "params": {"frame": {"id": "F1", "url": final_url}},
+                }),
+            )?;
+            if config.pending_xhr_polls.is_some() || config.never_finish_xhr {
+                send_cdp_event(
+                    stream,
+                    &json!({
+                        "method": "Network.requestWillBeSent",
+                        "params": {
+                            "requestId": "X1",
+                            "type": "XHR",
+                            "request": {"url": format!("{}/api", final_url)},
+                        }
+                    }),
+                )?;
+            }
+            send_cdp_event(
+                stream,
+                &json!({
+                    "method": "Page.loadEventFired",
+                    "params": {"timestamp": 1.0},
+                }),
+            )?;
+        }
+        "Runtime.evaluate" => {
+            let expression = message
+                .get("params")
+                .and_then(|params| params.get("expression"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if expression.contains("password") && expression.contains("username") {
+                let reason = if config.password_visible {
+                    "password"
+                } else if config.username_visible {
+                    "username"
+                } else {
+                    ""
+                };
+                send_cdp_result(
+                    stream,
+                    id,
+                    json!({"result": {"type": "string", "value": reason}}),
+                )?;
+            } else if expression.contains("password") {
+                send_cdp_result(
+                    stream,
+                    id,
+                    json!({"result": {"type": "boolean", "value": config.password_visible}}),
+                )?;
+            } else if expression.contains("outerHTML") {
+                send_cdp_result(
+                    stream,
+                    id,
+                    json!({"result": {"type": "string", "value": config.html}}),
+                )?;
+            } else {
+                let poll = state.text_polls;
+                state.text_polls += 1;
+                text_polls_counter.store(state.text_polls, Ordering::SeqCst);
+                let text = if config.never_settle {
+                    format!("changing text {}", poll)
+                } else if config.text_polls.is_empty() {
+                    "Visible page text".to_string()
+                } else {
+                    config.text_polls[poll.min(config.text_polls.len() - 1)].clone()
+                };
+                send_cdp_result(
+                    stream,
+                    id,
+                    json!({"result": {"type": "string", "value": text}}),
+                )?;
+                if let Some(needed) = config.pending_xhr_polls {
+                    if state.text_polls >= needed && !state.xhr_finished {
+                        state.xhr_finished = true;
+                        send_cdp_event(
+                            stream,
+                            &json!({
+                                "method": "Network.loadingFinished",
+                                "params": {"requestId": "X1"},
+                            }),
+                        )?;
+                    }
+                }
+            }
+        }
+        _ => send_cdp_result(stream, id, json!({}))?,
+    }
+    Ok(())
+}
+
+fn login_env<'a>(cdp_url: &'a str, hosts: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("ZB_LOGIN_BROWSER_CDP_URL", cdp_url),
+        ("ZB_LOGIN_BROWSER_HOSTS", hosts),
+        ("ZB_LOGIN_BROWSER_CAP_MS", "1000"),
+        ("ZB_LOGIN_BROWSER_SETTLE_MS", "100"),
+        ("ZB_LOGIN_BROWSER_LOCK_WAIT_MS", "100"),
+    ]
+}
+
+fn login_fetch(t: &T, env: &[(&str, &str)], name: &str, url: &str) -> (i32, String, String) {
+    t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            name,
+            "--url",
+            url,
+            "--login",
+        ],
+        env,
+    )
 }
 
 fn gate(t: &T, program: &str, asset: &str) -> (i32, Value) {
@@ -2414,6 +2889,7 @@ fn login_wall_mark_ignores_latest_and_earlier_good_version_counts() {
     assert_eq!(scope["version"], json!(2));
     assert_eq!(scope["versions"], json!([1, 2]));
     assert_eq!(scope["login_wall"], json!(true));
+    assert_eq!(scope["not_stated"], json!(false));
     let body = t.zb_ok(&[
         "snapshot",
         "show",
@@ -2633,7 +3109,18 @@ fn login_wall_identical_content_save_clears_mark() {
 fn snapshot_fetch_refuses_redirect_to_login_wall() {
     let t = T::new();
     open_program(&t);
-    for path in ["/login", "/signin", "/sign-in", "/LOGIN", "/login?next=/x"] {
+    for path in [
+        "/login",
+        "/signin",
+        "/sign-in",
+        "/LOGIN",
+        "/login?next=/x",
+        "/auth",
+        "/sso",
+        "/oauth/authorize",
+        "/session-expired",
+        "/account",
+    ] {
         let landing = html_stub_path(path, "<h1>Sign in</h1><p>Please sign in</p>");
         let redirect = redirect_stub(&landing);
         let (code, out, err) = t.run(&[
@@ -2675,9 +3162,28 @@ fn snapshot_fetch_refuses_redirect_to_login_wall() {
         "--url",
         &direct,
     ]);
-    // A segment that is not exactly login/signin/sign-in is not refused.
-    let other = html_stub_path("/login-help", "<h1>Help</h1><p>Visible text</p>");
-    let redirect = redirect_stub(&other);
+    // A segment that is not exactly a login-ish token is not refused.
+    for path in ["/login-help", "/authors", "/authorization-testing-rules"] {
+        let other = html_stub_path(path, "<h1>Help</h1><p>Visible text</p>");
+        let redirect = redirect_stub(&other);
+        t.zb_ok(&[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "other",
+            "--url",
+            &redirect,
+        ]);
+    }
+    // A login-ish path requested directly is not a redirect refusal.
+    let direct_other = html_stub_path(
+        "/authorization-testing-rules",
+        "<h1>Rules</h1><p>Visible text</p>",
+    );
     t.zb_ok(&[
         "snapshot",
         "fetch",
@@ -2686,10 +3192,832 @@ fn snapshot_fetch_refuses_redirect_to_login_wall() {
         "--kind",
         "announcements",
         "--name",
-        "other",
+        "direct-other",
+        "--url",
+        &direct_other,
+    ]);
+}
+
+#[test]
+fn snapshot_fetch_login_fails_closed_when_unconfigured() {
+    let t = T::new();
+    open_program(&t);
+    let (code, out, err) = t.run(&[
+        "snapshot",
+        "fetch",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "page",
+        "--url",
+        "http://example.test/page",
+        "--login",
+    ]);
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(
+        err.contains(
+            "login browser not configured: set ZB_LOGIN_BROWSER_CDP_URL and ZB_LOGIN_BROWSER_HOSTS on the zb server"
+        ),
+        "{}",
+        err
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_refuses_unlisted_hosts_and_non_http_schemes_before_connecting() {
+    let t = T::new();
+    open_program(&t);
+    let cdp = spawn_fake_cdp(FakeCdpConfig::new());
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    for url in [
+        "http://evil.test/page",
+        "file:///etc/passwd",
+        "chrome://settings",
+        "view-source:https://example.test/page",
+        "data:text/html,hi",
+    ] {
+        let (code, out, err) = t.run_env(
+            &[
+                "snapshot",
+                "fetch",
+                "--program",
+                "hackerone/acme",
+                "--kind",
+                "announcements",
+                "--name",
+                "page",
+                "--url",
+                url,
+                "--login",
+            ],
+            &env,
+        );
+        assert_eq!(code, 1, "{} out={} err={}", url, out, err);
+        assert!(
+            err.contains("refused")
+                && (err.contains("ZB_LOGIN_BROWSER_HOSTS") || err.contains("scheme")),
+            "{}: {}",
+            url,
+            err
+        );
+    }
+    assert!(
+        cdp.host_headers.lock().unwrap().is_empty(),
+        "no CDP connection should be made"
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_refuses_redirect_and_final_url_outside_the_allowlist() {
+    let t = T::new();
+    open_program(&t);
+    let mut config = FakeCdpConfig::new();
+    config.redirect_hops = vec!["http://evil.test/landing".to_string()];
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("ZB_LOGIN_BROWSER_HOSTS"), "{}", err);
+    assert!(
+        cdp.target_closed.load(Ordering::SeqCst),
+        "target should be closed"
+    );
+
+    let mut config = FakeCdpConfig::new();
+    config.final_url = "http://evil.test/landing".to_string();
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("ZB_LOGIN_BROWSER_HOSTS"), "{}", err);
+    assert!(
+        cdp.target_closed.load(Ordering::SeqCst),
+        "target should be closed"
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_refuses_non_2xx_and_navigation_errors() {
+    let t = T::new();
+    open_program(&t);
+    let mut config = FakeCdpConfig::new();
+    config.status = 404;
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("HTTP 404"), "{}", err);
+
+    let mut config = FakeCdpConfig::new();
+    config.navigate_error = Some("net::ERR_NAME_NOT_RESOLVED".to_string());
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("ERR_NAME_NOT_RESOLVED"), "{}", err);
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_refuses_oversized_textless_and_password_pages() {
+    let t = T::new();
+    open_program(&t);
+
+    let mut config = FakeCdpConfig::new();
+    config.html = format!(
+        "<html><body>{}</body></html>",
+        "a".repeat(MAX_SNAPSHOT_BYTES)
+    );
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(
+        err.contains("snapshot html is") && err.contains("exceeds"),
+        "{}",
+        err
+    );
+
+    let mut config = FakeCdpConfig::new();
+    config.text_polls = vec![" \n\t ".to_string()];
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("page yielded no visible text"), "{}", err);
+
+    let mut config = FakeCdpConfig::new();
+    config.password_visible = true;
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("visible password input"), "{}", err);
+
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_refuses_redirect_to_login_wall() {
+    let t = T::new();
+    open_program(&t);
+    for path in [
+        "/login",
+        "/signin",
+        "/sign-in",
+        "/auth",
+        "/sso",
+        "/oauth/authorize",
+        "/session-expired",
+        "/account",
+    ] {
+        let mut config = FakeCdpConfig::new();
+        config.final_url = format!("http://example.test{}", path);
+        let cdp = spawn_fake_cdp(config);
+        let cdp_url = cdp.url();
+        let env = login_env(&cdp_url, "example.test");
+        let (code, out, err) = login_fetch(&t, &env, "page", "http://example.test/page");
+        assert_eq!(code, 1, "{} out={} err={}", path, out, err);
+        assert!(err.contains("login wall"), "{}: {}", path, err);
+    }
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+
+    // A redirect to a path that merely contains a login-ish word is not refused.
+    for path in ["/authors", "/authorization-testing-rules", "/login-help"] {
+        let mut config = FakeCdpConfig::new();
+        config.final_url = format!("http://example.test{}", path);
+        let cdp = spawn_fake_cdp(config);
+        let cdp_url = cdp.url();
+        let env = login_env(&cdp_url, "example.test");
+        let (code, out, err) = login_fetch(&t, &env, "other", "http://example.test/page");
+        assert_eq!(code, 0, "{} out={} err={}", path, out, err);
+    }
+
+    // A login-ish URL requested directly is not a redirect refusal.
+    for path in ["/login", "/authorization-testing-rules"] {
+        let mut config = FakeCdpConfig::new();
+        config.final_url = format!("http://example.test{}", path);
+        let cdp = spawn_fake_cdp(config);
+        let cdp_url = cdp.url();
+        let env = login_env(&cdp_url, "example.test");
+        let url = format!("http://example.test{}", path);
+        let (code, out, err) = login_fetch(&t, &env, "direct", &url);
+        assert_eq!(code, 0, "{} out={} err={}", path, out, err);
+    }
+}
+
+#[test]
+fn snapshot_fetch_login_refuses_username_first_form() {
+    let t = T::new();
+    open_program(&t);
+    let mut config = FakeCdpConfig::new();
+    config.username_visible = true;
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = login_fetch(&t, &env, "page", "http://example.test/page");
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("login wall"), "{}", err);
+    assert!(err.contains("username-first"), "{}", err);
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_fails_closed_when_status_is_missing() {
+    let t = T::new();
+    open_program(&t);
+    let mut config = FakeCdpConfig::new();
+    config.omit_status = true;
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = login_fetch(&t, &env, "page", "http://example.test/page");
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("no HTTP status"), "{}", err);
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_strips_scripts_hidden_values_and_csrf_meta() {
+    let t = T::new();
+    open_program(&t);
+    let mut config = FakeCdpConfig::new();
+    config.html = "<html><head><meta name=\"csrf-token\" content=\"csrfSecret\"><meta name=\"viewport\" content=\"width=device-width\"></head><body><p>Visible page text</p><script>window.secret = 'scriptSecret';</script><input type=\"hidden\" name=\"authenticity_token\" value=\"hiddenSecret\"><input type=\"text\" name=\"q\" value=\"keepMe\"></body></html>".to_string();
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = login_fetch(&t, &env, "sanitized", "http://example.test/page");
+    assert_eq!(code, 0, "out={} err={}", out, err);
+    let html = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "sanitized",
+        "--form",
+        "html",
+    ]);
+    assert!(!html.contains("scriptSecret"), "{}", html);
+    assert!(!html.contains("<script"), "{}", html);
+    assert!(!html.contains("hiddenSecret"), "{}", html);
+    assert!(!html.contains("csrfSecret"), "{}", html);
+    assert!(!html.contains("csrf-token"), "{}", html);
+    assert!(html.contains("Visible page text"), "{}", html);
+    assert!(html.contains("keepMe"), "{}", html);
+    let text = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "sanitized",
+        "--form",
+        "text",
+    ]);
+    assert!(text.contains("Visible page text"), "{}", text);
+}
+
+#[test]
+fn snapshot_fetch_login_answers_cdp_ping_with_pong() {
+    let t = T::new();
+    open_program(&t);
+    let mut config = FakeCdpConfig::new();
+    config.send_ping = true;
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = login_fetch(&t, &env, "page", "http://example.test/page");
+    assert_eq!(code, 0, "out={} err={}", out, err);
+    assert!(
+        cdp.pong_received.load(Ordering::SeqCst),
+        "client should answer Ping with Pong"
+    );
+}
+
+#[test]
+fn snapshot_fetch_login_waits_for_late_content_and_pending_xhr() {
+    let t = T::new();
+    open_program(&t);
+
+    let mut config = FakeCdpConfig::new();
+    config.text_polls = vec![
+        "Loading...".to_string(),
+        "Loading...".to_string(),
+        "Final content".to_string(),
+    ];
+    config.html = "<html><body><p>Final content</p></body></html>".to_string();
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "late",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 0, "out={} err={}", out, err);
+    let body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "late",
+    ]);
+    assert!(body.contains("Final content"), "{}", body);
+    assert!(cdp.target_closed.load(Ordering::SeqCst));
+    let hosts = cdp.host_headers.lock().unwrap().clone();
+    assert!(!hosts.is_empty(), "CDP HTTP request should be made");
+    for host in hosts {
+        assert!(
+            host == "127.0.0.1" || host.parse::<std::net::IpAddr>().is_ok(),
+            "Host header must be an IP or 127.0.0.1, got {:?}",
+            host
+        );
+    }
+
+    let mut config = FakeCdpConfig::new();
+    config.text_polls = vec!["Final content".to_string()];
+    config.pending_xhr_polls = Some(3);
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "xhr",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 0, "out={} err={}", out, err);
+    let body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "xhr",
+    ]);
+    assert!(body.contains("Final content"), "{}", body);
+}
+
+#[test]
+fn snapshot_fetch_login_fails_when_the_page_never_settles() {
+    let t = T::new();
+    open_program(&t);
+
+    let mut config = FakeCdpConfig::new();
+    config.never_settle = true;
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("timed out"), "{}", err);
+
+    let mut config = FakeCdpConfig::new();
+    config.never_finish_xhr = true;
+    let cdp = spawn_fake_cdp(config);
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("timed out"), "{}", err);
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn snapshot_fetch_login_fails_when_the_login_browser_is_busy() {
+    let t = T::new();
+    open_program(&t);
+    let lock = t.root.join(".locks/login-browser.lock");
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::fs::write(&lock, "held\n").unwrap();
+    let cdp = spawn_fake_cdp(FakeCdpConfig::new());
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let (code, out, err) = t.run_env(
+        &[
+            "snapshot",
+            "fetch",
+            "--program",
+            "hackerone/acme",
+            "--kind",
+            "announcements",
+            "--name",
+            "page",
+            "--url",
+            "http://example.test/page",
+            "--login",
+        ],
+        &env,
+    );
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("login browser busy"), "{}", err);
+    assert!(
+        cdp.host_headers.lock().unwrap().is_empty(),
+        "no CDP connection should be made"
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
+}
+
+#[test]
+fn serve_mcp_fetch_snapshot_login_uses_the_login_browser() {
+    let t = T::new();
+    open_program(&t);
+    let cdp = spawn_fake_cdp(FakeCdpConfig::new());
+    let cdp_url = cdp.url();
+    let env = login_env(&cdp_url, "example.test");
+    let server = Serve::start_env(&t, &env);
+    let mcp = HttpMcp::start(server.port);
+    let result = mcp.ok_json(
+        "fetch_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "announcements",
+            "name": "login-page",
+            "url": "http://example.test/page",
+            "login": true,
+        }),
+    );
+    assert_eq!(result["changed"], json!(true));
+    let body = mcp.ok(
+        "read_snapshot",
+        json!({
+            "program": "hackerone/acme",
+            "kind": "announcements",
+            "name": "login-page",
+            "form": "text",
+        }),
+    );
+    assert!(body.contains("Visible page text"), "{}", body);
+}
+
+#[test]
+#[ignore]
+fn chromium_login_capture_renders_a_local_page() {
+    let Ok(cdp_url) = std::env::var("ZB_TEST_CHROMIUM_CDP_URL") else {
+        eprintln!("skipping: set ZB_TEST_CHROMIUM_CDP_URL to a running Chromium CDP endpoint");
+        return;
+    };
+    let t = T::new();
+    open_program(&t);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut request = [0u8; 4096];
+            let n = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..n]);
+            let path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let body = match path {
+                "/page" => "<html><body><p>Initial text</p><div id=\"root\"></div><script>setTimeout(() => { document.getElementById('root').innerText = 'Rendered later'; }, 100);</script></body></html>",
+                "/username" => "<html><body><p>Sign in</p><form><input autocomplete=\"username\" name=\"identifier\"><button>Next</button></form></body></html>",
+                "/shadow" => "<html><body><p>Sign in</p><div id=\"host\"></div><script>const root = document.getElementById('host').attachShadow({mode:'open'}); root.innerHTML = '<input type=\"password\" name=\"pw\">';</script></body></html>",
+                "/iframe" => "<html><body><p>Sign in</p><iframe srcdoc=\"<input type='password' name='pw'>\"></iframe></body></html>",
+                "/newsletter" => "<html><body><header><a href=\"/login\">Sign in</a></header><main><p>Public program page</p><form><input type=\"email\" name=\"email\" placeholder=\"Email\"><button>Subscribe</button></form></main></body></html>",
+                "/authorization-testing-rules" => "<html><body><h1>Authorization testing rules</h1><p>Public text</p></body></html>",
+                "/redirect-login" => "<html><body><p>Redirecting...</p><script>location.href = '/login';</script></body></html>",
+                "/login" => "<html><body><h1>Sign in</h1><p>Username only</p><form><input autocomplete=\"username\" name=\"username\"><button>Next</button></form></body></html>",
+                _ => "<html><body><p>Not found</p></body></html>",
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        }
+    });
+    let env = [
+        ("ZB_LOGIN_BROWSER_CDP_URL", cdp_url.as_str()),
+        ("ZB_LOGIN_BROWSER_HOSTS", "127.0.0.1"),
+        ("ZB_LOGIN_BROWSER_SETTLE_MS", "500"),
+        ("ZB_LOGIN_BROWSER_CAP_MS", "15000"),
+    ];
+    let (code, out, err) = login_fetch(&t, &env, "rendered", &format!("{}/page", base));
+    assert_eq!(code, 0, "out={} err={}", out, err);
+    let body = t.zb_ok(&[
+        "snapshot",
+        "show",
+        "--program",
+        "hackerone/acme",
+        "--kind",
+        "announcements",
+        "--name",
+        "rendered",
+    ]);
+    assert!(body.contains("Rendered later"), "{}", body);
+
+    for (name, path, needle) in [
+        ("username", "/username", "username-first"),
+        ("shadow", "/shadow", "visible password input"),
+        ("iframe", "/iframe", "visible password input"),
+        ("redirect", "/redirect-login", "login wall"),
+    ] {
+        let (code, out, err) = login_fetch(&t, &env, name, &format!("{}{}", base, path));
+        assert_eq!(code, 1, "{} out={} err={}", path, out, err);
+        assert!(err.contains(needle), "{}: {}", path, err);
+    }
+
+    for (name, path) in [
+        ("newsletter", "/newsletter"),
+        ("rules", "/authorization-testing-rules"),
+    ] {
+        let (code, out, err) = login_fetch(&t, &env, name, &format!("{}{}", base, path));
+        assert_eq!(code, 0, "{} out={} err={}", path, out, err);
+    }
+}
+
+#[test]
+fn policy_fetch_refuses_redirect_to_login_wall() {
+    let t = T::new();
+    open_program(&t);
+    let landing = html_stub_path("/login", "<h1>Sign in</h1><p>Please sign in</p>");
+    let redirect = redirect_stub(&landing);
+    let (code, out, err) = t.run(&[
+        "policy",
+        "fetch",
+        "hackerone/acme",
         "--url",
         &redirect,
     ]);
+    assert_eq!(code, 1, "out={} err={}", out, err);
+    assert!(err.contains("login wall"), "{}", err);
+    assert_eq!(
+        std::fs::read_to_string(t.root.join("programs/hackerone/acme/policy.md")).unwrap(),
+        "# Policy\n"
+    );
+    let listed: Value = serde_json::from_str(&t.zb_ok(&[
+        "snapshot",
+        "list",
+        "--program",
+        "hackerone/acme",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(listed, json!([]));
 }
 
 #[test]

@@ -433,18 +433,6 @@ fn curl_get_once(
     })
 }
 
-/// Fetch a user-supplied http/https URL only, validating every redirect hop
-/// and refusing local/private targets unless a test override is set.
-pub fn http_get(url: &str) -> Res<String> {
-    http_get_with(
-        url,
-        crate::snapshots::SNAPSHOT_HTML_MAX_BYTES,
-        private_network_allowed(),
-        &resolve_addrs,
-        "curl",
-    )
-}
-
 /// Fetch a URL and return the body with the final URL after redirects.
 pub fn http_get_final(url: &str) -> Res<(String, String)> {
     http_get_with_final(
@@ -456,6 +444,42 @@ pub fn http_get_final(url: &str) -> Res<(String, String)> {
     )
 }
 
+fn is_login_wall_token(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "login"
+            | "signin"
+            | "sign-in"
+            | "sign_in"
+            | "auth"
+            | "authenticate"
+            | "sso"
+            | "oauth"
+            | "authorize"
+            | "session-expired"
+            | "session_expired"
+            | "expired"
+            | "account"
+            | "accounts"
+    )
+}
+
+pub fn has_login_wall_segment(url: &str) -> bool {
+    let Ok(parsed) = zb_http::parse_url(url) else {
+        return false;
+    };
+    let path = parsed.path.split(['?', '#']).next().unwrap_or("");
+    if path.split('/').any(is_login_wall_token) {
+        return true;
+    }
+    parsed.host.split('.').any(is_login_wall_token)
+}
+
+pub fn redirected_to_login_wall(requested: &str, final_url: &str) -> bool {
+    has_login_wall_segment(final_url) && !has_login_wall_segment(requested)
+}
+
+#[cfg(test)]
 fn http_get_with<'a>(
     url: &str,
     max_bytes: usize,
@@ -3217,5 +3241,61 @@ mod tests {
             html_to_text("<html><head><title>Just a moment...</title><body>Real body text</body>"),
             "Real body text"
         );
+    }
+
+    #[test]
+    fn login_wall_urls_match_whole_path_segments_and_host_labels() {
+        for url in [
+            "http://example.test/login",
+            "http://example.test/signin",
+            "http://example.test/sign-in",
+            "http://example.test/auth",
+            "http://example.test/sso",
+            "http://example.test/oauth/authorize",
+            "http://example.test/session-expired",
+            "http://example.test/account",
+            "http://example.test/accounts",
+            "http://login.example.test/page",
+            "http://auth.example.test/page",
+            "http://sso.example.test/page",
+            "http://oauth.example.test/page",
+            "http://accounts.example.test/page",
+        ] {
+            assert!(has_login_wall_segment(url), "{}", url);
+        }
+        for url in [
+            "http://example.test/authors",
+            "http://example.test/authorization-testing-rules",
+            "http://example.test/login-help",
+            "http://example.test/page",
+            "http://myaccount.example.test/page",
+            "http://example.test/",
+        ] {
+            assert!(!has_login_wall_segment(url), "{}", url);
+        }
+    }
+
+    #[test]
+    fn redirected_to_login_wall_ignores_direct_login_urls() {
+        assert!(redirected_to_login_wall(
+            "http://example.test/page",
+            "http://example.test/login"
+        ));
+        assert!(redirected_to_login_wall(
+            "http://example.test/page",
+            "http://login.example.test/page"
+        ));
+        assert!(!redirected_to_login_wall(
+            "http://example.test/login",
+            "http://example.test/login"
+        ));
+        assert!(!redirected_to_login_wall(
+            "http://example.test/page",
+            "http://example.test/authors"
+        ));
+        assert!(!redirected_to_login_wall(
+            "http://example.test/page",
+            "http://example.test/authorization-testing-rules"
+        ));
     }
 }
