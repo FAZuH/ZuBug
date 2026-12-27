@@ -2052,9 +2052,11 @@ absent (`sessions`, `slots`, `findings`, `applied` as empty lists; `campaign`,
 `boot_id`, `zb_version`, `quota_wait_until` as null). A session's `parent`,
 `role`, `state` and `tokens` accept `null` as absent (`role`/`state` keep their
 stored value after the first report; `tokens` stay at zero). `applied` lists
-decided or expired request ids the plugin has handled. `campaign` and each
-`slots`, `findings` and `applied` entry are capped at 1 KiB, and each of those
-lists at 4096 entries; over-limit input answers `400`.
+decided or expired request ids the plugin has handled. `machine`, `boot_id`,
+`campaign`, `zb_version`, `quota_wait_until`, each session's `session`, `parent`,
+`role` and `state`, and each `slots`, `findings` and `applied` entry are capped
+at 1 KiB; the `sessions`, `slots`, `findings`, `applied` and `warnings` lists at
+4096 entries; each warning entry at 16 KiB; over-limit input answers `400`.
 A new `boot_id` (including the first one) frees that machine's slots and marks
 its older pending permissions and questions `stale`; `needs_you` stays.
 Sessions
