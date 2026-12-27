@@ -1505,7 +1505,7 @@ fn finding_created_during_campaign_counts_at_its_initial_state() {
 }
 
 #[test]
-fn event_rows_are_parsed_once_regardless_of_refs_and_budgets() {
+fn reach_rows_are_read_once_regardless_of_refs_and_budgets() {
     let tmp = TempStore::new();
     let store = &tmp.store;
     let t0 = at("2026-01-05T10:00:00Z");
@@ -1580,6 +1580,16 @@ fn event_rows_are_parsed_once_regardless_of_refs_and_budgets() {
         )
         .unwrap();
     assert!(total_events >= 140, "{total_events}");
+    let reach_rows: i64 = store
+        .open_db()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM finding_reach WHERE program = ?1",
+            params![program],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(reach_rows, 40, "20 findings x 2 states");
     let empty = std::collections::BTreeSet::new();
     let ref_strs: Vec<&str> = refs.iter().map(String::as_str).collect();
     let body = checkin("hunt-box-1", Some(&id), vec![], ref_strs);
@@ -1587,8 +1597,8 @@ fn event_rows_are_parsed_once_regardless_of_refs_and_budgets() {
     let evaluated =
         budget::evaluate_campaign(store, &id, at("2026-01-05T10:02:00Z"), &empty).unwrap();
     assert_eq!(
-        evaluated.snapshot.event_rows_parsed as i64, total_events,
-        "one evaluation parses each program event row once, not per ref or budget"
+        evaluated.snapshot.event_rows_parsed as i64, reach_rows,
+        "one evaluation reads each reach row once, not per ref or budget"
     );
     get_campaign(store, &id, at("2026-01-05T10:02:00Z")).unwrap();
     let more_budgets = settings(
@@ -1616,8 +1626,8 @@ fn event_rows_are_parsed_once_regardless_of_refs_and_budgets() {
     let evaluated =
         budget::evaluate_campaign(store, &id, at("2026-01-05T10:02:00Z"), &empty).unwrap();
     assert_eq!(
-        evaluated.snapshot.event_rows_parsed as i64, total_events,
-        "more budgets do not multiply event parsing"
+        evaluated.snapshot.event_rows_parsed as i64, reach_rows,
+        "more budgets do not multiply reach reads"
     );
     get_campaign(store, &id, at("2026-01-05T10:02:00Z")).unwrap();
 }
@@ -3642,3 +3652,464 @@ fn check_in_version_and_quota_wait_until_are_bounded() {
         "{response:?}"
     );
 }
+
+fn downgrade_to_v8(store: &Store) {
+    let conn = store.open_db().unwrap();
+    conn.execute_batch(
+        "DROP TRIGGER IF EXISTS events_finding_reach_insert;
+         DROP TRIGGER IF EXISTS events_finding_reach_delete;
+         DROP TRIGGER IF EXISTS events_finding_reach_update;
+         DROP VIEW IF EXISTS event_reach;
+         DROP TABLE IF EXISTS finding_reach;
+         UPDATE schema_version SET version = 8;",
+    )
+    .unwrap();
+}
+
+fn mixed_events() -> Vec<(&'static str, String)> {
+    let a = "example-platform/example-program";
+    let b = "example-platform/other-program";
+    let event = |program: &'static str, value: Value| (program, serde_json::to_string(&value).unwrap());
+    vec![
+        event(a, json!({"ts":"2026-01-05T10:01:00Z","event":"finding_set","actor":"tester","finding":"slug-1","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:02:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc"}})),
+        event(a, json!({"event":"finding_set","actor":"tester","finding":"slug-2","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:03:00Z","event":"finding_set","actor":"tester","finding":"slug-2","data":{"state_from":"poc","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:04:00Z","event":"finding_set","actor":"tester","data":{"finding":"slug-3","state_from":"provisional","state_to":"poc_verified"}})),
+        event(a, json!({"ts":"2026-01-05T09:00:00Z","event":"finding_set","actor":"tester","finding":"slug-4","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:05:00Z","event":"finding_set","actor":"tester","finding":"slug-4","data":{"state_from":"poc","state_to":"poc_verified"}})),
+        event(a, json!({"ts":"not-a-timestamp","event":"finding_set","actor":"tester","finding":"slug-5","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":123,"event":"finding_set","actor":"tester","finding":"slug-6","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:06:00Z","event":"finding_set","actor":"tester","finding":123,"data":{"finding":"slug-7","state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:07:00Z","event":"finding_set","actor":"tester","finding":"slug-8","data":{"state_from":"provisional","state_to":123}})),
+        event(a, json!({"ts":"2026-01-05T10:08:00Z","event":"other","actor":"tester","finding":"slug-9","data":{"state_from":"provisional","state_to":"poc"}})),
+        (a, "not json".to_string()),
+        (a, "[]".to_string()),
+        (a, "null".to_string()),
+        (a, "123".to_string()),
+        (a, "\"finding_set\"".to_string()),
+        event(a, json!({"ts":"2026-01-05T10:09:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:10:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"poc","state_to":"poc_verified"}})),
+        event(a, json!({"ts":"2026-01-05T10:11:00Z","event":"finding_set","actor":"tester","finding":"slug-10","data":{"state_from":"poc_verified","state_to":"poc"}})),
+        event(b, json!({"ts":"2026-01-05T10:12:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc_verified"}})),
+        event(b, json!({"ts":"2026-01-05T10:13:00Z","event":"finding_set","actor":"tester","finding":"slug-b","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(b, json!({"ts":"2026-01-05T10:14:00Z","event":"finding_set","actor":"tester","finding":"slug-b","data":{"state_from":"poc","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:15:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:16:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"poc","state_to":"poc_verified"}})),
+        event(a, json!({"ts":"2026-01-05T10:17:00Z","event":"finding_set","actor":"tester","finding":"slug-11","data":{"state_from":"poc_verified","state_to":"verified"}})),
+        event(a, json!({"ts":"2026-01-05T10:18:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:19:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"poc","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:20:00Z","event":"finding_set","actor":"tester","finding":"slug-12","data":{"state_from":"poc","state_to":"poc_verified"}})),
+        event(a, json!({"ts":"2026-01-05T10:21:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:22:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"poc","state_to":"poc_verified"}})),
+        event(a, json!({"ts":"2026-01-05T10:23:00Z","event":"finding_set","actor":"tester","finding":"slug-13","data":{"state_from":"poc_verified","state_to":"verified"}})),
+        event("", json!({"ts":"2026-01-05T10:24:00Z","event":"finding_set","actor":"tester","finding":"example-platform/example-program/slug-1","data":{"state_from":"poc","state_to":"poc"}})),
+        event("", json!({"ts":"2026-01-05T10:25:00Z","event":"finding_set","actor":"tester","finding":"slug-empty","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:26:00Z","event":"finding_set","actor":"tester","finding":"","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:27:00Z","event":"finding_set","actor":"tester","finding":"weird/ref","data":{"state_from":"provisional","state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:28:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"poc"}})),
+        event(a, json!({"ts":"2026-01-05T10:29:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"poc_verified"}})),
+        event(a, json!({"ts":"2026-01-05T10:30:00Z","event":"finding_set","actor":"tester","finding":"slug-20","data":{"state_to":"verified"}})),
+    ]
+}
+
+fn seed_mixed_events(store: &Store) {
+    let conn = store.open_db().unwrap();
+    for (program, data) in mixed_events() {
+        conn.execute(
+            "INSERT INTO events (program, data) VALUES (?1, ?2)",
+            params![program, data],
+        )
+        .unwrap();
+    }
+}
+
+fn old_extract_reach_rows(
+    conn: &rusqlite::Connection,
+) -> std::collections::BTreeMap<(String, String, String), (i64, Option<String>)> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stmt = conn
+        .prepare("SELECT seq, program, data FROM events ORDER BY seq")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .unwrap();
+    for row in rows {
+        let (seq, program, text) = row.unwrap();
+        let Ok(event) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if event.get("event").and_then(Value::as_str) != Some("finding_set") {
+            continue;
+        }
+        let Some(raw) = event
+            .get("finding")
+            .and_then(Value::as_str)
+            .or_else(|| event.pointer("/data/finding").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        let reference = if raw.contains('/') {
+            raw.to_string()
+        } else if program.is_empty() {
+            continue;
+        } else {
+            format!("{program}/{raw}")
+        };
+        let Some(state_to) = event.pointer("/data/state_to").and_then(Value::as_str) else {
+            continue;
+        };
+        let ts = event.get("ts").and_then(Value::as_str).map(str::to_string);
+        let key = (program, reference, state_to.to_string());
+        match out.get(&key) {
+            Some((existing_seq, _)) if *existing_seq <= seq => {}
+            _ => {
+                out.insert(key, (seq, ts));
+            }
+        }
+    }
+    out
+}
+
+fn table_reach_rows(
+    conn: &rusqlite::Connection,
+) -> std::collections::BTreeMap<(String, String, String), (i64, Option<String>)> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stmt = conn
+        .prepare("SELECT program, finding, state, seq, ts FROM finding_reach")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })
+        .unwrap();
+    for row in rows {
+        let (program, finding, state, seq, ts) = row.unwrap();
+        out.insert((program, finding, state), (seq, ts));
+    }
+    out
+}
+
+fn old_load_reach_events(
+    conn: &rusqlite::Connection,
+    programs: &std::collections::BTreeSet<String>,
+) -> (
+    std::collections::BTreeMap<String, Vec<budget::ReachEvent>>,
+    usize,
+) {
+    let mut out: std::collections::BTreeMap<String, Vec<budget::ReachEvent>> =
+        std::collections::BTreeMap::new();
+    let placeholders = vec!["?"; programs.len()].join(", ");
+    let sql =
+        format!("SELECT program, data FROM events WHERE program IN ({placeholders}) ORDER BY seq");
+    let mut stmt = conn.prepare(&sql).unwrap();
+    let rows = stmt
+        .query_map(
+            rusqlite::params_from_iter(programs.iter().map(String::as_str)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .unwrap();
+    let mut parsed_rows = 0usize;
+    for row in rows {
+        let (program, text) = row.unwrap();
+        parsed_rows += 1;
+        let Ok(event) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        if event.get("event").and_then(Value::as_str) != Some("finding_set") {
+            continue;
+        }
+        let Some(raw) = event
+            .get("finding")
+            .and_then(Value::as_str)
+            .or_else(|| event.pointer("/data/finding").and_then(Value::as_str))
+        else {
+            continue;
+        };
+        let reference = if raw.contains('/') {
+            raw.to_string()
+        } else if program.is_empty() {
+            continue;
+        } else {
+            format!("{program}/{raw}")
+        };
+        let Some(state_to) = event.pointer("/data/state_to").and_then(Value::as_str) else {
+            continue;
+        };
+        let ts = event
+            .get("ts")
+            .and_then(Value::as_str)
+            .and_then(|text| parse_timestamp(text).ok());
+        out.entry(reference).or_default().push(budget::ReachEvent {
+            state_to: state_to.to_string(),
+            ts,
+        });
+    }
+    (out, parsed_rows)
+}
+
+#[test]
+fn finding_reach_matches_old_event_scan_on_mixed_history() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    seed_mixed_events(store);
+    let conn = store.open_db().unwrap();
+    assert_eq!(table_reach_rows(&conn), old_extract_reach_rows(&conn));
+    let programs: std::collections::BTreeSet<String> = mixed_events()
+        .into_iter()
+        .map(|(program, _)| program.to_string())
+        .collect();
+    let (old_events, _) = old_load_reach_events(&conn, &programs);
+    let (new_events, _) = budget::load_reach_events(&conn, &programs).unwrap();
+    let started = at("2026-01-05T10:00:00Z");
+    for finding in old_events.keys() {
+        for counts_from in ["provisional", "poc", "poc_verified", "verified"] {
+            assert_eq!(
+                budget::first_reach_after(old_events.get(finding), counts_from, started),
+                budget::first_reach_after(new_events.get(finding), counts_from, started),
+                "{finding} {counts_from}"
+            );
+        }
+    }
+}
+
+#[test]
+fn init_migrates_v8_store_and_backfills_finding_reach() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    downgrade_to_v8(store);
+    seed_mixed_events(store);
+    store.bootstrap_schema().unwrap();
+    let conn = store.open_db().unwrap();
+    let version: i64 = conn
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, crate::store::SCHEMA_VERSION);
+    assert_eq!(table_reach_rows(&conn), old_extract_reach_rows(&conn));
+    let triggers: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'events_finding_reach_%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(triggers, 3);
+}
+
+#[test]
+fn failed_finding_reach_migration_rolls_back() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    downgrade_to_v8(store);
+    seed_mixed_events(store);
+    let conn = store.open_db().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE finding_reach (
+           program TEXT NOT NULL,
+           finding TEXT NOT NULL,
+           state TEXT NOT NULL,
+           seq INTEGER NOT NULL,
+           ts TEXT,
+           PRIMARY KEY (program, finding, state)
+         );
+         CREATE TRIGGER finding_reach_abort BEFORE INSERT ON finding_reach
+         BEGIN
+           SELECT RAISE(ABORT, 'boom');
+         END;",
+    )
+    .unwrap();
+    drop(conn);
+    let err = store.bootstrap_schema().unwrap_err();
+    assert!(err.contains("boom") || err.contains("migration to 9"), "{err}");
+    let conn = store.open_db().unwrap();
+    let version: i64 = conn
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 8);
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM finding_reach", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "a failed upgrade leaves no half-filled table");
+    let view: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'view' AND name = 'event_reach'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(view, 0, "objects created by the failed upgrade roll back");
+}
+
+#[test]
+fn finding_reach_triggers_follow_direct_sql_insert_update_delete() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let program = "example-platform/example-program";
+    let conn = store.open_db().unwrap();
+    let insert = |data: &str| {
+        conn.execute(
+            "INSERT INTO events (program, data) VALUES (?1, ?2)",
+            params![program, data],
+        )
+        .unwrap();
+    };
+    insert(r#"{"ts":"2026-01-05T10:01:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc"}}"#);
+    insert(r#"{"ts":"2026-01-05T10:02:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc"}}"#);
+    insert(r#"{"ts":"2026-01-05T10:03:00Z","event":"finding_set","finding":"slug","data":{"state_to":"poc_verified"}}"#);
+    let rows = table_reach_rows(&conn);
+    assert_eq!(
+        rows.get(&(program.to_string(), format!("{program}/slug"), "poc".to_string())),
+        Some(&(1, Some("2026-01-05T10:01:00Z".to_string())))
+    );
+    assert_eq!(
+        rows.get(&(program.to_string(), format!("{program}/slug"), "poc_verified".to_string())),
+        Some(&(3, Some("2026-01-05T10:03:00Z".to_string())))
+    );
+    conn.execute(
+        "UPDATE events SET data = ?1 WHERE seq = 1",
+        params![r#"{"ts":"2026-01-05T10:04:00Z","event":"finding_set","finding":"slug","data":{"state_to":"verified"}}"#],
+    )
+    .unwrap();
+    let rows = table_reach_rows(&conn);
+    assert_eq!(
+        rows.get(&(program.to_string(), format!("{program}/slug"), "poc".to_string())),
+        Some(&(2, Some("2026-01-05T10:02:00Z".to_string())))
+    );
+    assert_eq!(
+        rows.get(&(program.to_string(), format!("{program}/slug"), "verified".to_string())),
+        Some(&(1, Some("2026-01-05T10:04:00Z".to_string())))
+    );
+    conn.execute("DELETE FROM events WHERE seq = 2", []).unwrap();
+    let rows = table_reach_rows(&conn);
+    assert!(!rows.contains_key(&(program.to_string(), format!("{program}/slug"), "poc".to_string())));
+    drop(conn);
+    let mut conn = store.open_db().unwrap();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute(
+        "INSERT INTO events (program, data) VALUES (?1, ?2)",
+        params![program, r#"{"ts":"2026-01-05T10:05:00Z","event":"finding_set","finding":"rollback","data":{"state_to":"poc"}}"#],
+    )
+    .unwrap();
+    tx.rollback().unwrap();
+    let rows = table_reach_rows(&conn);
+    assert!(!rows.contains_key(&(program.to_string(), format!("{program}/rollback"), "poc".to_string())));
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM events WHERE data LIKE '%rollback%'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn budget_checks_read_only_finding_reach_with_large_event_history() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let program = "example-platform/example-program";
+    add_program(store, "example-platform", "example-program", json!([]), json!([]));
+    set_budget(
+        store,
+        &settings(
+            json!({
+                "time_seconds": {"limit": 10000, "mode": "warn"},
+                "tokens": {"limit": 1000000, "mode": "warn"},
+                "findings": {"limit": 100, "mode": "soft", "counts_from": "poc_verified", "min_severity": "high"},
+                "subagents": {"limit": 5},
+            }),
+            json!({}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let reference = format!("{program}/finding-0");
+    add_finding(
+        store,
+        &reference,
+        finding_record(program, "finding-0", "provisional", vendor("high"), "app.example.com"),
+    );
+    add_state_event(store, program, "2026-01-05T10:01:00Z", "finding-0", "poc_verified");
+    let conn = store.open_db().unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    {
+        let mut stmt = tx
+            .prepare("INSERT INTO events (program, data) VALUES (?1, ?2)")
+            .unwrap();
+        let data = r#"{"ts":"2026-01-05T10:01:30Z","event":"gate_check","actor":"tester","data":{}}"#;
+        for _ in 0..100_000 {
+            stmt.execute(params![program, data]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    drop(conn);
+    let body = checkin("hunt-box-1", Some(&id), vec![], vec![reference.as_str()]);
+    plugin_check_in(store, &body, at("2026-01-05T10:02:00Z")).unwrap();
+    let empty = std::collections::BTreeSet::new();
+    let evaluated =
+        budget::evaluate_campaign(store, &id, at("2026-01-05T10:02:00Z"), &empty).unwrap();
+    assert_eq!(evaluated.snapshot.event_rows_parsed, 2);
+    assert_eq!(evaluated.snapshot.fleet_findings, vec![reference.clone()]);
+    let state =
+        budget::read_budget_state_db(store, &id, at("2026-01-05T10:02:00Z"), &empty).unwrap();
+    assert_eq!(state.snapshot.event_rows_parsed, 2);
+    let slot_body = json!({"campaign": id, "machine": "hunt-box-1", "session": "ses_a1"});
+    let granted = plugin_slot_put(store, "s-1", &slot_body, at("2026-01-05T10:02:00Z")).unwrap();
+    assert_eq!(granted["granted"], json!(true));
+}
+
+#[test]
+fn stale_plan_rejects_new_finding_set_event() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let program = "example-platform/example-program";
+    add_program(store, "example-platform", "example-program", json!([]), json!([]));
+    set_budget(
+        store,
+        &settings(
+            json!({"findings": {"limit": 1, "mode": "soft", "counts_from": "poc_verified", "min_severity": "high"}}),
+            json!({}),
+        ),
+        t0,
+    );
+    let id = start_one(store, t0);
+    let reference = format!("{program}/finding-0");
+    add_finding(
+        store,
+        &reference,
+        finding_record(program, "finding-0", "provisional", vendor("high"), "app.example.com"),
+    );
+    let body = checkin("hunt-box-1", Some(&id), vec![], vec![reference.as_str()]);
+    plugin_check_in(store, &body, t0 + chrono::Duration::seconds(1)).unwrap();
+    let read_now = t0 + chrono::Duration::seconds(2);
+    let empty = std::collections::BTreeSet::new();
+    let state = budget::read_budget_state_db(store, &id, read_now, &empty).unwrap();
+    assert!(state.plan.is_empty(), "no finding has reached poc_verified yet");
+    add_state_event(store, program, "2026-01-05T10:00:03Z", "finding-0", "poc_verified");
+    let mut conn = store.open_db().unwrap();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let applied =
+        budget::validate_and_apply_plan_tx(&tx, &id, &state.snapshot, read_now, &empty).unwrap();
+    assert!(applied.is_none(), "a new finding_set event invalidates the snapshot");
+    tx.commit().unwrap();
+    drop(conn);
+    let evaluated = budget::evaluate_campaign(store, &id, read_now, &empty).unwrap();
+    assert_eq!(evaluated.campaign.status, "stopped");
+    assert_eq!(evaluated.stops.len(), 1);
+    assert_eq!(evaluated.stops[0].budget, "findings");
+}
+
