@@ -11,6 +11,11 @@ export const CHANNELS = "hunts/"
 export const IDLE_BEFORE_LEAVE_MS = 60 * 60_000
 export const POLL_INTERVAL_MS = 5_000
 export const RETRY_MS = 20_000
+export const DOORBELL_WAIT_MS = 25_000
+export const DOORBELL_GAP_MS = 1_000
+export const DOORBELL_RETRY_MS = 1_000
+export const DOORBELL_MAX_RETRY_MS = 30_000
+export const DOORBELL_TIMEOUT_MARGIN_MS = 5_000
 
 export const NO_BOARD =
   "This ZuBug server has no board yet. It needs version 0.6 or newer, started with deploy/zb-serve/compose.yaml."
