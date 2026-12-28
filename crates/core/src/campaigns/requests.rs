@@ -471,7 +471,7 @@ fn parse_request(id: &str, body: &Value) -> CampaignResult<RequestInput> {
     })
 }
 
-fn session_role(
+pub(super) fn session_role(
     conn: &Connection,
     campaign: &str,
     machine: &str,
@@ -733,6 +733,15 @@ pub fn plugin_request_put_outcome(
         }
         let deadline = request_deadline(&input.kind, &campaign, now);
         let role = session_role(tx, &input.campaign, &input.machine, &input.session)?;
+        let coordinator_machine = campaign
+            .data
+            .get("coordinator_machine")
+            .and_then(Value::as_str);
+        if role == "coordinator" && coordinator_machine != Some(input.machine.as_str()) {
+            return Err(super::conflict(
+                "session is no longer the campaign coordinator",
+            ));
+        }
         let mut data = input.data;
         if let Some(map) = data.as_object_mut() {
             map.insert("role".to_string(), json!(role));

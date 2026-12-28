@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use chrono::DateTime;
+use chrono::Duration;
 use chrono::Utc;
 use rusqlite::params;
 use rusqlite::Connection;
@@ -413,6 +414,33 @@ pub(super) fn machine_problems(data: &Value, now: DateTime<Utc>) -> Vec<String> 
 
 pub(super) fn machine_healthy(data: &Value, now: DateTime<Utc>) -> bool {
     machine_problems(data, now).is_empty()
+}
+
+/// When the machine became unhealthy, without clamping to server uptime.
+pub(super) fn machine_unhealthy_since_raw(
+    data: &Value,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if machine_healthy(data, now) {
+        return None;
+    }
+    if let Some(since) = data
+        .get("unhealthy_since")
+        .and_then(Value::as_str)
+        .and_then(|text| parse_timestamp(text).ok())
+    {
+        return Some(since);
+    }
+    let last = data
+        .get("last_check_in")
+        .and_then(Value::as_str)
+        .and_then(|text| parse_timestamp(text).ok())?;
+    let problems = machine_problems(data, now);
+    if problems.iter().any(|problem| problem == "no_check_in") {
+        Some(last + Duration::seconds(MACHINE_OFFLINE_SECONDS))
+    } else {
+        Some(last)
+    }
 }
 
 pub(super) fn machine_excluded(data: &Value) -> bool {
@@ -865,6 +893,115 @@ pub fn delete_campaign(store: &Store, id: &str) -> CampaignResult<()> {
     })
 }
 
+fn eligible_machines(
+    conn: &Connection,
+    now: DateTime<Utc>,
+    settings: &BudgetSettings,
+    exclude: Option<&str>,
+) -> CampaignResult<(Vec<String>, Option<&'static str>)> {
+    let mut stmt = conn
+        .prepare("SELECT name, data FROM campaign_machines ORDER BY name")
+        .map_err(|e| db_err("pick coordinator", e))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| db_err("pick coordinator", e))?;
+    let mut eligible: Vec<String> = Vec::new();
+    let mut blocked: Option<&'static str> = None;
+    for candidate in rows {
+        let (name, text) = candidate.map_err(|e| db_err("pick coordinator", e))?;
+        if exclude == Some(name.as_str()) {
+            continue;
+        }
+        let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        match machine_work_blocked(&data, now, settings.subagent_cap(&name).is_some()) {
+            None => eligible.push(name),
+            Some(reason) => {
+                if blocked.is_none() {
+                    blocked = Some(reason);
+                }
+            }
+        }
+    }
+    Ok((eligible, blocked))
+}
+
+fn pick_random_machine(eligible: &mut Vec<String>) -> String {
+    let index = u64::from_str_radix(&rand_hex(8), 16).unwrap_or(0) as usize % eligible.len();
+    eligible.swap_remove(index)
+}
+
+fn coordinator_move_due(
+    conn: &Connection,
+    now: DateTime<Utc>,
+    server_started_at: DateTime<Utc>,
+) -> CampaignResult<Option<(CampaignRow, String)>> {
+    let Some(row) = active_campaign(conn)? else {
+        return Ok(None);
+    };
+    if row.status != "running" {
+        return Ok(None);
+    }
+    let Some(coordinator) = row
+        .data
+        .get("coordinator_machine")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
+    let since = match load_machine(conn, &coordinator)? {
+        Some(data) => {
+            if machine_healthy(&data, now) {
+                return Ok(None);
+            }
+            machine_unhealthy_since_raw(&data, now)
+                .unwrap_or(server_started_at)
+                .max(server_started_at)
+        }
+        None => server_started_at,
+    };
+    if (now - since).num_seconds() < COORDINATOR_UNHEALTHY_SECONDS {
+        return Ok(None);
+    }
+    Ok(Some((row, coordinator)))
+}
+
+/// Move a running campaign's coordinator when its machine has been unhealthy
+/// for ten minutes, counting only time the server was up to observe it.
+pub fn maybe_move_coordinator(
+    store: &Store,
+    now: DateTime<Utc>,
+    server_started_at: DateTime<Utc>,
+) -> CampaignResult<Option<String>> {
+    let due = with_conn(store, |conn| {
+        Ok(coordinator_move_due(conn, now, server_started_at)?.is_some())
+    })?;
+    if !due {
+        return Ok(None);
+    }
+    with_tx(store, |tx| {
+        let Some((mut row, coordinator)) = coordinator_move_due(tx, now, server_started_at)? else {
+            return Ok(None);
+        };
+        let settings = load_settings(tx)?;
+        let (mut eligible, _) = eligible_machines(tx, now, &settings, Some(&coordinator))?;
+        if eligible.is_empty() {
+            return Ok(None);
+        }
+        let next = pick_random_machine(&mut eligible);
+        let now_string = now_text(now);
+        if let Some(obj) = row.data.as_object_mut() {
+            obj.insert("coordinator_machine".to_string(), json!(next));
+        }
+        ensure_join(tx, &row.id, &next, &now_string)?;
+        save_campaign(tx, &row)?;
+        Ok(Some(next))
+    })
+}
+
 pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignResult<Value> {
     with_tx(store, |tx| {
         let mut row = load_campaign(tx, id)?.ok_or_else(|| not_found("campaign not found"))?;
@@ -923,37 +1060,14 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                 name
             }
             None => {
-                let mut stmt = tx
-                    .prepare("SELECT name, data FROM campaign_machines ORDER BY name")
-                    .map_err(|e| db_err("pick coordinator", e))?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|e| db_err("pick coordinator", e))?;
-                let mut eligible: Vec<String> = Vec::new();
-                let mut blocked: Option<&'static str> = None;
-                for candidate in rows {
-                    let (name, text) = candidate.map_err(|e| db_err("pick coordinator", e))?;
-                    let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                    match machine_work_blocked(&data, now, settings.subagent_cap(&name).is_some()) {
-                        None => eligible.push(name),
-                        Some(reason) => {
-                            if blocked.is_none() {
-                                blocked = Some(reason);
-                            }
-                        }
-                    }
-                }
+                let (mut eligible, blocked) = eligible_machines(tx, now, &settings, None)?;
                 if eligible.is_empty() {
                     let Some(reason) = blocked else {
                         return Err(conflict("no machine has checked in"));
                     };
                     return Err(conflict(format!("no machine can take work: {reason}")));
                 }
-                let index =
-                    u64::from_str_radix(&rand_hex(8), 16).unwrap_or(0) as usize % eligible.len();
-                eligible.swap_remove(index)
+                pick_random_machine(&mut eligible)
             }
         };
         set_campaign_status(&mut row, "running");
