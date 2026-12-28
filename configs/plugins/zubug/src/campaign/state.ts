@@ -120,6 +120,17 @@ export interface RefillState {
   gaveUpAt?: number
 }
 
+export interface ReadyWakeState {
+  /** The campaign this state belongs to. */
+  campaign: string
+  /** Ready campaign tasks seen at the last check. */
+  count: number
+  /** A drop below the cap was already woken for. */
+  woken: boolean
+  /** A drop below the cap happened while no slot was free. */
+  pending?: boolean
+}
+
 export interface CampaignState {
   campaign: Campaign | null
   /** Sessions created for a campaign's roles, so a restart creates none twice. */
@@ -148,6 +159,8 @@ export interface CampaignState {
   autoAccept: boolean
   /** Keeping the machine's subagent cap filled. */
   refill?: RefillState
+  /** Waking the coordinator when few ready tasks are left. */
+  readyWake?: ReadyWakeState
   /** The chosen model the server last sent; absent until it sends one. */
   chosenModel?: ModelRef | null
   /** The model last applied to each session, by session id. */
@@ -226,6 +239,15 @@ export function parseCampaignState(raw: unknown): CampaignState {
       ...(refill.progress === true ? { progress: true } : {}),
       ...(refill.gaveUp === true ? { gaveUp: true } : {}),
       ...(number(refill.gaveUpAt) !== undefined ? { gaveUpAt: number(refill.gaveUpAt)! } : {}),
+    }
+  }
+  const readyWake = asRecord(record.readyWake)
+  if (readyWake && typeof readyWake.campaign === "string" && readyWake.campaign) {
+    state.readyWake = {
+      campaign: readyWake.campaign,
+      count: number(readyWake.count) ?? 0,
+      woken: readyWake.woken === true,
+      ...(readyWake.pending === true ? { pending: true } : {}),
     }
   }
   for (const [id, value] of Object.entries(asRecord(record.pending) ?? {})) {

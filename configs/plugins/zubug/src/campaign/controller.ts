@@ -164,6 +164,9 @@ export function createController(deps: ControllerDeps) {
     return undefined
   }
 
+  const coordinatorRole = (entry: CampaignSession): boolean =>
+    entry.role === "coordinator" || entry.agent === "coordinator"
+
   const run = (sessionID: string): Run => {
     let found = runtime.runs.get(sessionID)
     if (!found) runtime.runs.set(sessionID, (found = { running: false, ends: 0, at: loadedAt }))
@@ -629,6 +632,66 @@ export function createController(deps: ControllerDeps) {
     return undefined
   }
 
+  /** The coordinator root of the current campaign on this machine. */
+  const coordinatorRoot = (): string | undefined => {
+    const campaign = state.campaign
+    if (!campaign) return undefined
+    const rooted = state.roots[campaign.id]?.coordinator?.id
+    if (rooted) {
+      const entry = state.sessions[rooted]
+      if (entry && coordinatorRole(entry) && current(entry) && !entry.over) return rooted
+    }
+    for (const [sessionID, entry] of Object.entries(state.sessions)) {
+      if (coordinatorRole(entry) && current(entry) && !entry.over) return sessionID
+    }
+    return undefined
+  }
+
+  /** Wakes the coordinator once when ready tasks drop below the machine's cap. */
+  const readyWake = async (): Promise<void> => {
+    const campaign = state.campaign
+    if (!campaign) return
+    if (state.readyWake && state.readyWake.campaign !== campaign.id) delete state.readyWake
+    if (!online || campaign.status !== "running" || stop()) return
+    const coordinator = coordinatorRoot()
+    if (!coordinator) return
+    const entry = state.sessions[coordinator]
+    if (!entry) return
+    const board = deps.board()
+    if (!board) return
+    const cap = machineCap()
+    const count = await board.readyCount(coordinator).catch(() => undefined)
+    if (count === undefined) return
+    const wakeState = (state.readyWake ??= { campaign: campaign.id, count, woken: false })
+    if (count > wakeState.count) {
+      wakeState.woken = false
+      delete wakeState.pending
+    }
+    const dropped = count < wakeState.count
+    wakeState.count = count
+    if (cap === undefined) {
+      delete wakeState.pending
+      await persist()
+      return
+    }
+    if (dropped && count < cap && !wakeState.woken) wakeState.pending = true
+    if (!wakeState.pending || currentSlots() >= cap) {
+      await persist()
+      return
+    }
+    const sent = await tell(
+      coordinator,
+      "ZuBug campaign: few ready tasks are left",
+      `ZuBug campaign: ${count} ready task${count === 1 ? "" : "s"} left, below this machine's subagent cap of ${cap}. Create more tasks or check the campaign.`,
+      true,
+    )
+    if (sent) {
+      wakeState.woken = true
+      delete wakeState.pending
+    }
+    await persist()
+  }
+
   /** Keeps the machine's subagent cap filled by nudging the foreman. */
   const refill = async (): Promise<void> => {
     const campaign = state.campaign
@@ -911,6 +974,7 @@ export function createController(deps: ControllerDeps) {
     await retake(gone)
     sweep()
     await refill()
+    await readyWake()
     await persist()
     delay = nextDelay(delay || (baseMs ?? 5_000), ok, Object.keys(state.slots).length > 0, baseMs)
     return delay

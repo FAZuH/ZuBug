@@ -858,6 +858,7 @@ const server = {
             postTask: (task, by, text) => board.postTask(task, by, text),
             reserveClaim: (sessionID, input, callID) => board.reserveClaim(sessionID, input, callID),
             releasePending: (sessionID, task) => board.releasePending(sessionID, task),
+            readyCount: (sessionID) => board.readyCount(sessionID),
           }
         : undefined,
     )

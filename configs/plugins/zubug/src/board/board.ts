@@ -19,7 +19,7 @@ import { releasedChange, writeLabels } from "./labels.js"
 import { boardName } from "./names.js"
 import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
-import { isReviewAssistant, label, readTask } from "./tasks.js"
+import { isReviewAssistant, label, listTasks, readTask } from "./tasks.js"
 import { DEFAULT_TIMES, parseTimes, TIMES_REFRESH_MS, type BoardTimes } from "./times.js"
 import { clearTie, endTie, releaseReservation, reservePending, storeTie, type TieContext } from "./ties.js"
 import { addTools } from "./tools.js"
@@ -527,6 +527,14 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       programs.prompted(session)
       session.lastRun = now()
       void save()
+    },
+    /** Ready tasks of the session's campaign. */
+    async readyCount(sessionID: string): Promise<number> {
+      const wanted = await options.campaignLabel?.(sessionID)
+      if (!wanted || wanted.key === "") return 0
+      const name = (await create(sessionID)).name
+      const tasks = await listTasks(watcher.client, name, "ready", { [wanted.key]: wanted.value })
+      return tasks.length
     },
     ran(sessionID: string): void {
       const session = front.sessions[sessionID]

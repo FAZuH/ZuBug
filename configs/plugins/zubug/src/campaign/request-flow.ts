@@ -37,6 +37,8 @@ export interface BoardActions {
   reserveClaim(sessionID: string, input: unknown, callID: string): Promise<{ task: string; program?: string } | undefined>
   /** Drops a pending claim that never got a subagent, quietly. */
   releasePending(sessionID: string, task: string): Promise<void>
+  /** Ready tasks of the session's campaign. */
+  readyCount(sessionID: string): Promise<number>
 }
 
 export interface RequestFlowDeps {

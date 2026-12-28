@@ -28,6 +28,7 @@ async function campaign(
     skew?: { ms: number }
     permissions?: Record<string, Array<Record<string, unknown>>>
     times?: { claimMinutes: number; claimWarnMinutes: number; blockDays: number; blockWarnHours: number }
+    context?: Record<string, unknown>
   } = {},
 ) {
   const board = await startBoard()
@@ -52,6 +53,7 @@ async function campaign(
     sessions,
     ...(options.skew ? { skew: options.skew } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
+    ...(options.context ? { context: options.context } : {}),
     campaign: { manual: true, zbVersion: async () => "0.7.0", onStart: (started: CampaignApi) => (api = started) },
   })
   const tick = async (): Promise<void> => {
@@ -394,5 +396,86 @@ describe("task wakes and slots", () => {
 
     const notice = await plugin.notice("ses_mine", /new ready task/)
     expect(notice.text).toContain(`#${id}`)
+  })
+})
+
+describe("coordinator ready-task wake", () => {
+  const agents = { agent: { list: async () => ({ data: [{ id: "coordinator" }, { id: "foreman" }] }) } }
+  const withCoordinator = async () => {
+    const ctx = await campaign({ context: agents })
+    ctx.server.mode.campaign = { ...CAMPAIGN, assignment: { coordinator: true, orchestrator: false } }
+    await ctx.tick()
+    const coord = ctx.plugin.createdSessions.find((one) => one.input.agent === "coordinator")!.id
+    return { ...ctx, coord }
+  }
+
+  test("wakes the coordinator once when ready tasks drop below the cap, and again only after they rise", async () => {
+    const { plugin, server, tick, taskFor, coord } = await withCoordinator()
+    server.mode.limits = [machineCap(2)]
+    await tick()
+    const t1 = await taskFor("c-3", "One")
+    const t2 = await taskFor("c-3", "Two")
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+
+    await plugin.task("ses_mine", { action: "claim", id: t1 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toHaveLength(1)
+
+    await plugin.task("ses_mine", { action: "claim", id: t2 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toHaveLength(1)
+
+    const t3 = await taskFor("c-3", "Three")
+    await tick()
+    await plugin.task("ses_mine", { action: "claim", id: t3 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toHaveLength(2)
+  })
+
+  test("wakes on the first drop even when the coordinator never created cap tasks", async () => {
+    const { plugin, server, tick, taskFor, coord } = await withCoordinator()
+    server.mode.limits = [machineCap(2)]
+    const t1 = await taskFor("c-3", "One")
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+
+    await plugin.task("ses_mine", { action: "claim", id: t1 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toHaveLength(1)
+  })
+
+  test("does not wake without a cap or without a free slot", async () => {
+    const { plugin, server, tick, taskFor, coord } = await withCoordinator()
+    const t1 = await taskFor("c-3", "One")
+    await tick()
+    await plugin.task("ses_mine", { action: "claim", id: t1 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+
+    server.mode.limits = [machineCap(1)]
+    await plugin.executeBefore({ sessionID: "ses_orc", tool: "subagent", input: { agent: "hunter" }, id: "call_slot" })
+    const t2 = await taskFor("c-3", "Two")
+    await tick()
+    await plugin.task("ses_mine", { action: "claim", id: t2 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+  })
+
+  test("does not wake while the campaign is stopped or the server is unreachable", async () => {
+    const { plugin, server, tick, taskFor, coord } = await withCoordinator()
+    server.mode.limits = [machineCap(2)]
+    const t1 = await taskFor("c-3", "One")
+    await tick()
+    server.stop({ mode: "force", interrupt: true })
+    await tick()
+    await plugin.task("ses_mine", { action: "claim", id: t1 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+
+    server.mode.stop = null
+    server.mode.status = "down"
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
   })
 })
