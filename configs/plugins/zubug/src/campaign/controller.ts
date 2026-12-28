@@ -21,6 +21,8 @@ const FULL_RESEND_MS = 5 * 60_000
 const REFILL_MS = 60_000
 /** Failed nudges before the plugin gives up and reports a warning. */
 const REFILL_MAX_FAILURES = 3
+/** Campaign wakes in a row without work before a session is no longer woken. */
+const MAX_IDLE_WAKES = 3
 
 /** Tools other than `subagent` that start work in another session, where no budget applies. */
 const SESSION_TOOLS = new Set([
@@ -549,14 +551,29 @@ export function createController(deps: ControllerDeps) {
     }
   }
 
-  const tell = async (sessionID: string, description: string, text: string, resume: boolean): Promise<boolean> => {
+  const tell = async (
+    sessionID: string,
+    description: string,
+    text: string,
+    resume: boolean,
+    counts = true,
+  ): Promise<boolean> => {
     try {
       // A synthetic message has no prompt hook: switch before asking for a turn.
       await deps.model.applyToSession(sessionID)
       await ensureRootAgent(sessionID)
       const entry = await registry.resolve(sessionID)
       if (entry && (entry.stopped || entry.suspended)) return false
-      await session.synthetic({ sessionID, description, text, metadata: { source: "zubug", kind: "campaign" }, resume })
+      let wake = resume
+      if (wake && counts) {
+        const board = deps.board()
+        if (board && !(await board.mayWake(sessionID))) {
+          if (!run(sessionID).running) return false
+          wake = false
+        }
+      }
+      await session.synthetic({ sessionID, description, text, metadata: { source: "zubug", kind: "campaign" }, resume: wake })
+      if (wake && counts) await deps.board()?.recordWake(sessionID)
       return true
     } catch (error) {
       deps.log(new Error(`campaign notice failed: ${words(error)}`))
@@ -833,7 +850,7 @@ export function createController(deps: ControllerDeps) {
     const text = idle
       ? `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Continue the campaign: claim work and start more subagents until ${cap} slots are in use.`
       : `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Start more subagents until ${cap} slots are in use.`
-    const sent = await tell(foreman, "ZuBug campaign: start more subagents", text, idle)
+    const sent = await tell(foreman, "ZuBug campaign: start more subagents", text, idle, false)
     refillState.lastAt = now()
     refillState.slots = slots
     refillState.delivered = sent
@@ -848,17 +865,31 @@ export function createController(deps: ControllerDeps) {
     await persist()
   }
 
-  const warnings = (): Warning[] => {
+  const warnings = async (): Promise<Warning[]> => {
+    const out: Warning[] = []
     const refillState = state.refill
     const cap = machineCap()
-    if (!refillState?.gaveUp || refillState.campaign !== state.campaign?.id || cap === undefined) return []
-    return [
-      {
+    if (refillState?.gaveUp && refillState.campaign === state.campaign?.id && cap !== undefined) {
+      out.push({
         kind: "gave_up",
         ...(refillState.gaveUpAt !== undefined ? { at: new Date(refillState.gaveUpAt).toISOString() } : {}),
         detail: `Could not keep ${cap} subagent slots in use on this machine after ${refillState.failures} attempts.`,
-      },
-    ]
+      })
+    }
+    const board = deps.board()
+    if (board) {
+      for (const [sessionID, entry] of Object.entries(state.sessions)) {
+        if (!current(entry) || entry.over || entry.stopped || entry.suspended) continue
+        const wake = await board.idleWakes(sessionID).catch(() => undefined)
+        if (!wake || wake.count < MAX_IDLE_WAKES) continue
+        out.push({
+          kind: "woken_without_work",
+          session: sessionID,
+          ...(wake.at !== undefined ? { at: new Date(wake.at).toISOString() } : {}),
+        })
+      }
+    }
+    return out
   }
 
   const enforce = async (): Promise<void> => {
@@ -960,7 +991,7 @@ export function createController(deps: ControllerDeps) {
       models: model.models,
       current_model: model.currentModel,
       model_error: model.modelError,
-      warnings: warnings(),
+      warnings: await warnings(),
       applied: applied.slice(0, MAX_LIST_ITEMS),
     }
   }

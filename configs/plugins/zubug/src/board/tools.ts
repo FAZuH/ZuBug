@@ -36,6 +36,8 @@ export interface ToolContext {
   log: (error: unknown) => void
   /** Set on a machine that takes campaign work. */
   campaignLabel?: CampaignLabel
+  /** Work in a campaign session resets its consecutive wake count. */
+  worked: (sessionID: string) => Promise<void>
   /** Injects a message into a session, optionally steering a running turn. */
   synthetic: (input: {
     sessionID: string
@@ -186,6 +188,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
         : action === "claim"
           ? await claim(context, session, entry, input, await context.campaignLabel?.(sessionID))
           : await act(context, sessionID, session, entry, action, input)
+    if (action === "create" || action === "claim") await given.worked(sessionID)
     const more = action === "create" ? "" : await tellProgram(session, entry, action, answer.id, before)
     return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
   }
@@ -257,6 +260,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
   }
 
   const write = async (
+    sessionID: string,
     session: FrontSession,
     entry: SessionState,
     input: Input,
@@ -305,6 +309,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     const channel = target.channel ?? (await readTask(client, me, target.re!)).channel
     if (channel.startsWith(PROGRAMS)) await given.programs.require(session, entry, channel)
     const { message, unknown } = await postMessage(client, me, target, body, to)
+    await given.worked(sessionID)
     const where = replyTo ? `thread #${message.re}` : message.channel
     const plain = unknown.length > 0 ? ` Not known on the board, so plain text: ${unknown.join(", ")}; name them in "to".` : ""
     return { content: `Posted #${message.id} in ${where}.${plain}`, title: "ZuBug post" }
@@ -335,7 +340,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
       throw new Error("The review assistant may not follow threads: it is woken only for review-ask tasks.")
     if (name === "zboard_task") return given.programs.during(entry.name, () => task(sessionID, session, entry, input, tie))
     if (name === "zboard_tasks") return tasks(session, entry, input, tie)
-    if (name === "zboard_post") return write(session, entry, input, tie)
+    if (name === "zboard_post") return write(sessionID, session, entry, input, tie)
     if (name === "zboard_inbox") return inbox(entry, input)
     const id = messageID(input.id)
     if (session.parent !== undefined) {

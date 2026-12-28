@@ -864,6 +864,8 @@ const server = {
             reserveClaim: (sessionID, input, callID) => board.reserveClaim(sessionID, input, callID),
             releasePending: (sessionID, task) => board.releasePending(sessionID, task),
             mayWake: (sessionID) => board.mayWake(sessionID),
+            idleWakes: (sessionID) => board.idleWakes(sessionID),
+            recordWake: (sessionID) => board.recordWake(sessionID),
             readyCount: (sessionID) => board.readyCount(sessionID),
           }
         : undefined,

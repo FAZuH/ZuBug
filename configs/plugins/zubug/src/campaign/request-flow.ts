@@ -39,6 +39,10 @@ export interface BoardActions {
   releasePending(sessionID: string, task: string): Promise<void>
   /** Whether a session may be resumed now. */
   mayWake(sessionID: string): Promise<boolean>
+  /** Consecutive wakes without work, and when the limit was reached. */
+  idleWakes(sessionID: string): Promise<{ count: number; at?: number }>
+  /** Records a campaign wake that resumed the session. */
+  recordWake(sessionID: string): Promise<void>
   /** Ready tasks of the session's campaign. */
   readyCount(sessionID: string): Promise<number>
 }

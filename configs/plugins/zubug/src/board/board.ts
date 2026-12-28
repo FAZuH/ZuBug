@@ -24,6 +24,9 @@ import { DEFAULT_TIMES, parseTimes, TIMES_REFRESH_MS, type BoardTimes } from "./
 import { clearTie, endTie, releaseReservation, reservePending, storeTie, type TieContext } from "./ties.js"
 import { addTools } from "./tools.js"
 
+/** Campaign wakes in a row without work before a session is no longer woken. */
+const MAX_IDLE_WAKES = 3
+
 /** Test seams, under the plugin option `_board`. */
 export interface BoardSeams {
   pollMs?: number
@@ -152,6 +155,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       ...(facts ? { agent: facts.agent ?? "" } : {}),
       ...(facts?.parentID ? { parent: facts.parentID } : {}),
       wakes: 0,
+      idleWakes: 0,
       lastRun: now(),
       waits: [],
       announced: [],
@@ -193,10 +197,22 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     return session !== undefined && pausedNames().has(session.name)
   }
 
-  /** Whether a session may be resumed: the campaign may stop or suspend it. */
+  /** Whether a session may be resumed: campaign sessions stop after 3 wakes without work. */
   const mayWake = async (sessionID: string): Promise<boolean> => {
     if (options.mayWake && !(await options.mayWake(sessionID).catch(() => true))) return false
-    return true
+    const session = await create(sessionID)
+    const campaign = (await options.campaignLabel?.(sessionID).catch(() => undefined)) !== undefined
+    return campaign ? (session.idleWakes ?? 0) < MAX_IDLE_WAKES : session.wakes < MAX_WAKES
+  }
+
+  /** Work in a campaign session resets its consecutive wake count. */
+  const worked = async (sessionID: string): Promise<void> => {
+    const session = front.sessions[sessionID]
+    if (!session) return
+    if ((session.idleWakes ?? 0) === 0 && session.idleWakesAt === undefined) return
+    session.idleWakes = 0
+    delete session.idleWakesAt
+    await save()
   }
 
   const deliver = async (sessionID: string, notification: Notification): Promise<void> => {
@@ -242,11 +258,12 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     }
     // Not busy means `route` went up to a main session.
     const ask = notification.metadata.ask === true && isReviewAssistant(session ?? {})
+    const campaign = (await options.campaignLabel?.(target).catch(() => undefined)) !== undefined
     const allowed = await mayWake(target)
     const resume =
       !watcher.isBusy(target) &&
       !isRunOut(notification.description) &&
-      (ask || (session?.wakes ?? 0) < MAX_WAKES) &&
+      (ask || (campaign ? (session?.idleWakes ?? 0) < MAX_IDLE_WAKES : (session?.wakes ?? 0) < MAX_WAKES)) &&
       allowed
     await ctx.session.synthetic({
       sessionID: target,
@@ -260,7 +277,12 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     })
     if (resume && !ask) {
       // A parent that never used the board still has a budget.
-      ;(await create(target)).wakes += 1
+      const woke = await create(target)
+      woke.wakes += 1
+      if (campaign) {
+        woke.idleWakes = (woke.idleWakes ?? 0) + 1
+        if (woke.idleWakes >= MAX_IDLE_WAKES && woke.idleWakesAt === undefined) woke.idleWakesAt = now()
+      }
       await save()
     }
   }
@@ -400,6 +422,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     log: options.log,
     ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
     synthetic: (input) => ctx.session.synthetic(input),
+    worked,
     // To cut it out of errors, so this one never throws.
     token: () => connect().token,
   }).catch((error: unknown) => {
@@ -437,6 +460,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   const subagentBefore = await ctx.tool.hook?.("execute.before", async (event) => {
     if (event.tool !== "subagent") return
     reservePending(front, event.sessionID, event.input, event.id ?? "")
+    await worked(event.sessionID)
   })
   const subagentAfter = await ctx.tool.hook?.("execute.after", async (event) => {
     if (event.tool !== "subagent") return
@@ -537,12 +561,32 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       const session = front.sessions[sessionID]
       if (!session) return
       session.wakes = 0
+      session.idleWakes = 0
+      delete session.idleWakesAt
       programs.prompted(session)
       session.lastRun = now()
       void save()
     },
     /** Whether a session may be resumed now. */
     mayWake,
+    /** Consecutive wakes without work, and when the limit was reached. */
+    async idleWakes(sessionID: string): Promise<{ count: number; at?: number }> {
+      const session = await create(sessionID)
+      return {
+        count: session.idleWakes ?? 0,
+        ...(session.idleWakesAt !== undefined ? { at: session.idleWakesAt } : {}),
+      }
+    },
+    /** Records a campaign wake that resumed the session. */
+    async recordWake(sessionID: string): Promise<void> {
+      const session = await create(sessionID)
+      session.wakes += 1
+      session.idleWakes = (session.idleWakes ?? 0) + 1
+      if (session.idleWakes >= MAX_IDLE_WAKES && session.idleWakesAt === undefined) session.idleWakesAt = now()
+      await save()
+    },
+    /** Work in a campaign session resets its consecutive wake count. */
+    worked,
     /** Ready tasks of the session's campaign. */
     async readyCount(sessionID: string): Promise<number> {
       const wanted = await options.campaignLabel?.(sessionID)
