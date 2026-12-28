@@ -2108,7 +2108,8 @@ machine's pending `{"id","kind","task"}` items), and `decisions`
 (`{"id","outcome"}` plus `message`, `task` or `answers` where they apply),
 repeated until the plugin lists the id in `applied`. `campaign` carries
 `assignment` (`coordinator` and `orchestrator`), `task_label`
-(`campaign=<id>`) and `joined_at`. After a coordinator move, the old
+(`campaign=<id>`), `joined_at` and `permission_timeout_minutes` (the
+campaign's permission timeout, default 30). After a coordinator move, the old
 coordinator's check-in answers `assignment.coordinator: false` (it stays
 joined as a foreman) and the new coordinator's answers `true`. An unhealthy
 machine frees its slots and
@@ -2183,8 +2184,10 @@ when a stopped campaign, applicable stop or machine stop applies).
 The question kind takes `questions` (`header`, `question`, `options` with
 `label`/`description`, `multiple`, `custom`); `needs_you` takes `detail` and an
 optional board `task`. The server strips secrets using `secrets.rs` and redacts `tool` the same way
-(a grant matches the exact `tool` and the SHA-256 of the raw target), truncates
-`target` to 16 KiB and `detail` to 4 KiB, and lists `target_truncated`,
+(a grant matches the exact `tool` and the SHA-256 of the raw target). Truncation
+is decided from the raw length: `target` over 16 KiB and `detail` over 4 KiB are
+cut after redaction, while a raw value under the limit is kept in full even when
+redaction makes the stored text longer than the limit. It lists `target_truncated`,
 `target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
 text (`question` fields, option labels and descriptions, decision `message`,
 each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
