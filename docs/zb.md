@@ -1927,13 +1927,14 @@ prepared and at most one is running or stopped. Starting the prepared one ends
 a stopped one; a fleet stop (any cause) sets `stopped`, a machine stop leaves
 the status alone. A `null` coordinator makes the server pick a random machine
 among those that are healthy, not excluded, not stopped and have a subagent
-cap at start and store it; no such machine is `409`. A named coordinator must be an existing machine
-(`400` at create or update if unknown), must be healthy, not excluded, not
-stopped and have a subagent cap at start (`409` otherwise). While a campaign
-is `running`, the server moves the coordinator to another eligible machine
-(healthy, not excluded, not stopped, with a subagent cap) when the current
-coordinator has been unhealthy for 10 minutes; exclusion alone does not move
-it, and a machine that is both excluded and unhealthy for 10 minutes does.
+cap at start and store it; no such machine is `409`. A named coordinator must
+be an existing machine (`400` at create or update if unknown), must be healthy,
+not excluded, not stopped and have a subagent cap at start (`409` otherwise).
+While a campaign is `running`, the server moves the coordinator to another
+eligible machine (healthy, not excluded, not stopped, with a subagent cap) when
+the current coordinator has been unhealthy for 10 minutes; exclusion alone does
+not move it, and a machine that is both excluded and unhealthy for 10 minutes
+does.
 Only the running server moves a coordinator (a local read of the store does
 not), and server downtime does not count as machine silence: the unhealthy
 clock starts no earlier than the server's start. The move keeps `started_at`,
@@ -2066,13 +2067,14 @@ picked as coordinator and a named excluded coordinator answers `409` at start.
 It gets no new work like an unhealthy machine (`campaign: null` until it has
 joined, then `assignment: null` with `stop` and `limits` as usual), but unlike
 an unhealthy machine its held slots stay and keep renewing; a new slot request
-answers `{"granted": false, "reason": "excluded"}` (`stopped` wins if a stop
-applies; a stopped campaign answers `stopped` first, then a coordinator-role
-session on a machine that is no longer the coordinator answers
-`not_coordinator` before the stop checks). An excluded machine that also checks in unhealthy still keeps and
-renews its held slots, a repeated PUT for a held slot is still granted, and a
-new slot answers `excluded` rather than `unhealthy` because exclusion is the
-standing setting.
+answers `{"granted": false, "reason": "excluded"}`. The slot checks run in
+order: a stopped campaign answers `stopped`, then a coordinator-role session on
+a machine that is no longer the coordinator answers `not_coordinator`, then an
+applicable or machine stop answers `stopped` (so a stale coordinator with a
+stop answers `not_coordinator`, not `stopped` or `excluded`). An excluded
+machine that also checks in unhealthy still keeps and renews its held slots, a
+repeated PUT for a held slot is still granted, and a new slot answers
+`excluded` rather than `unhealthy` because exclusion is the standing setting.
 
 **Plugin routes.** These use the bearer token (`Authorization: Bearer ...`)
 like `/files/`, not the web session, and refuse any `Origin` header with `403`.
@@ -2164,16 +2166,13 @@ to repeat: sessions merge by maximum token fields and the latest
 `{"granted":true,"expires_at":"..."}` or
 `{"granted":false,"reason":"machine_cap"|"no_cap"|"stopped"|"unhealthy"|"excluded"|"not_coordinator"}`.
 The plugin chooses the slot id, so repeating the same id returns the same
-grant without taking another slot; the refusal checks (stopped campaign,
-stale coordinator, applicable stop, machine model/quota stop, machine health,
-missing cap, reached cap) run before a repeat is granted. A stopped campaign,
-a coordinator-role session on a machine that is no longer the campaign
-coordinator (`not_coordinator`), an applicable stop, a machine model/quota
-stop, an unhealthy machine, an excluded machine (for a new slot), a machine
-without a subagent cap (`no_cap`) or a reached cap refuses (`stopped` wins
-when a stopped campaign, applicable stop or machine stop applies, except that
-`not_coordinator` is checked after the stopped-campaign check and before the
-applicable and machine stop checks).
+grant without taking another slot; the refusal checks run before a repeat is
+granted, in this order: a stopped campaign answers `stopped`, then a
+coordinator-role session on a machine that is no longer the campaign
+coordinator answers `not_coordinator`, then an applicable stop or machine
+model/quota stop answers `stopped`, then an unhealthy machine, an excluded
+machine (for a new slot), a machine without a subagent cap (`no_cap`) or a
+reached cap refuses.
 `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 `PUT /plugin/requests/<id>` takes a permission, question or needs-you request
@@ -2187,25 +2186,26 @@ applicable and machine stop checks).
 
 The question kind takes `questions` (`header`, `question`, `options` with
 `label`/`description`, `multiple`, `custom`); `needs_you` takes `detail` and an
-optional board `task`. The server strips secrets using `secrets.rs` and redacts `tool` the same way
-(a grant matches the exact `tool` and the SHA-256 of the raw target). Truncation
-is decided from the raw length: `target` over 16 KiB and `detail` over 4 KiB set
-`target_truncated`/`detail_truncated`; the stored text is the redacted text cut
-to the limit when it is still over the limit, or the full redacted text when
-redaction shrinks it under the limit. A raw value under the limit is kept in
-full even when redaction makes the stored text longer than the limit. A
-permission whose target is truncated cannot be approved (`409`). It lists
-`target_truncated`, `target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
-text (`question` fields, option labels and descriptions, decision `message`,
-each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
-`campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists
-(64 questions, 256 options and 256 answers); over-limit input answers `400`
-and is not truncated. Question answers are checked only for one list per
-question, non-empty strings, and exactly one for a single-select; option labels
-are not matched. A `needs_you` request's `detail` must not be blank. A permission that
-matches a campaign grant is answered `status: decided, outcome:
-approved_campaign` at once; otherwise it waits with a deadline (the campaign's
-permission timeout; a question has one too, `needs_you` has `deadline: null`).
+optional board `task`. The server strips secrets using `secrets.rs` and redacts
+`tool` the same way (a grant matches the exact `tool` and the SHA-256 of the raw
+target). Truncation is decided from the raw length: `target` over 16 KiB and
+`detail` over 4 KiB set `target_truncated`/`detail_truncated`; the stored text
+is the redacted text cut to the limit when it is still over the limit, or the
+full redacted text when redaction shrinks it under the limit. A raw value under
+the limit is kept in full even when redaction makes the stored text longer than
+the limit. A permission whose target is truncated cannot be approved (`409`).
+It lists `target_truncated`, `target_redacted`, `detail_truncated` and
+`detail_redacted`. Other untrusted text (`question` fields, option labels and
+descriptions, decision `message`, each answer string, `tool`, `task`) is capped
+at 16 KiB, ids (`request id`, `campaign`, `machine`, `boot_id`, `session`,
+`slot`) at 1 KiB, and lists (64 questions, 256 options and 256 answers);
+over-limit input answers `400` and is not truncated. Question answers are
+checked only for one list per question, non-empty strings, and exactly one for
+a single-select; option labels are not matched. A `needs_you` request's
+`detail` must not be blank. A permission that matches a campaign grant is
+answered `status: decided, outcome: approved_campaign` at once; otherwise it
+waits with a deadline (the campaign's permission timeout; a question has one
+too, `needs_you` has `deadline: null`).
 Repeating an id returns the stored request. A request from a coordinator-role
 session on a machine that is no longer the campaign coordinator is refused
 `409`. `DELETE /plugin/requests/<id>` marks a waiting request `withdrawn`.

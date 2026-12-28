@@ -5709,7 +5709,16 @@ fn model_or_quota_stop_alone_does_not_move_coordinator() {
     error["current_model"] = model.clone();
     error["model_error"] = json!({"id": "err-1", "reason": "model", "detail": "switch failed"});
     let t1 = t0 + chrono::Duration::seconds(1);
-    plugin_check_in(store, &error, t1).unwrap();
+    let response = plugin_check_in(store, &error, t1).unwrap();
+    assert_eq!(response["stop"]["cause"], json!("model"));
+    let machines = list_machines(store, 10, 0, t1).unwrap();
+    let machine = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(machine["stop"]["reason"], json!("model"));
     let after = t1 + chrono::Duration::seconds(600);
     healthy_checkin(store, "hunt-box-1", after);
     healthy_checkin(store, "hunt-box-2", after);
@@ -5726,7 +5735,16 @@ fn model_or_quota_stop_alone_does_not_move_coordinator() {
     quota["model_error"] =
         json!({"id": "err-2", "reason": "quota", "detail": "provider quota exhausted"});
     let t2 = after + chrono::Duration::seconds(1);
-    plugin_check_in(store, &quota, t2).unwrap();
+    let response = plugin_check_in(store, &quota, t2).unwrap();
+    assert_eq!(response["stop"]["cause"], json!("quota"));
+    let machines = list_machines(store, 10, 0, t2).unwrap();
+    let machine = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(machine["stop"]["reason"], json!("quota"));
     let later = t2 + chrono::Duration::seconds(600);
     healthy_checkin(store, "hunt-box-1", later);
     healthy_checkin(store, "hunt-box-2", later);

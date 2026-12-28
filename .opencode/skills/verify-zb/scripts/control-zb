@@ -2332,6 +2332,9 @@ PY
   status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_trunc "$out-request-trunc.json" - "$auth_header" "$trunc_body")
   campaigns_expect "$assertions" request_target_truncated 200 "$status" "$out-request-trunc.json" \
     'd.get("status") == "pending" and d.get("target_truncated") is True and d.get("target_redacted") is False and len(d.get("target", "")) <= 16384 and d.get("target", "").startswith("echo ")'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_trunc/decision "$out-decision-trunc.json" "$admin_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" decision_truncated_target_409 409 "$status" "$out-decision-trunc.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
   status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_trunc "$out-request-trunc-withdraw.json" - "$auth_header" -)
   if [ "$status" = 204 ]; then
     campaigns_assert "$assertions" request_trunc_withdraw ok
@@ -2339,6 +2342,54 @@ PY
     campaigns_assert "$assertions" request_trunc_withdraw fail
     printf 'request_trunc_withdraw: status=%s\n' "$status" >>"$detail"
   fi
+  shrink_body=$(python3 - <<'PY'
+import json
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": "github_pat_" + "a" * 20000,
+    "detail": "",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_shrink "$out-request-shrink.json" - "$auth_header" "$shrink_body")
+  campaigns_expect "$assertions" request_target_shrinks_under_limit 200 "$status" "$out-request-shrink.json" \
+    'd.get("status") == "pending" and d.get("target_truncated") is True and d.get("target_redacted") is True and len(d.get("target", "")) < 16384 and "github_pat_" not in d.get("target", "")'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_shrink/decision "$out-decision-shrink.json" "$admin_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" decision_shrunk_target_409 409 "$status" "$out-decision-shrink.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_shrink "$out-request-shrink-withdraw.json" - "$auth_header" -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" request_shrink_withdraw ok
+  else
+    campaigns_assert "$assertions" request_shrink_withdraw fail
+    printf 'request_shrink_withdraw: status=%s\n' "$status" >>"$detail"
+  fi
+  grow_body=$(python3 - <<'PY'
+import json
+secret = "sk-12345678"
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": " ".join([secret] * 1300),
+    "detail": "",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_grow "$out-request-grow.json" - "$auth_header" "$grow_body")
+  campaigns_expect "$assertions" request_target_grows_past_limit 200 "$status" "$out-request-grow.json" \
+    'd.get("status") == "pending" and d.get("target_truncated") is False and d.get("target_redacted") is True and len(d.get("target", "")) > 16384 and "sk-12345678" not in d.get("target", "")'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_grow/decision "$out-decision-grow.json" "$admin_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" decision_grown_target_approved 200 "$status" "$out-decision-grow.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "approved_once"'
 
   # Questions: shape, invalid answers, answer and refuse decisions.
   que_body='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_refuse","kind":"question","questions":[{"header":"Test account","question":"Which test account?","options":[{"label":"account A","description":"Owns the export."}],"multiple":false,"custom":true},{"header":"Scope","question":"Which pages?","options":[{"label":"exports","description":""},{"label":"uploads","description":""}],"multiple":true,"custom":false}]}'
@@ -2482,6 +2533,7 @@ applied = [
     "r-hunt-box-1-per_discord",
     "r-hunt-box-1-per_redact",
     "r-hunt-box-1-per_auto",
+    "r-hunt-box-1-per_grow",
     "r-hunt-box-1-que_1",
     "r-hunt-box-1-que_refuse",
     "r-hunt-box-1-neu_1",
