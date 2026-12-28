@@ -5698,6 +5698,90 @@ fn coordinator_move_ignores_exclusion_alone_but_moves_when_unhealthy() {
 }
 
 #[test]
+fn model_or_quota_stop_alone_does_not_move_coordinator() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = two_machine_campaign(store, t0);
+    let model = json!({"providerID": "example-provider", "id": "example-model-a"});
+    let mut error = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    error["models"] = json!([model]);
+    error["current_model"] = model.clone();
+    error["model_error"] = json!({"id": "err-1", "reason": "model", "detail": "switch failed"});
+    let t1 = t0 + chrono::Duration::seconds(1);
+    let response = plugin_check_in(store, &error, t1).unwrap();
+    assert_eq!(response["stop"]["cause"], json!("model"));
+    let machines = list_machines(store, 10, 0, t1).unwrap();
+    let machine = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(machine["stop"]["reason"], json!("model"));
+    let after = t1 + chrono::Duration::seconds(600);
+    healthy_checkin(store, "hunt-box-1", after);
+    healthy_checkin(store, "hunt-box-2", after);
+    assert_eq!(maybe_move_coordinator(store, after, t0).unwrap(), None);
+    assert_eq!(
+        get_campaign(store, &id, after).unwrap()["campaign"]["coordinator_machine"],
+        json!("hunt-box-1")
+    );
+
+    set_machine_auto_accept(store, "hunt-box-1", &json!({"resume": true}), after).unwrap();
+    let mut quota = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    quota["models"] = json!([model]);
+    quota["current_model"] = model.clone();
+    quota["model_error"] =
+        json!({"id": "err-2", "reason": "quota", "detail": "provider quota exhausted"});
+    let t2 = after + chrono::Duration::seconds(1);
+    let response = plugin_check_in(store, &quota, t2).unwrap();
+    assert_eq!(response["stop"]["cause"], json!("quota"));
+    let machines = list_machines(store, 10, 0, t2).unwrap();
+    let machine = machines["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == json!("hunt-box-1"))
+        .unwrap();
+    assert_eq!(machine["stop"]["reason"], json!("quota"));
+    let later = t2 + chrono::Duration::seconds(600);
+    healthy_checkin(store, "hunt-box-1", later);
+    healthy_checkin(store, "hunt-box-2", later);
+    assert_eq!(maybe_move_coordinator(store, later, t0).unwrap(), None);
+    assert_eq!(
+        get_campaign(store, &id, later).unwrap()["campaign"]["coordinator_machine"],
+        json!("hunt-box-1")
+    );
+}
+
+#[test]
+fn coordinator_move_keeps_started_at() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = two_machine_campaign(store, t0);
+    let started_before = get_campaign(store, &id, t0).unwrap()["campaign"]["started_at"].clone();
+    assert_eq!(started_before, json!(stamp(t0)));
+    let t1 = t0 + chrono::Duration::seconds(1);
+    let mut bad = checkin("hunt-box-1", Some(&id), vec![], vec![]);
+    bad["ready"]["workspace"] = json!(false);
+    plugin_check_in(store, &bad, t1).unwrap();
+    let after = t1 + chrono::Duration::seconds(600);
+    healthy_checkin(store, "hunt-box-2", after);
+    assert_eq!(
+        maybe_move_coordinator(store, after, t0).unwrap(),
+        Some("hunt-box-2".to_string())
+    );
+    let moved = get_campaign(store, &id, after).unwrap();
+    assert_eq!(
+        moved["campaign"]["coordinator_machine"],
+        json!("hunt-box-2")
+    );
+    assert_eq!(moved["campaign"]["started_at"], started_before);
+}
+
+#[test]
 fn coordinator_move_waits_for_server_uptime_after_downtime() {
     let tmp = TempStore::new();
     let store = &tmp.store;
