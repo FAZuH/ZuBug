@@ -2114,6 +2114,20 @@ PYDISCORD
   campaigns_expect "$assertions" checkin_hb2_joined 200 "$status" "$out-checkin-assigned-hb2.json" \
     'd.get("campaign", {}).get("id") == "c-1" and d.get("campaign", {}).get("status") == "running" and d["campaign"].get("assignment") == {"coordinator": False, "orchestrator": True}'
 
+  # A coordinator-role session on a machine that is not the coordinator is refused.
+  stale_coord_hb2='{"api":1,"machine":"hunt-box-2","boot_id":"b-2","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-1","sessions":[{"session":"ses_stale_coord","parent":null,"role":"coordinator","state":"running","counts":true,"tokens":{"input":0,"output":0,"reasoning":0,"cache_read":0,"cache_write":0}}],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-stale-coord.json" - "$auth_header" "$stale_coord_hb2")
+  campaigns_expect "$assertions" checkin_stale_coord_session 200 "$status" "$out-checkin-stale-coord.json" \
+    'd.get("campaign", {}).get("id") == "c-1" and d["campaign"].get("assignment") == {"coordinator": False, "orchestrator": True}'
+  stale_coord_slot='{"campaign":"c-1","machine":"hunt-box-2","session":"ses_stale_coord"}'
+  status=$(campaigns_http PUT /plugin/slots/s-stale-coord "$out-slot-stale-coord.json" - "$auth_header" "$stale_coord_slot")
+  campaigns_expect "$assertions" slot_not_coordinator 200 "$status" "$out-slot-stale-coord.json" \
+    'd.get("granted") is False and d.get("reason") == "not_coordinator"'
+  stale_coord_req='{"campaign":"c-1","machine":"hunt-box-2","boot_id":"b-2","session":"ses_stale_coord","kind":"permission","tool":"shell","target":"echo stale coordinator","detail":""}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-2-per_stale_coord "$out-request-stale-coord.json" - "$auth_header" "$stale_coord_req")
+  campaigns_expect "$assertions" request_stale_coordinator_409 409 "$status" "$out-request-stale-coord.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+
   # The first new pending request notifies the local fake Discord webhook, once, without details.
   discord_req_body=$(python3 - "$api_version" <<'PY'
 import json, sys
