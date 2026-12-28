@@ -28,6 +28,10 @@ export interface FrontSession {
   parent?: string
   /** Wakes since the last prompt. */
   wakes: number
+  /** Campaign wakes in a row without work since the last prompt or work. */
+  idleWakes?: number
+  /** When the idle wake count reached its limit, ms. */
+  idleWakesAt?: number
   /** When the session last ran or used a tool. */
   lastRun: number
   waits: Wait[]
@@ -134,6 +138,7 @@ function parse(raw: unknown, now: number): Record<string, FrontSession> {
       ...(typeof entry.agent === "string" ? { agent: entry.agent } : {}),
       ...(typeof entry.parent === "string" ? { parent: entry.parent } : {}),
       wakes: 0,
+      idleWakes: 0,
       lastRun,
       waits,
       announced: listOf<string>(entry.announced),

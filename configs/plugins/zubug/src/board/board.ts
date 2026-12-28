@@ -20,10 +20,13 @@ import { startDoorbell, type Doorbell, type DoorbellSeams } from "./doorbell.js"
 import { boardName } from "./names.js"
 import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
-import { isReviewAssistant, label, readTask } from "./tasks.js"
+import { isReviewAssistant, label, listTasks, readTask } from "./tasks.js"
 import { DEFAULT_TIMES, parseTimes, TIMES_REFRESH_MS, type BoardTimes } from "./times.js"
 import { clearTie, endTie, releaseReservation, reservePending, storeTie, type TieContext } from "./ties.js"
 import { addTools } from "./tools.js"
+
+/** Campaign wakes in a row without work before a session is no longer woken. */
+const MAX_IDLE_WAKES = 3
 
 /** Test seams, under the plugin option `_board`. */
 export interface BoardSeams {
@@ -42,6 +45,10 @@ export interface BoardOptions {
   log: (error: unknown) => void
   /** Set on a machine that takes campaign work. */
   campaignLabel?: CampaignLabel
+  /** Whether a campaign session's machine has a free subagent slot. */
+  hasSlot?: (sessionID: string) => Promise<boolean>
+  /** Whether a campaign session may be woken (not stopped or suspended). */
+  mayWake?: (sessionID: string) => Promise<boolean>
   /** Whether a session is waiting for an operator answer (campaign requests). */
   isWaiting?: (sessionID: string) => Promise<boolean>
 }
@@ -150,6 +157,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       ...(facts ? { agent: facts.agent ?? "" } : {}),
       ...(facts?.parentID ? { parent: facts.parentID } : {}),
       wakes: 0,
+      idleWakes: 0,
       lastRun: now(),
       waits: [],
       announced: [],
@@ -189,6 +197,24 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   const paused = async (sessionID: string): Promise<boolean> => {
     const session = front.sessions[await route(sessionID)]
     return session !== undefined && pausedNames().has(session.name)
+  }
+
+  /** Whether a session may be resumed: campaign sessions stop after 3 wakes without work. */
+  const mayWake = async (sessionID: string): Promise<boolean> => {
+    if (options.mayWake && !(await options.mayWake(sessionID).catch(() => true))) return false
+    const session = await create(sessionID)
+    const campaign = (await options.campaignLabel?.(sessionID).catch(() => undefined)) !== undefined
+    return campaign ? (session.idleWakes ?? 0) < MAX_IDLE_WAKES : session.wakes < MAX_WAKES
+  }
+
+  /** Work in a campaign session resets its consecutive wake count. */
+  const worked = async (sessionID: string): Promise<void> => {
+    const session = front.sessions[sessionID]
+    if (!session) return
+    if ((session.idleWakes ?? 0) === 0 && session.idleWakesAt === undefined) return
+    session.idleWakes = 0
+    delete session.idleWakesAt
+    await save()
   }
 
   const deliver = async (sessionID: string, notification: Notification): Promise<void> => {
@@ -234,7 +260,13 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     }
     // Not busy means `route` went up to a main session.
     const ask = notification.metadata.ask === true && isReviewAssistant(session ?? {})
-    const resume = !watcher.isBusy(target) && !isRunOut(notification.description) && (ask || (session?.wakes ?? 0) < MAX_WAKES)
+    const campaign = (await options.campaignLabel?.(target).catch(() => undefined)) !== undefined
+    const allowed = await mayWake(target)
+    const resume =
+      !watcher.isBusy(target) &&
+      !isRunOut(notification.description) &&
+      (ask || (campaign ? (session?.idleWakes ?? 0) < MAX_IDLE_WAKES : (session?.wakes ?? 0) < MAX_WAKES)) &&
+      allowed
     await ctx.session.synthetic({
       sessionID: target,
       description: notification.description,
@@ -247,7 +279,12 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     })
     if (resume && !ask) {
       // A parent that never used the board still has a budget.
-      ;(await create(target)).wakes += 1
+      const woke = await create(target)
+      woke.wakes += 1
+      if (campaign) {
+        woke.idleWakes = (woke.idleWakes ?? 0) + 1
+        if (woke.idleWakes >= MAX_IDLE_WAKES && woke.idleWakesAt === undefined) woke.idleWakesAt = now()
+      }
       await save()
     }
   }
@@ -288,6 +325,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     log: options.log,
     sessionsChanged: () => doorbell?.check(),
     ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
+    ...(options.hasSlot ? { hasSlot: options.hasSlot } : {}),
     ...(options.isWaiting ? { isWaiting: options.isWaiting } : {}),
   }
 
@@ -398,6 +436,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     log: options.log,
     ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
     synthetic: (input) => ctx.session.synthetic(input),
+    worked,
     // To cut it out of errors, so this one never throws.
     token: () => connect().token,
   }).catch((error: unknown) => {
@@ -435,6 +474,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   const subagentBefore = await ctx.tool.hook?.("execute.before", async (event) => {
     if (event.tool !== "subagent") return
     reservePending(front, event.sessionID, event.input, event.id ?? "")
+    await worked(event.sessionID)
   })
   const subagentAfter = await ctx.tool.hook?.("execute.after", async (event) => {
     if (event.tool !== "subagent") return
@@ -537,9 +577,39 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       const session = front.sessions[sessionID]
       if (!session) return
       session.wakes = 0
+      session.idleWakes = 0
+      delete session.idleWakesAt
       programs.prompted(session)
       session.lastRun = now()
       void save()
+    },
+    /** Whether a session may be resumed now. */
+    mayWake,
+    /** Consecutive wakes without work, and when the limit was reached. */
+    async idleWakes(sessionID: string): Promise<{ count: number; at?: number }> {
+      const session = await create(sessionID)
+      return {
+        count: session.idleWakes ?? 0,
+        ...(session.idleWakesAt !== undefined ? { at: session.idleWakesAt } : {}),
+      }
+    },
+    /** Records a campaign wake that resumed the session. */
+    async recordWake(sessionID: string): Promise<void> {
+      const session = await create(sessionID)
+      session.wakes += 1
+      session.idleWakes = (session.idleWakes ?? 0) + 1
+      if (session.idleWakes >= MAX_IDLE_WAKES && session.idleWakesAt === undefined) session.idleWakesAt = now()
+      await save()
+    },
+    /** Work in a campaign session resets its consecutive wake count. */
+    worked,
+    /** Ready tasks of the session's campaign. */
+    async readyCount(sessionID: string): Promise<number> {
+      const wanted = await options.campaignLabel?.(sessionID)
+      if (!wanted || wanted.key === "") return 0
+      const name = (await create(sessionID)).name
+      const tasks = await listTasks(watcher.client, name, "ready", { [wanted.key]: wanted.value })
+      return tasks.length
     },
     ran(sessionID: string): void {
       const session = front.sessions[sessionID]

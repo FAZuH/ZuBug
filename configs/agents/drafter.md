@@ -270,3 +270,5 @@ no description text.
 - "Submit a draft" means build the packet and stop.
 - On a login wall, captcha, or a page that requires a session: stop and report;
   never retry-loop.
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.

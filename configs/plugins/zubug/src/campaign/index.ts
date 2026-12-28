@@ -221,6 +221,8 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
 
   return {
     taskLabel: controller.taskLabel,
+    hasSlot: controller.hasSlot,
+    mayWake: controller.mayWake,
     admitChild: controller.admitChild,
     isWaiting: controller.isWaiting,
     /** Starts the loop. `releaseClaims` gives up the board claims of a stopped session. */

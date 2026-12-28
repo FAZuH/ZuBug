@@ -37,6 +37,14 @@ export interface BoardActions {
   reserveClaim(sessionID: string, input: unknown, callID: string): Promise<{ task: string; program?: string } | undefined>
   /** Drops a pending claim that never got a subagent, quietly. */
   releasePending(sessionID: string, task: string): Promise<void>
+  /** Whether a session may be resumed now. */
+  mayWake(sessionID: string): Promise<boolean>
+  /** Consecutive wakes without work, and when the limit was reached. */
+  idleWakes(sessionID: string): Promise<{ count: number; at?: number }>
+  /** Records a campaign wake that resumed the session. */
+  recordWake(sessionID: string): Promise<void>
+  /** Ready tasks of the session's campaign. */
+  readyCount(sessionID: string): Promise<number>
 }
 
 export interface RequestFlowDeps {
@@ -367,7 +375,7 @@ export function createRequestFlow(deps: RequestFlowDeps) {
       const status = /HTTP (\d{3})/.exec(words(error))?.[1]
       const permanent = status !== undefined && ["400", "403", "404", "409"].includes(status)
       const reason = words(error)
-      if (pending.kind !== "needs_you" && permanent) {
+      if (permanent) {
         const message = `The ZuBug server refused the request (${reason}).`
         pending.refused = message
         await persist()

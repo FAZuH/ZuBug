@@ -356,3 +356,5 @@ logs, no policy dump.
 - Never pick a candidate from a program whose `gate.state` is `ruled_out`
   or whose state is `ineligible`.
 - No `/tmp` and no other scratch: the receipt is the only output.
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.

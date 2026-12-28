@@ -21,6 +21,8 @@ const FULL_RESEND_MS = 5 * 60_000
 const REFILL_MS = 60_000
 /** Failed nudges before the plugin gives up and reports a warning. */
 const REFILL_MAX_FAILURES = 3
+/** Campaign wakes in a row without work before a session is no longer woken. */
+const MAX_IDLE_WAKES = 3
 
 /** Tools other than `subagent` that start work in another session, where no budget applies. */
 const SESSION_TOOLS = new Set([
@@ -98,7 +100,9 @@ const slotRefusal = (reason: string): string =>
     ? "ZuBug campaign: no subagent slot (no_cap). This machine has no subagent cap set, so nothing new starts."
     : reason === "stopped"
       ? "ZuBug campaign: no subagent slot (stopped). This machine is stopped; nothing new starts until the operator resumes it."
-      : `ZuBug campaign: no subagent slot (${reason}). Nothing new starts until the server grants one.`
+      : reason === "not_coordinator"
+        ? "ZuBug campaign: no subagent slot (not_coordinator). This machine is no longer the campaign coordinator, so nothing new starts."
+        : `ZuBug campaign: no subagent slot (${reason}). Nothing new starts until the server grants one.`
 
 /** A finding ref as the server counts it: `platform/handle/slug`. */
 const THREE_PARTS = /^[^/\s]+\/[^/\s]+\/[^/\s]+$/
@@ -156,11 +160,31 @@ export function createController(deps: ControllerDeps) {
   const refusal = (entry: CampaignSession): string | undefined => {
     const campaign = state.campaign
     if (entry.over || !campaign || !current(entry)) return `campaign ${entry.campaign} is over.`
+    if (entry.stopped) return "this machine is no longer the campaign coordinator."
+    if (entry.suspended) return `this machine has no assignment for campaign ${campaign.id} right now.`
     const active = stop()
     if (active) return `a stop applies: ${describe(active)}. Finish or hand off what you have; do not retry.`
     if (campaign.status !== "running") return `campaign ${campaign.id} is not running.`
     if (!online) return "the ZuBug server is unreachable or this machine is not ready, so nothing new starts. Try again later."
     if (!campaign.assignment) return `this machine has no assignment for campaign ${campaign.id}, so nothing new starts until the server assigns work to it.`
+    return undefined
+  }
+
+  const coordinatorRole = (entry: CampaignSession): boolean =>
+    entry.role === "coordinator" || entry.agent === "coordinator"
+
+  /** Why the coordinator may not create a task now, if it may not. */
+  const coordinatorCreateRefusal = (entry: CampaignSession): string | undefined => {
+    const campaign = state.campaign
+    if (entry.over || !campaign || !current(entry)) return `campaign ${entry.campaign} is over.`
+    if (entry.stopped || campaign.assignment?.coordinator === false)
+      return "this machine is no longer the campaign coordinator. Retry after the server assigns the coordinator role to this machine."
+    if (entry.suspended || !campaign.assignment)
+      return `this machine has no assignment for campaign ${campaign.id} right now. Retry after the server assigns work to this machine.`
+    const active = stop()
+    if (active) return `a stop applies: ${describe(active)}. Retry after the stop is lifted.`
+    if (campaign.status !== "running") return `campaign ${campaign.id} is not running. Retry when it is running.`
+    if (!online) return "the ZuBug server is unreachable or this machine is not ready. Retry later."
     return undefined
   }
 
@@ -335,14 +359,20 @@ export function createController(deps: ControllerDeps) {
     }
     const subagent = call.tool === "subagent"
     const claim = call.tool === "zboard_task" && args?.action === "claim"
+    const create = call.tool === "zboard_task" && args?.action === "create"
     const elsewhere = SESSION_TOOLS.has(call.tool)
-    if (!subagent && !claim && !elsewhere) return
+    if (!subagent && !claim && !create && !elsewhere) return
     if (!entry) entry = await registry.resolve(call.sessionID)
     if (!entry) return
     if (elsewhere)
       throw new Error(
         `ZuBug campaign: ${call.tool} did not run. A campaign session starts work in other sessions only with the subagent tool, where the budgets apply.`,
       )
+    if (create && coordinatorRole(entry)) {
+      const why = coordinatorCreateRefusal(entry)
+      if (why) throw new Error(`ZuBug campaign: no new task create, ${why}`)
+      return
+    }
     const why = refusal(entry)
     if (why) throw new Error(`ZuBug campaign: ${subagent ? "no new subagent" : "no new task claim"}, ${why}`)
     if (subagent) await takeSlot(call.sessionID, entry, call.input, call.id ?? "")
@@ -431,6 +461,10 @@ export function createController(deps: ControllerDeps) {
       const modelRefusal = deps.model.refusal()
       if (modelRefusal)
         throw new Error(`ZuBug campaign: ${modelRefusal}. No further model turns until the operator fixes it.`)
+      if (entry.stopped)
+        throw new Error("ZuBug campaign: this session is stopped (this machine is no longer the campaign coordinator). No further model turns.")
+      if (entry.suspended)
+        throw new Error("ZuBug campaign: this session is paused while this machine has no campaign assignment. No further model turns until the server assigns the coordinator role again.")
       if (huntingRoot(sessionID, entry)) await ensureForeman(sessionID)
     }
   }
@@ -442,6 +476,10 @@ export function createController(deps: ControllerDeps) {
     const modelRefusal = deps.model.refusal()
     if (modelRefusal)
       throw new Error(`ZuBug campaign: ${modelRefusal}. No further model turns until the operator fixes it.`)
+    if (entry.stopped)
+      throw new Error("ZuBug campaign: this session is stopped (this machine is no longer the campaign coordinator). No further model turns.")
+    if (entry.suspended)
+      throw new Error("ZuBug campaign: this session is paused while this machine has no campaign assignment. No further model turns until the server assigns the coordinator role again.")
     if (latched(entry))
       throw new Error(
         `ZuBug campaign: this session is stopped (${entry.over ? `campaign ${entry.campaign} is over` : "a stop applies"}). No further model turns.`,
@@ -513,12 +551,29 @@ export function createController(deps: ControllerDeps) {
     }
   }
 
-  const tell = async (sessionID: string, description: string, text: string, resume: boolean): Promise<boolean> => {
+  const tell = async (
+    sessionID: string,
+    description: string,
+    text: string,
+    resume: boolean,
+    counts = true,
+  ): Promise<boolean> => {
     try {
       // A synthetic message has no prompt hook: switch before asking for a turn.
       await deps.model.applyToSession(sessionID)
       await ensureRootAgent(sessionID)
-      await session.synthetic({ sessionID, description, text, metadata: { source: "zubug", kind: "campaign" }, resume })
+      const entry = await registry.resolve(sessionID)
+      if (entry && (entry.stopped || entry.suspended)) return false
+      let wake = resume
+      if (wake && counts) {
+        const board = deps.board()
+        if (board && !(await board.mayWake(sessionID))) {
+          if (!run(sessionID).running) return false
+          wake = false
+        }
+      }
+      await session.synthetic({ sessionID, description, text, metadata: { source: "zubug", kind: "campaign" }, resume: wake })
+      if (wake && counts) await deps.board()?.recordWake(sessionID)
       return true
     } catch (error) {
       deps.log(new Error(`campaign notice failed: ${words(error)}`))
@@ -629,6 +684,120 @@ export function createController(deps: ControllerDeps) {
     return undefined
   }
 
+  /** The coordinator root of the current campaign on this machine. */
+  const coordinatorRoot = (): string | undefined => {
+    const campaign = state.campaign
+    if (!campaign) return undefined
+    const rooted = state.roots[campaign.id]?.coordinator?.id
+    if (rooted) {
+      const entry = state.sessions[rooted]
+      if (entry && coordinatorRole(entry) && current(entry) && !entry.over) return rooted
+    }
+    for (const [sessionID, entry] of Object.entries(state.sessions)) {
+      if (coordinatorRole(entry) && current(entry) && !entry.over && !entry.stopped) return sessionID
+    }
+    return undefined
+  }
+
+  const interruptSession = async (sessionID: string): Promise<void> => {
+    try {
+      await session.interrupt?.({ sessionID })
+    } catch (error) {
+      deps.log(new Error(`campaign interrupt failed: ${words(error)}`))
+    }
+    killShells(runtime, sessionID)
+  }
+
+  /** Applies the coordinator role from the last successful check-in. */
+  const applyAssignment = async (): Promise<void> => {
+    const campaign = state.campaign
+    if (!campaign) return
+    const roots = state.roots[campaign.id]
+    const coordinatorID = roots?.coordinator?.id
+    if (!coordinatorID) return
+    const entry = state.sessions[coordinatorID]
+    if (!entry) return
+    const assignment = campaign.assignment
+    if (assignment?.coordinator === false) {
+      if (entry.stopped) return
+      entry.stopped = true
+      delete entry.suspended
+      entry.ended = true
+      entry.reported = false
+      delete roots.coordinator
+      if (Object.keys(roots).length === 0) delete state.roots[campaign.id]
+      await persist()
+      await interruptSession(coordinatorID)
+      return
+    }
+    if (assignment === undefined) {
+      if (entry.stopped || entry.suspended) return
+      entry.suspended = true
+      await persist()
+      await interruptSession(coordinatorID)
+      return
+    }
+    if (entry.suspended) {
+      delete entry.suspended
+      await persist()
+      await tell(
+        coordinatorID,
+        "ZuBug campaign: coordinator role is back",
+        "ZuBug campaign: this machine is the campaign coordinator again. Continue the campaign.",
+        true,
+      )
+    }
+  }
+
+  /** Wakes the coordinator once when ready tasks drop below the machine's cap. */
+  const readyWake = async (): Promise<void> => {
+    const campaign = state.campaign
+    if (!campaign) return
+    if (state.readyWake && state.readyWake.campaign !== campaign.id) delete state.readyWake
+    if (!online || campaign.status !== "running" || stop()) return
+    const coordinator = coordinatorRoot()
+    if (!coordinator) return
+    const entry = state.sessions[coordinator]
+    if (!entry || entry.stopped || entry.suspended) return
+    const board = deps.board()
+    if (!board) return
+    const cap = machineCap()
+    const count = await board.readyCount(coordinator).catch(() => undefined)
+    if (count === undefined) return
+    const wakeState = (state.readyWake ??= { campaign: campaign.id, count, woken: false })
+    if (count > wakeState.count) {
+      wakeState.woken = false
+      delete wakeState.pending
+    }
+    const dropped = count < wakeState.count
+    wakeState.count = count
+    if (cap === undefined) {
+      delete wakeState.pending
+      await persist()
+      return
+    }
+    if (dropped && count < cap && !wakeState.woken) wakeState.pending = true
+    if (!wakeState.pending || currentSlots() >= cap) {
+      await persist()
+      return
+    }
+    if (!(await board.mayWake(coordinator).catch(() => false))) {
+      await persist()
+      return
+    }
+    const sent = await tell(
+      coordinator,
+      "ZuBug campaign: few ready tasks are left",
+      `ZuBug campaign: ${count} ready task${count === 1 ? "" : "s"} left, below this machine's subagent cap of ${cap}. Create more tasks or check the campaign.`,
+      true,
+    )
+    if (sent) {
+      wakeState.woken = true
+      delete wakeState.pending
+    }
+    await persist()
+  }
+
   /** Keeps the machine's subagent cap filled by nudging the foreman. */
   const refill = async (): Promise<void> => {
     const campaign = state.campaign
@@ -681,7 +850,7 @@ export function createController(deps: ControllerDeps) {
     const text = idle
       ? `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Continue the campaign: claim work and start more subagents until ${cap} slots are in use.`
       : `ZuBug campaign: ${slots} of ${cap} subagent slots are in use. Start more subagents until ${cap} slots are in use.`
-    const sent = await tell(foreman, "ZuBug campaign: start more subagents", text, idle)
+    const sent = await tell(foreman, "ZuBug campaign: start more subagents", text, idle, false)
     refillState.lastAt = now()
     refillState.slots = slots
     refillState.delivered = sent
@@ -696,20 +865,35 @@ export function createController(deps: ControllerDeps) {
     await persist()
   }
 
-  const warnings = (): Warning[] => {
+  const warnings = async (): Promise<Warning[]> => {
+    const out: Warning[] = []
     const refillState = state.refill
     const cap = machineCap()
-    if (!refillState?.gaveUp || refillState.campaign !== state.campaign?.id || cap === undefined) return []
-    return [
-      {
+    if (refillState?.gaveUp && refillState.campaign === state.campaign?.id && cap !== undefined) {
+      out.push({
         kind: "gave_up",
         ...(refillState.gaveUpAt !== undefined ? { at: new Date(refillState.gaveUpAt).toISOString() } : {}),
         detail: `Could not keep ${cap} subagent slots in use on this machine after ${refillState.failures} attempts.`,
-      },
-    ]
+      })
+    }
+    const board = deps.board()
+    if (board) {
+      for (const [sessionID, entry] of Object.entries(state.sessions)) {
+        if (!current(entry) || entry.over || entry.stopped || entry.suspended) continue
+        const wake = await board.idleWakes(sessionID).catch(() => undefined)
+        if (!wake || wake.count < MAX_IDLE_WAKES) continue
+        out.push({
+          kind: "woken_without_work",
+          session: sessionID,
+          ...(wake.at !== undefined ? { at: new Date(wake.at).toISOString() } : {}),
+        })
+      }
+    }
+    return out
   }
 
   const enforce = async (): Promise<void> => {
+    await applyAssignment()
     const campaign = state.campaign
     const active = stop()
     if (state.stoppedFor !== undefined && state.stoppedFor !== campaign?.id) delete state.stoppedFor
@@ -807,7 +991,7 @@ export function createController(deps: ControllerDeps) {
       models: model.models,
       current_model: model.currentModel,
       model_error: model.modelError,
-      warnings: warnings(),
+      warnings: await warnings(),
       applied: applied.slice(0, MAX_LIST_ITEMS),
     }
   }
@@ -834,6 +1018,7 @@ export function createController(deps: ControllerDeps) {
       }
     }
     state.campaign = answer.campaign
+    await applyAssignment()
     if (!answer.stop) delete state.stopSeenAt
     else if (state.stopSeenAt === undefined || state.stop?.mode !== answer.stop.mode) state.stopSeenAt = now()
     state.stop = answer.stop
@@ -911,6 +1096,7 @@ export function createController(deps: ControllerDeps) {
     await retake(gone)
     sweep()
     await refill()
+    await readyWake()
     await persist()
     delay = nextDelay(delay || (baseMs ?? 5_000), ok, Object.keys(state.slots).length > 0, baseMs)
     return delay
@@ -941,6 +1127,25 @@ export function createController(deps: ControllerDeps) {
       const [, key, value] = (current(entry) && /^([^=]+)=(.+)$/.exec(state.campaign?.task_label ?? "")) || []
       // Without a label no task matches.
       return { key: key ?? "", value: value ?? "" }
+    },
+    /** Whether a campaign session may be woken (not stopped or suspended). */
+    async mayWake(sessionID: string): Promise<boolean> {
+      const entry = await registry.resolve(sessionID)
+      if (!entry) return true
+      if (entry.stopped || entry.suspended) return false
+      if (coordinatorRole(entry) && current(entry)) {
+        if (state.campaign?.assignment?.coordinator === false) return false
+        if (state.campaign && state.campaign.assignment === undefined) return false
+      }
+      return true
+    },
+    /** Whether the machine has a free subagent slot for this campaign session's work. */
+    async hasSlot(sessionID: string): Promise<boolean> {
+      const entry = await registry.resolve(sessionID)
+      if (!entry) return true
+      const cap = machineCap()
+      if (cap === undefined) return false
+      return currentSlots() < cap
     },
   }
 }

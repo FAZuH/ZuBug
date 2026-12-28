@@ -17,7 +17,7 @@ import {
   UNTRUSTED,
   wording,
 } from "./settings.js"
-import { blockEnded, blockedKind, claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
+import { blockEnded, blockedKind, claimedBy, epochOf, isCoordinator, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 import { endTie, isTied, prunePending, withClaimLock } from "./ties.js"
 
@@ -35,6 +35,8 @@ export interface CheckContext {
   programs: Programs
   /** Set on a machine that takes campaign work. */
   campaignLabel?: CampaignLabel
+  /** Whether a campaign session's machine has a free subagent slot. */
+  hasSlot?: (sessionID: string) => Promise<boolean>
   /** Whether a session is waiting for an operator answer (campaign requests). */
   isWaiting?: (sessionID: string) => Promise<boolean>
   /** Saves which agent the session is. */
@@ -155,6 +157,7 @@ function blockWarnings(
 }
 
 function leftTasks({ front }: CheckContext, session: FrontSession, tasks: Message[]): MoreNotice[] {
+  const coordinator = isCoordinator(session)
   return tasks.flatMap((task) => {
     if (!ranOut(task) || nameOf(task.task!.by) !== session.name || label(task, "claimed-by") === session.name) return []
     const holder = claimedBy(task)
@@ -170,7 +173,9 @@ function leftTasks({ front }: CheckContext, session: FrontSession, tasks: Messag
         text: [
           `A task you created was left: ${holder}'s claim ran out.`,
           fence(`#${task.id}: ${titleLine(task)}`),
-          `Nobody gets it unasked. Release it (zboard_task action release with a note), claim it by number, or do nothing if ${holder} is still working.`,
+          coordinator
+            ? `Release it (zboard_task action release with a note), or do nothing if ${holder} is still working.`
+            : `Nobody gets it unasked. Release it (zboard_task action release with a note), claim it by number, or do nothing if ${holder} is still working.`,
           UNTRUSTED,
         ].join("\n"),
         metadata: { threadID: task.id },
@@ -263,10 +268,17 @@ const hasTieOrPending = (front: Front, parentID: string, task: string): boolean 
   Object.values(front.sessions).some((one) => one.claim?.parent === parentID && one.claim.task === task)
 
 /** A campaign session hears of its campaign's tasks only. */
-async function claimableBy(context: CheckContext, sessionID: string, tasks: Message[]): Promise<Message[]> {
+async function claimableBy(
+  context: CheckContext,
+  sessionID: string,
+  tasks: Message[],
+): Promise<{ campaign: boolean; tasks: Message[] }> {
   const wanted = await context.campaignLabel?.(sessionID)
-  if (!wanted) return tasks
-  return wanted.key === "" ? [] : tasks.filter((task) => label(task, wanted.key) === wanted.value)
+  if (!wanted) return { campaign: false, tasks }
+  return {
+    campaign: true,
+    tasks: wanted.key === "" ? [] : tasks.filter((task) => label(task, wanted.key) === wanted.value),
+  }
 }
 
 export async function moreNotices(context: CheckContext, sessionID: string, entry: SessionState): Promise<MoreNotice[]> {
@@ -291,11 +303,18 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
   const warnings = claimWarnings(context, sessionID, entry, times)
   try {
     const taken = await snapshot(context, sessionID, session.name)
+    const claimable = await claimableBy(context, sessionID, taken.tasks)
+    // A campaign session with no free slot is not woken for tasks. Leaving
+    // `announced` untouched means tasks still ready are named once a slot frees.
+    const slotFree =
+      !claimable.campaign ||
+      session.waits.length === 0 ||
+      (await context.hasSlot?.(sessionID).catch(() => true)) !== false
     const notices = [
       ...warnings,
       ...blockWarnings(context, session, taken.tasks, times),
       ...leftTasks(context, session, taken.tasks),
-      ...(await kindNotices(context, session, await claimableBy(context, sessionID, taken.tasks))),
+      ...(slotFree ? await kindNotices(context, session, claimable.tasks) : []),
     ]
     // A failure here must not drop the others: `announced` already names them.
     try {

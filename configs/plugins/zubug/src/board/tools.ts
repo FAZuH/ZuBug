@@ -17,7 +17,7 @@ import type { ClaimHooks } from "./late.js"
 import { involved, programChannel, PROGRAMS, type Programs } from "./program.js"
 import { actorOf } from "./names.js"
 import { fence } from "./settings.js"
-import { byUrgency, isCoordinator, isReviewAssistant, label, listTasks, readTask, taskLine } from "./tasks.js"
+import { byUrgency, isCoordinator, isReviewAssistant, label, listTasks, ranOut, readTask, taskLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 import { ensureTie, type Tie } from "./ties.js"
 
@@ -36,6 +36,8 @@ export interface ToolContext {
   log: (error: unknown) => void
   /** Set on a machine that takes campaign work. */
   campaignLabel?: CampaignLabel
+  /** Work in a campaign session resets its consecutive wake count. */
+  worked: (sessionID: string) => Promise<void>
   /** Injects a message into a session, optionally steering a running turn. */
   synthetic: (input: {
     sessionID: string
@@ -53,7 +55,7 @@ const ACTIONS = ["create", "claim", "renew", "release", "complete", "fail", "blo
 const SCHEMA_ACTIONS = [...ACTIONS, "request"]
 const ASSISTANT_ACTIONS = ["claim", "renew", "release", "complete", "fail"]
 const CHILD_ACTIONS = ["renew", "release", "request"]
-const COORDINATOR_ACTIONS = ["create"]
+const COORDINATOR_ACTIONS = ["create", "release"]
 const STATES = ["open", "waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled", "all"]
 // The actions a program's channel is told about, and the word for each.
 const TOLD: Record<string, string> = { complete: "done", release: "released", block: "blocked" }
@@ -159,7 +161,18 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     if (assistant && !ASSISTANT_ACTIONS.includes(action))
       throw new Error("The review assistant may only claim, renew, release, complete and fail a task.")
     if (isCoordinator(session) && !COORDINATOR_ACTIONS.includes(action))
-      throw new Error("The campaign coordinator may only create tasks; hunting sessions claim and run them.")
+      throw new Error(
+        "The campaign coordinator may only create tasks and release tasks whose claim ran out; hunting sessions claim and run them.",
+      )
+    if (isCoordinator(session) && action === "release") {
+      const id = messageID(input.id)
+      const task = await readTask(client, entry.name, id)
+      const wanted = await context.campaignLabel?.(sessionID)
+      if (!wanted || wanted.key === "" || label(task, wanted.key) !== wanted.value)
+        throw new Error(`#${id} is not a task of your campaign, so the coordinator cannot release it.`)
+      if (!ranOut(task))
+        throw new Error(`#${id} is not a task whose claim ran out; the coordinator may only release tasks whose claim ran out.`)
+    }
     if (assistant && action !== "claim") {
       const id = messageID(input.id)
       if (!entry.claims.some((claim) => claim.task === id))
@@ -175,6 +188,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
         : action === "claim"
           ? await claim(context, session, entry, input, await context.campaignLabel?.(sessionID))
           : await act(context, sessionID, session, entry, action, input)
+    if (action === "create" || action === "claim") await given.worked(sessionID)
     const more = action === "create" ? "" : await tellProgram(session, entry, action, answer.id, before)
     return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
   }
@@ -246,6 +260,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
   }
 
   const write = async (
+    sessionID: string,
     session: FrontSession,
     entry: SessionState,
     input: Input,
@@ -294,6 +309,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     const channel = target.channel ?? (await readTask(client, me, target.re!)).channel
     if (channel.startsWith(PROGRAMS)) await given.programs.require(session, entry, channel)
     const { message, unknown } = await postMessage(client, me, target, body, to)
+    await given.worked(sessionID)
     const where = replyTo ? `thread #${message.re}` : message.channel
     const plain = unknown.length > 0 ? ` Not known on the board, so plain text: ${unknown.join(", ")}; name them in "to".` : ""
     return { content: `Posted #${message.id} in ${where}.${plain}`, title: "ZuBug post" }
@@ -324,7 +340,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
       throw new Error("The review assistant may not follow threads: it is woken only for review-ask tasks.")
     if (name === "zboard_task") return given.programs.during(entry.name, () => task(sessionID, session, entry, input, tie))
     if (name === "zboard_tasks") return tasks(session, entry, input, tie)
-    if (name === "zboard_post") return write(session, entry, input, tie)
+    if (name === "zboard_post") return write(sessionID, session, entry, input, tie)
     if (name === "zboard_inbox") return inbox(entry, input)
     const id = messageID(input.id)
     if (session.parent !== undefined) {

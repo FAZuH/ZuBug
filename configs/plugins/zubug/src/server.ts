@@ -823,7 +823,14 @@ const server = {
         seams: ctx.options?._board as BoardSeams | undefined,
         mcpFetch: fetchImpl,
         log,
-        ...(campaigns ? { campaignLabel: campaigns.taskLabel, isWaiting: campaigns.isWaiting } : {}),
+        ...(campaigns
+          ? {
+              campaignLabel: campaigns.taskLabel,
+              hasSlot: campaigns.hasSlot,
+              mayWake: campaigns.mayWake,
+              isWaiting: campaigns.isWaiting,
+            }
+          : {}),
       })
       if (board) registrations.push(board.registration)
     } catch (error) {
@@ -856,6 +863,10 @@ const server = {
             postTask: (task, by, text) => board.postTask(task, by, text),
             reserveClaim: (sessionID, input, callID) => board.reserveClaim(sessionID, input, callID),
             releasePending: (sessionID, task) => board.releasePending(sessionID, task),
+            mayWake: (sessionID) => board.mayWake(sessionID),
+            idleWakes: (sessionID) => board.idleWakes(sessionID),
+            recordWake: (sessionID) => board.recordWake(sessionID),
+            readyCount: (sessionID) => board.readyCount(sessionID),
           }
         : undefined,
     )

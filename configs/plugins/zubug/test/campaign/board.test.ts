@@ -3,7 +3,19 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { CampaignApi } from "../../src/campaign/index.ts"
 import { cleanupAll, flush } from "../harness.ts"
-import { boardTimeout, HUNT, setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN, until } from "../board/world.ts"
+import {
+  boardTimeout,
+  HUNT,
+  setLabels,
+  startBoard,
+  startPlugin,
+  startProxy,
+  taskOf,
+  TOKEN,
+  until,
+  type Plugin,
+  type Proxy,
+} from "../board/world.ts"
 import { CAMPAIGN, fakeCampaignServer, forgetProcess } from "./fake.ts"
 
 boardTimeout()
@@ -16,6 +28,7 @@ async function campaign(
     skew?: { ms: number }
     permissions?: Record<string, Array<Record<string, unknown>>>
     times?: { claimMinutes: number; claimWarnMinutes: number; blockDays: number; blockWarnHours: number }
+    context?: Record<string, unknown>
   } = {},
 ) {
   const board = await startBoard()
@@ -40,6 +53,7 @@ async function campaign(
     sessions,
     ...(options.skew ? { skew: options.skew } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
+    ...(options.context ? { context: options.context } : {}),
     campaign: { manual: true, zbVersion: async () => "0.7.0", onStart: (started: CampaignApi) => (api = started) },
   })
   const tick = async (): Promise<void> => {
@@ -57,6 +71,22 @@ async function campaign(
     return id
   }
   return { board, proxy, server, plugin, tick, taskFor }
+}
+
+const machineCap = (limit: number, machine = "box-a") => ({
+  scope: "machine",
+  machine,
+  budget: "subagents",
+  limit,
+  used: 0,
+})
+
+/** Waits until the plugin has finished `count` more polls of this session. */
+async function rounds(plugin: Plugin, proxy: Proxy, sessionID: string, count = 3) {
+  const name = await plugin.nameOf(sessionID)
+  const polls = () => proxy.requests.filter((one) => one.profile === name && one.path.startsWith("/me/inbox/events")).length
+  const start = polls()
+  await until(`${count} polls of ${name}`, () => polls() >= start + count)
 }
 
 describe("claims", () => {
@@ -107,21 +137,26 @@ describe("claims", () => {
     expect(await plugin.task("ses_mine", { action: "claim", id: hand })).toContain(`You hold task #${hand}`)
   })
 
-  test("the coordinator may only create tasks, not claim or manage them", async () => {
+  test("the coordinator may only create tasks and release ran-out ones, not claim or manage them", async () => {
     const { board, plugin, taskFor } = await campaign()
     const mine = await taskFor("c-3", "Labelled")
 
-    for (const action of ["claim", "renew", "release", "complete", "fail", "block", "unblock", "assign"]) {
+    for (const action of ["claim", "renew", "complete", "fail", "block", "unblock", "assign"]) {
       await expect(plugin.task("ses_coord", { action, id: mine, note: "no", text: "no" })).rejects.toThrow(
         "coordinator may only create tasks",
       )
     }
+    await expect(plugin.task("ses_coord", { action: "release", id: mine, note: "no" })).rejects.toThrow(
+      "only release tasks whose claim ran out",
+    )
     const created = await plugin.create("ses_coord", { text: "Coordinator work\n\nDetails.", focus: "coordinator-work" })
     expect((await taskOf(board, created)).message.labels.campaign).toBe("c-3")
   })
 
   test("a waiting campaign session is woken for the campaign's tasks only", async () => {
-    const { plugin, taskFor } = await campaign()
+    const { plugin, server, tick, taskFor } = await campaign()
+    server.mode.limits = [machineCap(1)]
+    await tick()
     await plugin.call("ses_orc", "zboard_tasks", { kind: "poc-video", wake: true })
     const hand = await taskFor(undefined, "Hand made")
     const mine = await taskFor("c-3", "Labelled")
@@ -298,5 +333,256 @@ describe("a claim tied to a campaign subagent", () => {
       const now = (await taskOf(board, id)).message.task.claim.until as string
       return Date.parse(now) > Date.parse(before)
     })
+  })
+})
+
+describe("task wakes and slots", () => {
+  const readyWakes = (plugin: Plugin, sessionID: string) =>
+    plugin.told(sessionID).filter((one) => /new ready task/.test(one.description))
+
+  test("a campaign session is not woken for ready tasks while the machine has no cap, and hears them once a cap is set", async () => {
+    const { plugin, proxy, server, tick, taskFor } = await campaign()
+    await plugin.call("ses_orc", "zboard_tasks", { kind: "poc-video", wake: true })
+    const id = await taskFor("c-3", "Labelled")
+
+    await rounds(plugin, proxy, "ses_orc")
+    expect(readyWakes(plugin, "ses_orc")).toEqual([])
+
+    server.mode.limits = [machineCap(1)]
+    await tick()
+
+    const notice = await plugin.notice("ses_orc", /new ready task/)
+    expect(notice.text).toContain(`#${id}`)
+    expect(notice.resume).toBe(true)
+  })
+
+  test("a campaign session is not woken when the cap is reached, and hears tasks still ready once a slot frees", async () => {
+    const { plugin, proxy, server, tick, taskFor } = await campaign()
+    server.mode.limits = [machineCap(1)]
+    await tick()
+    const input = { agent: "hunter", prompt: "hunt" }
+    await plugin.executeBefore({ sessionID: "ses_orc", tool: "subagent", input, id: "call_1" })
+    await plugin.call("ses_orc", "zboard_tasks", { kind: "poc-video", wake: true })
+    const id = await taskFor("c-3", "Labelled")
+
+    await rounds(plugin, proxy, "ses_orc")
+    expect(readyWakes(plugin, "ses_orc")).toEqual([])
+
+    await plugin.executeAfter({ sessionID: "ses_orc", tool: "subagent", id: "call_1", input, status: "failed" })
+
+    const notice = await plugin.notice("ses_orc", /new ready task/)
+    expect(notice.text).toContain(`#${id}`)
+  })
+
+  test("a held wake names only tasks still ready when a slot frees", async () => {
+    const { plugin, proxy, server, tick, taskFor } = await campaign()
+    await plugin.call("ses_orc", "zboard_tasks", { kind: "poc-video", wake: true })
+    const taken = await taskFor("c-3", "Taken")
+    const left = await taskFor("c-3", "Left")
+
+    await rounds(plugin, proxy, "ses_orc")
+    expect(readyWakes(plugin, "ses_orc")).toEqual([])
+
+    await plugin.task("ses_mine", { action: "claim", id: taken })
+    server.mode.limits = [machineCap(1)]
+    await tick()
+
+    const notice = await plugin.notice("ses_orc", /new ready task/)
+    expect(notice.text).toContain(`#${left}`)
+    expect(notice.text).not.toContain(`#${taken}`)
+  })
+
+  test("a non-campaign session is woken for ready tasks even with no slot", async () => {
+    const { plugin, taskFor } = await campaign()
+    await plugin.call("ses_mine", "zboard_tasks", { kind: "poc-video", wake: true })
+    const id = await taskFor(undefined, "Hand made")
+
+    const notice = await plugin.notice("ses_mine", /new ready task/)
+    expect(notice.text).toContain(`#${id}`)
+  })
+})
+
+describe("coordinator ready-task wake", () => {
+  const agents = { agent: { list: async () => ({ data: [{ id: "coordinator" }, { id: "foreman" }] }) } }
+  const withCoordinator = async () => {
+    const ctx = await campaign({ context: agents })
+    ctx.server.mode.campaign = { ...CAMPAIGN, assignment: { coordinator: true, orchestrator: false } }
+    await ctx.tick()
+    const coord = ctx.plugin.createdSessions.find((one) => one.input.agent === "coordinator")!.id
+    return { ...ctx, coord }
+  }
+
+  test("wakes the coordinator once when ready tasks drop below the cap, and again only after they rise", async () => {
+    const { plugin, server, tick, taskFor, coord } = await withCoordinator()
+    server.mode.limits = [machineCap(2)]
+    await tick()
+    const t1 = await taskFor("c-3", "One")
+    const t2 = await taskFor("c-3", "Two")
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+
+    await plugin.task("ses_mine", { action: "claim", id: t1 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toHaveLength(1)
+
+    await plugin.task("ses_mine", { action: "claim", id: t2 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toHaveLength(1)
+
+    const t3 = await taskFor("c-3", "Three")
+    await tick()
+    await plugin.task("ses_mine", { action: "claim", id: t3 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toHaveLength(2)
+  })
+
+  test("wakes on the first drop even when the coordinator never created cap tasks", async () => {
+    const { plugin, server, tick, taskFor, coord } = await withCoordinator()
+    server.mode.limits = [machineCap(2)]
+    const t1 = await taskFor("c-3", "One")
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+
+    await plugin.task("ses_mine", { action: "claim", id: t1 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toHaveLength(1)
+  })
+
+  test("does not wake without a cap or without a free slot", async () => {
+    const { plugin, server, tick, taskFor, coord } = await withCoordinator()
+    const t1 = await taskFor("c-3", "One")
+    await tick()
+    await plugin.task("ses_mine", { action: "claim", id: t1 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+
+    server.mode.limits = [machineCap(1)]
+    await plugin.executeBefore({ sessionID: "ses_orc", tool: "subagent", input: { agent: "hunter" }, id: "call_slot" })
+    const t2 = await taskFor("c-3", "Two")
+    await tick()
+    await plugin.task("ses_mine", { action: "claim", id: t2 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+  })
+
+  test("does not wake while the campaign is stopped or the server is unreachable", async () => {
+    const { plugin, server, tick, taskFor, coord } = await withCoordinator()
+    server.mode.limits = [machineCap(2)]
+    const t1 = await taskFor("c-3", "One")
+    await tick()
+    server.stop({ mode: "force", interrupt: true })
+    await tick()
+    await plugin.task("ses_mine", { action: "claim", id: t1 })
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+
+    server.mode.stop = null
+    server.mode.status = "down"
+    await tick()
+    expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+  })
+})
+
+describe("coordinator releasing ran-out tasks", () => {
+  test("releases a ran-out campaign task so a foreman can claim it", async () => {
+    const { board, plugin } = await campaign()
+    const id = await plugin.create("ses_coord", { text: "Left work\n\nDetails.", focus: "left-work" })
+    await setLabels(board, id, {
+      set: { "claimed-by": "somebody", "claimed-at": "2026-12-20T00:00:00Z", machine: "box-z" },
+    })
+
+    const answer = await plugin.task("ses_coord", { action: "release", id, note: "left" })
+
+    expect(answer).toContain(`Released #${id}`)
+    expect((await taskOf(board, id)).message.labels["claimed-by"]).toBeUndefined()
+    const claimed = await plugin.task("ses_orc", { action: "claim", kind: "poc-video" })
+    expect(claimed).toContain(`You hold task #${id}`)
+  })
+
+  test("does not release a live claim or another campaign's task", async () => {
+    const { board, plugin, taskFor } = await campaign()
+    const live = await taskFor("c-3", "Live")
+    await plugin.task("ses_mine", { action: "claim", id: live })
+    await expect(plugin.task("ses_coord", { action: "release", id: live, note: "no" })).rejects.toThrow(
+      "only release tasks whose claim ran out",
+    )
+
+    const other = await taskFor("c-2", "Other")
+    await setLabels(board, other, {
+      set: { "claimed-by": "somebody", "claimed-at": "2026-12-20T00:00:00Z", machine: "box-z" },
+    })
+    await expect(plugin.task("ses_coord", { action: "release", id: other, note: "no" })).rejects.toThrow(
+      "not a task of your campaign",
+    )
+  })
+
+  test("the coordinator's left-task notice tells it to release", async () => {
+    const { board, plugin } = await campaign()
+    const id = await plugin.create("ses_coord", { text: "Left work\n\nDetails.", focus: "left-work" })
+    await setLabels(board, id, {
+      set: { "claimed-by": "somebody", "claimed-at": "2026-12-20T00:00:00Z", machine: "box-z" },
+    })
+
+    const notice = await plugin.notice("ses_coord", new RegExp(`#${id}: `))
+
+    expect(notice.text).toContain("Release it (zboard_task action release with a note)")
+    expect(notice.text).not.toContain("Nobody gets it unasked")
+  })
+})
+
+describe("campaign wake limit", () => {
+  const readyWakes = (plugin: Plugin, sessionID: string) =>
+    plugin.told(sessionID).filter((one) => one.resume && /new ready task/.test(one.description))
+
+  test("a campaign session woken 3 times without work is not woken again and reports woken_without_work", async () => {
+    const { plugin, server, tick, taskFor } = await campaign()
+    server.mode.limits = [machineCap(1)]
+    await tick()
+    await plugin.call("ses_orc", "zboard_tasks", { kind: "poc-video", wake: true })
+    for (let index = 0; index < 3; index++) {
+      const id = await taskFor("c-3", `Task ${index}`)
+      await plugin.notice("ses_orc", new RegExp(`#${id} `))
+    }
+    expect(readyWakes(plugin, "ses_orc")).toHaveLength(3)
+
+    const fourth = await taskFor("c-3", "Task 3")
+    await plugin.notice("ses_orc", new RegExp(`#${fourth} `))
+    expect(plugin.told("ses_orc").at(-1)!.resume).toBe(false)
+
+    await tick()
+    expect(server.last().warnings).toContainEqual(
+      expect.objectContaining({ kind: "woken_without_work", session: "ses_orc" }),
+    )
+  })
+
+  test("work resets the count", async () => {
+    const { plugin, server, tick, taskFor } = await campaign()
+    server.mode.limits = [machineCap(1)]
+    await tick()
+    await plugin.call("ses_orc", "zboard_tasks", { kind: "poc-video", wake: true })
+    for (let index = 0; index < 2; index++) {
+      const id = await taskFor("c-3", `Task ${index}`)
+      await plugin.notice("ses_orc", new RegExp(`#${id} `))
+    }
+    const work = await taskFor("c-3", "Work")
+    await plugin.task("ses_orc", { action: "claim", id: work })
+    const next = await taskFor("c-3", "Next")
+    await plugin.notice("ses_orc", new RegExp(`#${next} `))
+    expect(plugin.told("ses_orc").at(-1)!.resume).toBe(true)
+  })
+
+  test("a user prompt resets the count", async () => {
+    const { plugin, server, tick, taskFor } = await campaign()
+    server.mode.limits = [machineCap(1)]
+    await tick()
+    await plugin.call("ses_orc", "zboard_tasks", { kind: "poc-video", wake: true })
+    for (let index = 0; index < 3; index++) {
+      const id = await taskFor("c-3", `Task ${index}`)
+      await plugin.notice("ses_orc", new RegExp(`#${id} `))
+    }
+    await plugin.prompt("ses_orc")
+    const next = await taskFor("c-3", "Next")
+    await plugin.notice("ses_orc", new RegExp(`#${next} `))
+    expect(plugin.told("ses_orc").at(-1)!.resume).toBe(true)
   })
 })
