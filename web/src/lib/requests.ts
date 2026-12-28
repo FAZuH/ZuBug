@@ -17,6 +17,7 @@ export interface Question {
 }
 
 export type RequestKind = "permission" | "question" | "needs_you";
+export type RequestStatus = "pending" | "stale";
 
 export interface PendingRequest {
   id: string;
@@ -34,6 +35,7 @@ export interface PendingRequest {
   detail_redacted: boolean;
   questions: Question[];
   deadline: string | null;
+  status: RequestStatus;
 }
 
 export interface RequestList {
@@ -84,6 +86,7 @@ export function parseRequest(value: unknown): PendingRequest | null {
     detail_redacted: raw.detail_redacted === true,
     questions: Array.isArray(raw.questions) ? raw.questions.map(parseQuestion) : [],
     deadline: text(raw.deadline) || null,
+    status: raw.status === "stale" ? "stale" : "pending",
   };
 }
 
@@ -128,8 +131,10 @@ export function allowWords(tool: string): string {
 
 /** How many other permissions close when this one is refused. */
 export function refusedWith(request: PendingRequest, pending: PendingRequest[]): number {
+  if (request.status !== "pending") return 0;
   return pending.filter(
     (other) =>
+      other.status === "pending" &&
       other.kind === "permission" &&
       other.id !== request.id &&
       other.campaign === request.campaign &&
@@ -173,7 +178,7 @@ export interface Card {
   gone: boolean;
 }
 
-function cardKey({ deadline: _, role: __, ...shown }: PendingRequest): string {
+function cardKey({ deadline: _, role: __, status: ___, ...shown }: PendingRequest): string {
   return JSON.stringify(shown);
 }
 

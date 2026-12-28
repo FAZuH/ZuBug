@@ -17,5 +17,6 @@ export const pendingRequest = (over: Partial<PendingRequest> = {}): PendingReque
   detail_redacted: false,
   questions: [],
   deadline: "2026-01-05T11:00:00Z",
+  status: "pending",
   ...over,
 });

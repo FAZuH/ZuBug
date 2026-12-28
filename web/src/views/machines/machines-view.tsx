@@ -29,6 +29,7 @@ import { machinesStore, useMachines } from "./data";
 
 const BADGE_OK = "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
 const BADGE_BAD = "border-red-500/40 bg-red-500/15 text-red-300";
+const BADGE_WARN = "border-amber-500/40 bg-amber-500/15 text-amber-300";
 const DEFAULT_MODEL = "__default__";
 
 /** "5 min ago", the full time on hover. */
@@ -140,6 +141,7 @@ export interface MachineRowProps {
 export function MachineRow({ machine, now, onOpen }: MachineRowProps) {
   const work = assignmentWords(machine.assignment);
   const badges = machine.healthy ? ["Healthy"] : machine.problems.length ? machine.problems.map(problemWords) : ["Unhealthy"];
+  const warningKinds = [...new Set(machine.warnings.map((warning) => warning.kind))];
   return (
     <article aria-label={visibleText(machine.name)} className="space-y-3 rounded-lg border bg-card p-4">
       <div className="flex items-start justify-between gap-x-4">
@@ -161,6 +163,15 @@ export function MachineRow({ machine, now, onOpen }: MachineRowProps) {
               no subagent cap
             </Badge>
           )}
+          {warningKinds.map((kind) => (
+            <Badge
+              key={"warning:" + kind}
+              variant="outline"
+              className={cn("font-mono text-[11px] whitespace-normal", BADGE_WARN)}
+            >
+              <Visible text={warningWords(kind)} />
+            </Badge>
+          ))}
         </div>
         <Button
           type="button"
