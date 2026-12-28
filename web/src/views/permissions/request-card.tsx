@@ -3,6 +3,7 @@ import { useId, useState, type ReactNode } from "react";
 
 import { ExactBlock, Visible } from "@/components/exact-text";
 import { ErrorText } from "@/components/shared";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { ActionResult } from "@/lib/campaigns-api";
@@ -26,6 +27,7 @@ const PROSE = "text-sm whitespace-pre-wrap [overflow-wrap:anywhere] [unicode-bid
 const FIELD = "min-w-0 pointer-coarse:h-11";
 const REFUSE = cn("shrink-0 border-red-500/40 text-red-300", TOUCH);
 const DECIDE_ROW = "flex items-center justify-between gap-6 border-t pt-4";
+const STALE_BADGE = "border-zinc-500/40 bg-zinc-500/15 text-zinc-300";
 const URGENT_MS = 5 * 60_000;
 
 /** What is missing from the text above: the admin decides on it. */
@@ -141,7 +143,8 @@ export function RequestCardView({
   onDraft,
   onDecide,
 }: RequestCardViewProps) {
-  const off = busy || closed !== null;
+  const stale = request.status === "stale";
+  const off = busy || closed !== null || stale;
   const left = request.deadline === null ? null : Date.parse(request.deadline) - now;
   const send = (action: CardAction, answers: string[][] | null = null, text = message) => {
     const payload = decisionFor(action, text, answers);
@@ -177,42 +180,75 @@ export function RequestCardView({
             <Missing truncated={request.detail_truncated} redacted={request.detail_redacted} />
           </div>
         )}
-        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-          <Button
-            type="button"
-            disabled={off || !approvable}
-            onClick={() => send("approve_once")}
-            className={TOUCH}
-          >
-            Approve once
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={off || !approvable}
-            onClick={() => send("approve_campaign")}
-            className={cn("h-auto min-h-9 py-2 whitespace-normal", TOUCH)}
-          >
-            {allowWords(request.tool)}
-          </Button>
-        </div>
-        <div className="flex items-center gap-2 border-t pt-4">
-          {messageField("Message to the agent", "Message")}
-          <Button
-            type="button"
-            variant="outline"
-            disabled={off}
-            onClick={() => send("refuse")}
-            className={REFUSE}
-          >
-            Refuse{others > 0 && ` +${others} ${others === 1 ? "other" : "others"}`}
-          </Button>
-        </div>
+        {!stale && (
+          <>
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+              <Button
+                type="button"
+                disabled={off || !approvable}
+                onClick={() => send("approve_once")}
+                className={TOUCH}
+              >
+                Approve once
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={off || !approvable}
+                onClick={() => send("approve_campaign")}
+                className={cn("h-auto min-h-9 py-2 whitespace-normal", TOUCH)}
+              >
+                {allowWords(request.tool)}
+              </Button>
+            </div>
+            <div className="flex items-center gap-2 border-t pt-4">
+              {messageField("Message to the agent", "Message")}
+              <Button
+                type="button"
+                variant="outline"
+                disabled={off}
+                onClick={() => send("refuse")}
+                className={REFUSE}
+              >
+                Refuse{others > 0 && ` +${others} ${others === 1 ? "other" : "others"}`}
+              </Button>
+            </div>
+          </>
+        )}
       </>
     );
   } else if (request.kind === "question") {
     const answers = answersOf(request.questions, drafts);
-    body = (
+    body = stale ? (
+      <div className="min-w-0 space-y-4">
+        {request.questions.map((question, i) => (
+          <div key={i} className="min-w-0 space-y-2">
+            <p className="font-mono text-[11px] text-muted-foreground">
+              <Visible text={question.header} />
+            </p>
+            <p className={PROSE}>
+              <Visible text={question.question} />
+            </p>
+            {question.options.length > 0 && (
+              <ul className="space-y-1">
+                {question.options.map((option, j) => (
+                  <li key={j} className="min-w-0 [overflow-wrap:anywhere]">
+                    <span className="block text-sm">
+                      <Visible text={option.label} />
+                    </span>
+                    {option.description && (
+                      <span className="block text-xs text-muted-foreground">
+                        <Visible text={option.description} />
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
+      </div>
+    ) : (
       <>
         <fieldset disabled={off} className="min-w-0 space-y-4">
           {request.questions.map((question, i) => (
@@ -254,26 +290,30 @@ export function RequestCardView({
           </p>
           <Missing truncated={request.detail_truncated} redacted={request.detail_redacted} />
         </div>
-        <div className="flex">{messageField("Message to the agent", "deadbolt://vault/item/field")}</div>
-        <div className={DECIDE_ROW}>
-          <Button
-            type="button"
-            disabled={off}
-            onClick={() => send("done")}
-            className={TOUCH}
-          >
-            Done
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={off}
-            onClick={() => send("dismiss")}
-            className={REFUSE}
-          >
-            Dismiss
-          </Button>
-        </div>
+        {!stale && (
+          <>
+            <div className="flex">{messageField("Message to the agent", "deadbolt://vault/item/field")}</div>
+            <div className={DECIDE_ROW}>
+              <Button
+                type="button"
+                disabled={off}
+                onClick={() => send("done")}
+                className={TOUCH}
+              >
+                Done
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={off}
+                onClick={() => send("dismiss")}
+                className={REFUSE}
+              >
+                Dismiss
+              </Button>
+            </div>
+          </>
+        )}
       </>
     );
   }
@@ -292,13 +332,23 @@ export function RequestCardView({
             <Visible text={request.role} />
           </span>
         </p>
-        <p
-          // Only the outcome is announced, not every passing minute.
-          aria-live={closed === null ? "off" : "polite"}
-          className={cn("shrink-0 text-xs text-muted-foreground", closed === null && left !== null && left < URGENT_MS && "text-amber-300")}
-        >
-          {closed ?? (left === null ? "" : timeLeft(left) + " left")}
-        </p>
+        {closed !== null ? (
+          <p aria-live="polite" className="shrink-0 text-xs text-muted-foreground">
+            {closed}
+          </p>
+        ) : stale ? (
+          <Badge variant="outline" className={cn("shrink-0 font-mono text-[11px]", STALE_BADGE)}>
+            stale
+          </Badge>
+        ) : (
+          <p
+            // Only the outcome is announced, not every passing minute.
+            aria-live="off"
+            className={cn("shrink-0 text-xs text-muted-foreground", left !== null && left < URGENT_MS && "text-amber-300")}
+          >
+            {left === null ? "" : timeLeft(left) + " left"}
+          </p>
+        )}
       </div>
       {body}
       {error && (
@@ -326,7 +376,7 @@ export function RequestCard({ request, now, closed, others, onDecide }: RequestC
   const [drafts, setDrafts] = useState<ReadonlyMap<number, AnswerDraft>>(() => new Map());
 
   async function decide(decision: Decision, outcome: string) {
-    if (busy || closed !== null) return;
+    if (busy || closed !== null || request.status === "stale") return;
     setBusy(true);
     setError("");
     const result = await onDecide(decision, outcome);

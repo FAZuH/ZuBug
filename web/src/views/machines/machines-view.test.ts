@@ -98,14 +98,37 @@ describe("MachineRow", () => {
     expect(html).toContain(">Configure<");
   });
 
-  test("the card has no model picker, switches, in-use line, warnings or Resume", () => {
+  test("the card shows warning badges but no model picker, switches, in-use line or Resume", () => {
     const html = renderToStaticMarkup(createElement(MachineRow, { ...rowProps, machine }));
     expect(html).not.toContain('aria-label="Model for hunt-box-1"');
     expect(html).not.toContain('role="switch"');
     expect(html).not.toContain("in use:");
-    expect(html).not.toContain("woken without work");
-    expect(html).not.toContain("gave up");
+    expect(html).toContain("woken without work");
+    expect(html).toContain("gave up");
     expect(html).not.toContain(">Resume<");
+  });
+
+  test("the card shows one badge per warning kind and none without warnings", () => {
+    const repeated = renderToStaticMarkup(
+      createElement(MachineRow, {
+        ...rowProps,
+        machine: {
+          ...machine,
+          warnings: [
+            { kind: "woken_without_work", session: "ses_a1", at: "2026-01-05T11:00:00Z" },
+            { kind: "woken_without_work", session: "ses_a2", at: "2026-01-05T11:05:00Z" },
+            { kind: "gave_up", session: "ses_b2", at: "2026-01-05T11:10:00Z" },
+          ],
+        },
+      }),
+    );
+    expect(repeated.match(/woken without work/g)).toHaveLength(1);
+    expect(repeated.match(/gave up/g)).toHaveLength(1);
+    const none = renderToStaticMarkup(
+      createElement(MachineRow, { ...rowProps, machine: { ...machine, warnings: [] } }),
+    );
+    expect(none).not.toContain("woken without work");
+    expect(none).not.toContain("gave up");
   });
 
   test("a machine with no subagent cap shows the no subagent cap badge", () => {
@@ -219,6 +242,9 @@ describe("MachineDialogBody", () => {
     expect(switchFor(html, "Excluded for hunt-box-1")).not.toBe("");
     expect(html).toContain("woken without work");
     expect(html).toContain("gave up");
+    expect(html).toContain("ses_a1");
+    expect(html).toContain("ses_b2");
+    expect(html).toContain("35 min ago");
     expect(html).not.toMatch(/lane|expired|lapsed/i);
   });
 
