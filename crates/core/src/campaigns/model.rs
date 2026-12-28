@@ -28,6 +28,7 @@ pub const DEFAULT_PERMISSION_TIMEOUT_MINUTES: i64 = 30;
 pub const PLUGIN_API: i64 = 1;
 pub const SLOT_TTL_SECONDS: i64 = 90;
 pub const MACHINE_OFFLINE_SECONDS: i64 = 120;
+pub const COORDINATOR_UNHEALTHY_SECONDS: i64 = 600;
 
 pub const STOP_MODES: &[&str] = &["warn", "soft", "force"];
 pub const MODEL_ERROR_REASONS: &[&str] = &["model", "quota"];

@@ -1929,7 +1929,20 @@ the status alone. A `null` coordinator makes the server pick a machine that is
 healthy, not excluded, not stopped and has a subagent cap at start and store
 it; no such machine is `409`. A named coordinator must be an existing machine
 (`400` at create or update if unknown), must be healthy, not excluded, not
-stopped and have a subagent cap at start (`409` otherwise). The
+stopped and have a subagent cap at start (`409` otherwise). While a campaign
+is `running`, the server moves the coordinator to another eligible machine
+(healthy, not excluded, not stopped, with a subagent cap) when the current
+coordinator has been unhealthy for 10 minutes; exclusion alone does not move
+it, and a machine that is both excluded and unhealthy for 10 minutes does.
+Only the running server moves a coordinator (a local read of the store does
+not), and server downtime does not count as machine silence: the unhealthy
+clock starts no earlier than the server's start. The move keeps `started_at`,
+joins the new coordinator, and leaves the old machine joined as a foreman. If
+no eligible machine exists, the coordinator stays until one is available. A
+`stopped` campaign does not move; resuming it lets the next server request
+move it if the coordinator is still unhealthy. The web page sees the move as
+the new `coordinator_machine` on the campaign and `assignment.coordinator`
+true for the new machine and false for the old one on `GET /api/machines`. The
 campaign object is:
 
 ```json
@@ -2096,7 +2109,10 @@ machine's pending `{"id","kind","task"}` items), and `decisions`
 repeated until the plugin lists the id in `applied`. `campaign` carries
 `assignment` (`coordinator` and `orchestrator`), `task_label`
 (`campaign=<id>`), `joined_at` and `permission_timeout_minutes` (the
-campaign's permission timeout, default 30). An unhealthy machine frees its slots and
+campaign's permission timeout, default 30). After a coordinator move, the old
+coordinator's check-in answers `assignment.coordinator: false` (it stays
+joined as a foreman) and the new coordinator's answers `true`. An unhealthy
+machine frees its slots and
 lists them in `gone_slots`: if it has joined the live campaign it still gets
 `campaign` (with its status), `stop` and `limits`, with
 `campaign.assignment: null`; if it has not joined, `campaign` is `null` and it
@@ -2144,15 +2160,17 @@ to repeat: sessions merge by maximum token fields and the latest
 `PUT /plugin/slots/<slot>` takes
 `{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers
 `{"granted":true,"expires_at":"..."}` or
-`{"granted":false,"reason":"machine_cap"|"no_cap"|"stopped"|"unhealthy"|"excluded"}`.
+`{"granted":false,"reason":"machine_cap"|"no_cap"|"stopped"|"unhealthy"|"excluded"|"not_coordinator"}`.
 The plugin chooses the slot id, so repeating the same id returns the same
 grant without taking another slot; the refusal checks (stopped campaign,
-applicable stop, machine model/quota stop, machine health, missing cap, reached
-cap) run before a repeat is granted. A stopped campaign, an applicable stop, a
-machine model/quota stop, an unhealthy machine, an excluded machine (for a new
-slot), a machine without a subagent cap (`no_cap`) or a reached cap refuses
-(`stopped` wins when a stopped campaign, applicable stop or machine stop
-applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
+stale coordinator, applicable stop, machine model/quota stop, machine health,
+missing cap, reached cap) run before a repeat is granted. A stopped campaign,
+a coordinator-role session on a machine that is no longer the campaign
+coordinator (`not_coordinator`), an applicable stop, a machine model/quota
+stop, an unhealthy machine, an excluded machine (for a new slot), a machine
+without a subagent cap (`no_cap`) or a reached cap refuses (`stopped` wins
+when a stopped campaign, applicable stop or machine stop applies).
+`DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 `PUT /plugin/requests/<id>` takes a permission, question or needs-you request
 (`id` is `r-<machine>-<OpenCode id>`):
@@ -2181,8 +2199,9 @@ are not matched. A `needs_you` request's `detail` must not be blank. A permissio
 matches a campaign grant is answered `status: decided, outcome:
 approved_campaign` at once; otherwise it waits with a deadline (the campaign's
 permission timeout; a question has one too, `needs_you` has `deadline: null`).
-Repeating an id returns the stored request. `DELETE /plugin/requests/<id>`
-marks a waiting request `withdrawn`.
+Repeating an id returns the stored request. A request from a coordinator-role
+session on a machine that is no longer the campaign coordinator is refused
+`409`. `DELETE /plugin/requests/<id>` marks a waiting request `withdrawn`.
 
 `POST /api/requests/<id>/decision` accepts `approve_once`, `approve_campaign`,
 `refuse` (`message` optional), `answer` (`answers`, one non-empty list per
