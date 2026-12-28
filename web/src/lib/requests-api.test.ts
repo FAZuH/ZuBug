@@ -36,7 +36,7 @@ test("a late decision shows what the server said", async () => {
 });
 
 test("the pending list reads its route and keeps a server refusal", async () => {
-  const calls = answer((url) => (url.includes("status=stale") ? empty : empty));
+  const calls = answer(empty);
   expect(await loadRequests()).toEqual({ total: 0, requests: [] });
   expect(calls.map((call) => call.url)).toEqual([
     "/api/requests?status=pending&limit=500&offset=0",
