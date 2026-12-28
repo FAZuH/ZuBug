@@ -373,6 +373,7 @@ export async function startWatcher(host: Host, settings: Settings) {
   let stopped = false
   let timer: unknown
   let failures = 0
+  let wakeQueued = false
   const leads = (): boolean => [...runtime.members].find((other) => other.ready) === member
 
   const pollAll = async (): Promise<void> => {
@@ -395,9 +396,19 @@ export async function startWatcher(host: Host, settings: Settings) {
     failures = failed ? failures + 1 : 0
   }
 
+  const clearTimer = (): void => {
+    if (timer !== undefined) {
+      clock.clearTimeout(timer)
+      timer = undefined
+    }
+  }
   const schedule = (): void => {
+    clearTimer()
     const delay = failures === 0 ? pollIntervalMs : Math.min(pollIntervalMs * 2 ** failures, MAX_BACKOFF_MS)
-    timer = clock.setTimeout(() => void sweep(), delay)
+    timer = clock.setTimeout(() => {
+      timer = undefined
+      void sweep()
+    }, delay)
     ;(timer as { unref?: () => void }).unref?.()
   }
   const sweep = async (): Promise<void> => {
@@ -411,7 +422,29 @@ export async function startWatcher(host: Host, settings: Settings) {
         runtime.sweeping = false
       }
     }
-    if (!stopped) schedule()
+    if (stopped) {
+      wakeQueued = false
+      return
+    }
+    if (wakeQueued) {
+      if (leads() && !runtime.sweeping) {
+        wakeQueued = false
+        clearTimer()
+        void sweep()
+        return
+      }
+      if (!leads()) wakeQueued = false
+    }
+    schedule()
+  }
+  const wake = (): void => {
+    if (stopped || !leads()) return
+    if (runtime.sweeping) {
+      wakeQueued = true
+      return
+    }
+    clearTimer()
+    void sweep()
   }
 
   // A failed run leaves the senders of the news it never handled without an
@@ -565,9 +598,14 @@ export async function startWatcher(host: Host, settings: Settings) {
       schedule()
     },
 
+    leads,
+
+    wake,
+
     stop(): void {
       stopped = true
-      if (timer) clock.clearTimeout(timer)
+      wakeQueued = false
+      clearTimer()
       // Not awaited: a pending next() only settles with the following event.
       void executions.return?.()?.catch(() => undefined)
       runtime.members.delete(member)
