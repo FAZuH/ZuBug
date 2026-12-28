@@ -106,6 +106,24 @@ describe("assignment null", () => {
     await expect(harness.before(coord, "zboard_task", { action: "create", text: "x" })).resolves.toBeUndefined()
   })
 
+  test("a coordinator resumed after 3 idle wakes is still woken", async () => {
+    const { server, coord, ...harness } = await withCoordinator()
+    for (let round = 0; round < 3; round++) {
+      server.mode.campaign = { ...CAMPAIGN, assignment: null }
+      await harness.tick()
+      server.mode.campaign = WITH_COORDINATOR
+      await harness.tick()
+    }
+    expect(harness.told(coord).filter((one) => one.resume)).toHaveLength(3)
+
+    server.mode.campaign = { ...CAMPAIGN, assignment: null }
+    await harness.tick()
+    server.mode.campaign = WITH_COORDINATOR
+    await harness.tick()
+
+    expect(harness.told(coord).filter((one) => one.resume)).toHaveLength(4)
+  })
+
   test("a later coordinator: false stops it for good, and a later true starts a new coordinator", async () => {
     const { server, coord: first, ...harness } = await withCoordinator()
     server.mode.campaign = { ...CAMPAIGN, assignment: null }

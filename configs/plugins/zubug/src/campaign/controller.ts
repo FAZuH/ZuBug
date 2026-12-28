@@ -597,6 +597,7 @@ export function createController(deps: ControllerDeps) {
         "ZuBug campaign: the stop is lifted",
         "ZuBug campaign: the stop is lifted. Continue the campaign: check your tasks, claim work and start subagents again. Stopped subagents can be resumed.",
         true,
+        false,
       )
   }
 
@@ -745,6 +746,7 @@ export function createController(deps: ControllerDeps) {
         "ZuBug campaign: coordinator role is back",
         "ZuBug campaign: this machine is the campaign coordinator again. Continue the campaign.",
         true,
+        false,
       )
     }
   }
