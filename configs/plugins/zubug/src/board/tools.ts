@@ -17,7 +17,7 @@ import type { ClaimHooks } from "./late.js"
 import { involved, programChannel, PROGRAMS, type Programs } from "./program.js"
 import { actorOf } from "./names.js"
 import { fence } from "./settings.js"
-import { byUrgency, isCoordinator, isReviewAssistant, label, listTasks, readTask, taskLine } from "./tasks.js"
+import { byUrgency, isCoordinator, isReviewAssistant, label, listTasks, ranOut, readTask, taskLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 import { ensureTie, type Tie } from "./ties.js"
 
@@ -53,7 +53,7 @@ const ACTIONS = ["create", "claim", "renew", "release", "complete", "fail", "blo
 const SCHEMA_ACTIONS = [...ACTIONS, "request"]
 const ASSISTANT_ACTIONS = ["claim", "renew", "release", "complete", "fail"]
 const CHILD_ACTIONS = ["renew", "release", "request"]
-const COORDINATOR_ACTIONS = ["create"]
+const COORDINATOR_ACTIONS = ["create", "release"]
 const STATES = ["open", "waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled", "all"]
 // The actions a program's channel is told about, and the word for each.
 const TOLD: Record<string, string> = { complete: "done", release: "released", block: "blocked" }
@@ -159,7 +159,18 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     if (assistant && !ASSISTANT_ACTIONS.includes(action))
       throw new Error("The review assistant may only claim, renew, release, complete and fail a task.")
     if (isCoordinator(session) && !COORDINATOR_ACTIONS.includes(action))
-      throw new Error("The campaign coordinator may only create tasks; hunting sessions claim and run them.")
+      throw new Error(
+        "The campaign coordinator may only create tasks and release tasks whose claim ran out; hunting sessions claim and run them.",
+      )
+    if (isCoordinator(session) && action === "release") {
+      const id = messageID(input.id)
+      const task = await readTask(client, entry.name, id)
+      const wanted = await context.campaignLabel?.(sessionID)
+      if (!wanted || wanted.key === "" || label(task, wanted.key) !== wanted.value)
+        throw new Error(`#${id} is not a task of your campaign, so the coordinator cannot release it.`)
+      if (!ranOut(task))
+        throw new Error(`#${id} is not a task whose claim ran out; the coordinator may only release tasks whose claim ran out.`)
+    }
     if (assistant && action !== "claim") {
       const id = messageID(input.id)
       if (!entry.claims.some((claim) => claim.task === id))

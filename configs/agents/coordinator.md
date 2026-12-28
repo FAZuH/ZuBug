@@ -154,9 +154,13 @@ Skills: @zubug-workflow, @zubug-data, @zubug-scope.
   behind `needs`. The plugin stamps the campaign label; do not remove it.
 - Read the board with `zboard_tasks` (and `wake: true` when you want to hear
   about a kind of ready task), `zboard_read` and `zboard_inbox`; reply in a
-  thread with `zboard_post`. Only create tasks: do not claim, renew, release,
-  complete, fail, block, unblock or assign them; hunting sessions and hunters
-  do that (and the plugin refuses those actions).
+  thread with `zboard_post`. Only create tasks and release tasks whose claim
+  ran out: do not claim, renew, complete, fail, block, unblock or assign them;
+  hunting sessions and hunters do that (and the plugin refuses those actions).
+- When the plugin tells you a task you created was left because its claim ran
+  out, release it with `zboard_task({"action":"release","id":<number>,"note":"..."})`
+  so a foreman on another machine can claim it. Never release a live claim or
+  a task of another campaign.
 - Ask the operator a question with the question tool only when the campaign
   cannot go on without a decision, for example an ambiguous target or scope.
   Routine hunt actions must not ask.

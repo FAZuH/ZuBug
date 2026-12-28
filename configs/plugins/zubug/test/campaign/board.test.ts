@@ -137,15 +137,18 @@ describe("claims", () => {
     expect(await plugin.task("ses_mine", { action: "claim", id: hand })).toContain(`You hold task #${hand}`)
   })
 
-  test("the coordinator may only create tasks, not claim or manage them", async () => {
+  test("the coordinator may only create tasks and release ran-out ones, not claim or manage them", async () => {
     const { board, plugin, taskFor } = await campaign()
     const mine = await taskFor("c-3", "Labelled")
 
-    for (const action of ["claim", "renew", "release", "complete", "fail", "block", "unblock", "assign"]) {
+    for (const action of ["claim", "renew", "complete", "fail", "block", "unblock", "assign"]) {
       await expect(plugin.task("ses_coord", { action, id: mine, note: "no", text: "no" })).rejects.toThrow(
         "coordinator may only create tasks",
       )
     }
+    await expect(plugin.task("ses_coord", { action: "release", id: mine, note: "no" })).rejects.toThrow(
+      "only release tasks whose claim ran out",
+    )
     const created = await plugin.create("ses_coord", { text: "Coordinator work\n\nDetails.", focus: "coordinator-work" })
     expect((await taskOf(board, created)).message.labels.campaign).toBe("c-3")
   })
@@ -477,5 +480,52 @@ describe("coordinator ready-task wake", () => {
     server.mode.status = "down"
     await tick()
     expect(plugin.told(coord).filter((one) => one.resume)).toEqual([])
+  })
+})
+
+describe("coordinator releasing ran-out tasks", () => {
+  test("releases a ran-out campaign task so a foreman can claim it", async () => {
+    const { board, plugin } = await campaign()
+    const id = await plugin.create("ses_coord", { text: "Left work\n\nDetails.", focus: "left-work" })
+    await setLabels(board, id, {
+      set: { "claimed-by": "somebody", "claimed-at": "2026-12-20T00:00:00Z", machine: "box-z" },
+    })
+
+    const answer = await plugin.task("ses_coord", { action: "release", id, note: "left" })
+
+    expect(answer).toContain(`Released #${id}`)
+    expect((await taskOf(board, id)).message.labels["claimed-by"]).toBeUndefined()
+    const claimed = await plugin.task("ses_orc", { action: "claim", kind: "poc-video" })
+    expect(claimed).toContain(`You hold task #${id}`)
+  })
+
+  test("does not release a live claim or another campaign's task", async () => {
+    const { board, plugin, taskFor } = await campaign()
+    const live = await taskFor("c-3", "Live")
+    await plugin.task("ses_mine", { action: "claim", id: live })
+    await expect(plugin.task("ses_coord", { action: "release", id: live, note: "no" })).rejects.toThrow(
+      "only release tasks whose claim ran out",
+    )
+
+    const other = await taskFor("c-2", "Other")
+    await setLabels(board, other, {
+      set: { "claimed-by": "somebody", "claimed-at": "2026-12-20T00:00:00Z", machine: "box-z" },
+    })
+    await expect(plugin.task("ses_coord", { action: "release", id: other, note: "no" })).rejects.toThrow(
+      "not a task of your campaign",
+    )
+  })
+
+  test("the coordinator's left-task notice tells it to release", async () => {
+    const { board, plugin } = await campaign()
+    const id = await plugin.create("ses_coord", { text: "Left work\n\nDetails.", focus: "left-work" })
+    await setLabels(board, id, {
+      set: { "claimed-by": "somebody", "claimed-at": "2026-12-20T00:00:00Z", machine: "box-z" },
+    })
+
+    const notice = await plugin.notice("ses_coord", new RegExp(`#${id}: `))
+
+    expect(notice.text).toContain("Release it (zboard_task action release with a note)")
+    expect(notice.text).not.toContain("Nobody gets it unasked")
   })
 })

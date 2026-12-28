@@ -17,7 +17,7 @@ import {
   UNTRUSTED,
   wording,
 } from "./settings.js"
-import { blockEnded, blockedKind, claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
+import { blockEnded, blockedKind, claimedBy, epochOf, isCoordinator, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 import { endTie, isTied, prunePending, withClaimLock } from "./ties.js"
 
@@ -155,6 +155,7 @@ function blockWarnings(
 }
 
 function leftTasks({ front }: CheckContext, session: FrontSession, tasks: Message[]): MoreNotice[] {
+  const coordinator = isCoordinator(session)
   return tasks.flatMap((task) => {
     if (!ranOut(task) || nameOf(task.task!.by) !== session.name || label(task, "claimed-by") === session.name) return []
     const holder = claimedBy(task)
@@ -170,7 +171,9 @@ function leftTasks({ front }: CheckContext, session: FrontSession, tasks: Messag
         text: [
           `A task you created was left: ${holder}'s claim ran out.`,
           fence(`#${task.id}: ${titleLine(task)}`),
-          `Nobody gets it unasked. Release it (zboard_task action release with a note), claim it by number, or do nothing if ${holder} is still working.`,
+          coordinator
+            ? `Release it (zboard_task action release with a note), or do nothing if ${holder} is still working.`
+            : `Nobody gets it unasked. Release it (zboard_task action release with a note), claim it by number, or do nothing if ${holder} is still working.`,
           UNTRUSTED,
         ].join("\n"),
         metadata: { threadID: task.id },
