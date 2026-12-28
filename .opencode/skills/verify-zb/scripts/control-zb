@@ -2098,7 +2098,7 @@ PYDISCORD
   campaigns_expect "$assertions" machines_default_excluded 200 "$status" "$out-machines-default.json" \
     'any(m.get("name") == "hunt-box-1" and m.get("excluded") is False for m in d["machines"]) and any(m.get("name") == "hunt-box-2" and m.get("excluded") is False for m in d["machines"])'
 
-  c_body='{"programs":["hackerone/acme"],"instruction":"Requests and grants.","targets":["app.example.com"],"coordinator_machine":null,"permission_timeout_minutes":30}'
+  c_body='{"programs":["hackerone/acme"],"instruction":"Requests and grants.","targets":["app.example.com"],"coordinator_machine":"hunt-box-1","permission_timeout_minutes":30}'
   status=$(campaigns_http POST /api/campaigns "$out-campaign-create.json" "$admin_cookie" - "$c_body")
   campaigns_expect "$assertions" campaign_create 201 "$status" "$out-campaign-create.json" \
     'd.get("id") == "c-1" and d.get("status") == "prepared"'
@@ -2575,6 +2575,34 @@ PY
   status=$(campaigns_http GET /api/machines "$out-machines-excluded-clear.json" "$admin_cookie" - -)
   campaigns_expect "$assertions" machines_excluded_clear 200 "$status" "$out-machines-excluded-clear.json" \
     'any(m.get("name") == "hunt-box-1" and m.get("excluded") is False for m in d["machines"]) and any(m.get("name") == "hunt-box-2" and m.get("auto_accept") is True and m.get("excluded") is False for m in d["machines"])'
+
+  # Automatic coordinator pick: one of the healthy machines, and check-in agrees.
+  c4_body='{"programs":["hackerone/acme"],"instruction":"Automatic coordinator.","targets":["app.example.com"],"coordinator_machine":null,"permission_timeout_minutes":30}'
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-c4.json" "$admin_cookie" - "$c4_body")
+  campaigns_expect "$assertions" campaign_create_c4 201 "$status" "$out-campaign-c4.json" \
+    'd.get("id") == "c-4" and d.get("status") == "prepared" and d.get("coordinator_machine") is None'
+  status=$(campaigns_http POST /api/campaigns/c-4/start "$out-campaign-c4-start.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaign_start_c4_auto_pick 200 "$status" "$out-campaign-c4-start.json" \
+    'd.get("id") == "c-4" and d.get("status") == "running" and d.get("coordinator_machine") in ["hunt-box-1", "hunt-box-2"]'
+  picked=$(campaigns_field "$out-campaign-c4-start.json" coordinator_machine)
+  if [ "$picked" = "hunt-box-1" ]; then
+    picked_hb1=True
+    picked_hb2=False
+  else
+    picked_hb1=False
+    picked_hb2=True
+  fi
+  c4_hb1="${idle_hb1/\"campaign\":null/\"campaign\":\"c-4\"}"
+  c4_hb2="${idle_hb2/\"campaign\":null/\"campaign\":\"c-4\"}"
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-c4-hb1.json" - "$auth_header" "$c4_hb1")
+  campaigns_expect "$assertions" checkin_c4_hb1 200 "$status" "$out-checkin-c4-hb1.json" \
+    'd.get("campaign", {}).get("id") == "c-4" and d["campaign"].get("assignment") == {"coordinator": '"$picked_hb1"', "orchestrator": True}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-c4-hb2.json" - "$auth_header" "$c4_hb2")
+  campaigns_expect "$assertions" checkin_c4_hb2 200 "$status" "$out-checkin-c4-hb2.json" \
+    'd.get("campaign", {}).get("id") == "c-4" and d["campaign"].get("assignment") == {"coordinator": '"$picked_hb2"', "orchestrator": True}'
+  status=$(campaigns_http POST /api/campaigns/c-4/stop "$out-campaign-c4-stop.json" "$admin_cookie" - '{"mode":"force"}')
+  campaigns_expect "$assertions" campaign_c4_stop 200 "$status" "$out-campaign-c4-stop.json" \
+    'd.get("id") == "c-4" and d.get("status") == "stopped"'
 
   # The webhook URL never appears in any evidence or server log.
   if grep -R -F -q -- "$expected_path" "$run/evidence" || grep -R -F -q -- "http://127.0.0.1:$discord_port" "$run/evidence"; then
