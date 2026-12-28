@@ -585,4 +585,22 @@ describe("campaign wake limit", () => {
     await plugin.notice("ses_orc", new RegExp(`#${next} `))
     expect(plugin.told("ses_orc").at(-1)!.resume).toBe(true)
   })
+
+  test("a foreman woken 3 times without work is still told when the stop is lifted", async () => {
+    const { plugin, server, tick, taskFor } = await campaign()
+    server.mode.limits = [machineCap(1)]
+    await tick()
+    await plugin.call("ses_orc", "zboard_tasks", { kind: "poc-video", wake: true })
+    for (let index = 0; index < 3; index++) {
+      const id = await taskFor("c-3", `Task ${index}`)
+      await plugin.notice("ses_orc", new RegExp(`#${id} `))
+    }
+    server.stop({ mode: "force", interrupt: true })
+    await tick()
+    server.mode.stop = null
+    await tick()
+
+    const lifted = plugin.told("ses_orc").filter((one) => /stop is lifted/.test(one.text))
+    expect(lifted).toEqual([expect.objectContaining({ resume: true })])
+  })
 })
