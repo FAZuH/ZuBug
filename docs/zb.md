@@ -2095,7 +2095,8 @@ machine's pending `{"id","kind","task"}` items), and `decisions`
 (`{"id","outcome"}` plus `message`, `task` or `answers` where they apply),
 repeated until the plugin lists the id in `applied`. `campaign` carries
 `assignment` (`coordinator` and `orchestrator`), `task_label`
-(`campaign=<id>`) and `joined_at`. An unhealthy machine frees its slots and
+(`campaign=<id>`), `joined_at` and `permission_timeout_minutes` (the
+campaign's permission timeout, default 30). An unhealthy machine frees its slots and
 lists them in `gone_slots`: if it has joined the live campaign it still gets
 `campaign` (with its status), `stop` and `limits`, with
 `campaign.assignment: null`; if it has not joined, `campaign` is `null` and it
@@ -2165,8 +2166,10 @@ applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 The question kind takes `questions` (`header`, `question`, `options` with
 `label`/`description`, `multiple`, `custom`); `needs_you` takes `detail` and an
 optional board `task`. The server strips secrets using `secrets.rs` and redacts `tool` the same way
-(a grant matches the exact `tool` and the SHA-256 of the raw target), truncates
-`target` to 16 KiB and `detail` to 4 KiB, and lists `target_truncated`,
+(a grant matches the exact `tool` and the SHA-256 of the raw target). Truncation
+is decided from the raw length: `target` over 16 KiB and `detail` over 4 KiB are
+cut after redaction, while a raw value under the limit is kept in full even when
+redaction makes the stored text longer than the limit. It lists `target_truncated`,
 `target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
 text (`question` fields, option labels and descriptions, decision `message`,
 each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
@@ -2190,8 +2193,9 @@ same campaign, machine and session as `decided` / `refused_with_other`.
 Expiry is judged on check-in, web read and decision; a permission is `expired`
 (outcome `expired`) and a question too. When a campaign ends its pending
 requests become `stale`. Pending lists sort by deadline, requests without one
-last. Decisions reach the machine in `decisions` until it lists the id in
-`applied`; a `needs_you` decision carries its `task`.
+last; stale lists sort newest first. Decisions reach the machine in
+`decisions` until it lists the id in `applied`; a `needs_you` decision carries
+its `task`.
 
 `zb serve` sends one background Discord message per new pending request when
 `server.origin` and a 0600 webhook file are set (`server.webhook_file`,
@@ -2243,14 +2247,17 @@ edits instruction, targets and permission timeout and, while prepared,
 programs and coordinator, and shows stops, limits, counted findings
 and grants with **Revoke**. **Budgets** edits the fleet and per-machine budgets
 and warn grace as one object. **Machines** shows a card per machine with its
-name, health badges, check-in line, a one-line stop reason and **Configure**;
+name, health badges, a warning badge per warning kind (`woken without work`,
+`gave up`), check-in line, a one-line stop reason and **Configure**;
 the dialog has the model picker (the models it reported plus **Machine
 default**), the model in use when it differs from the chosen one, **Auto
 accept** (which asks to confirm when turned on), **Excluded** (which applies at
-once), the full switch and stop error text, and **Resume** when stopped; each
-switch sends only its own field. **Permissions** lists the admin's waiting permissions,
-questions and needs-you requests, with the pending count on its nav item and
-in the Overview strip; a decision disables its card, a 409 shows the server's
+once), the full switch, stop and warning text (each warning with its session
+and time), and **Resume** when stopped; each switch sends only its own field.
+**Permissions** lists the admin's waiting permissions, questions and needs-you
+requests, then the newest 20 stale requests, marked `stale` with no actions;
+the pending count on its nav item and in the Overview strip leaves stale out;
+a decision disables its card, a 409 shows the server's
 error on that card, and request text is plain text with hidden characters
 spelled out. A reviewer never sees or calls these screens.
 

@@ -112,6 +112,46 @@ describe("a permission", () => {
     expect(html).not.toContain("min left");
     expect(Object.values(buttons(html))).toEqual([true, true, true]);
   });
+
+  test("a stale permission is marked stale and has no actions", () => {
+    const html = render({ status: "stale" });
+    expect(html).toContain("stale");
+    expect(html).not.toContain("min left");
+    expect(html).not.toContain('aria-label="Message to the agent"');
+    expect(buttons(html)).toEqual({});
+  });
+});
+
+describe("a stale request", () => {
+  test("a stale question shows its text and options without answer controls", () => {
+    const html = render({
+      status: "stale",
+      kind: "question",
+      questions: [
+        {
+          header: "Test account",
+          question: "Which test account?",
+          options: [{ label: "account A", description: "Owns the export." }],
+          multiple: false,
+          custom: true,
+        },
+      ],
+    });
+    expect(html).toContain("stale");
+    expect(html).toContain("Which test account?");
+    expect(html).toContain("account A");
+    expect(html).not.toContain("<input");
+    expect(html).not.toContain("<fieldset");
+    expect(buttons(html)).toEqual({});
+  });
+
+  test("a stale needs-you request shows its detail without actions", () => {
+    const html = render({ status: "stale", kind: "needs_you", deadline: null, detail: "Needs a second account." });
+    expect(html).toContain("stale");
+    expect(html).toContain("Needs a second account.");
+    expect(html).not.toContain("<input");
+    expect(buttons(html)).toEqual({});
+  });
 });
 
 const viewProps: RequestCardViewProps = {

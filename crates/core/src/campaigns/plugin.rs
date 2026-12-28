@@ -790,6 +790,7 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
                 },
                 "task_label": format!("campaign={}", row.id),
                 "joined_at": joined_at,
+                "permission_timeout_minutes": super::permission_timeout_minutes(&row.data),
             })
         }
         _ => Value::Null,

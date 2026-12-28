@@ -270,9 +270,9 @@ fn optional_string(
 fn prepare_text(raw: &str, limit: usize) -> (String, bool, bool) {
     let redacted_text = redact(raw);
     let redacted = redacted_text != raw;
-    let truncated = redacted_text.len() > limit;
+    let truncated = raw.len() > limit;
     let mut end = if truncated {
-        limit
+        limit.min(redacted_text.len())
     } else {
         redacted_text.len()
     };
@@ -502,12 +502,7 @@ fn request_deadline(kind: &str, campaign: &CampaignRow, now: DateTime<Utc>) -> O
     if kind == "needs_you" {
         return None;
     }
-    let minutes = campaign
-        .data
-        .get("permission_timeout_minutes")
-        .and_then(Value::as_i64)
-        .filter(|n| *n > 0)
-        .unwrap_or(super::DEFAULT_PERMISSION_TIMEOUT_MINUTES);
+    let minutes = super::permission_timeout_minutes(&campaign.data);
     let seconds = minutes.saturating_mul(60);
     let deadline = now
         .checked_add_signed(Duration::seconds(seconds))
