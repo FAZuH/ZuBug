@@ -824,7 +824,12 @@ const server = {
         mcpFetch: fetchImpl,
         log,
         ...(campaigns
-          ? { campaignLabel: campaigns.taskLabel, hasSlot: campaigns.hasSlot, isWaiting: campaigns.isWaiting }
+          ? {
+              campaignLabel: campaigns.taskLabel,
+              hasSlot: campaigns.hasSlot,
+              mayWake: campaigns.mayWake,
+              isWaiting: campaigns.isWaiting,
+            }
           : {}),
       })
       if (board) registrations.push(board.registration)
@@ -858,6 +863,7 @@ const server = {
             postTask: (task, by, text) => board.postTask(task, by, text),
             reserveClaim: (sessionID, input, callID) => board.reserveClaim(sessionID, input, callID),
             releasePending: (sessionID, task) => board.releasePending(sessionID, task),
+            mayWake: (sessionID) => board.mayWake(sessionID),
             readyCount: (sessionID) => board.readyCount(sessionID),
           }
         : undefined,

@@ -42,6 +42,8 @@ export interface BoardOptions {
   campaignLabel?: CampaignLabel
   /** Whether a campaign session's machine has a free subagent slot. */
   hasSlot?: (sessionID: string) => Promise<boolean>
+  /** Whether a campaign session may be woken (not stopped or suspended). */
+  mayWake?: (sessionID: string) => Promise<boolean>
   /** Whether a session is waiting for an operator answer (campaign requests). */
   isWaiting?: (sessionID: string) => Promise<boolean>
 }
@@ -191,6 +193,12 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     return session !== undefined && pausedNames().has(session.name)
   }
 
+  /** Whether a session may be resumed: the campaign may stop or suspend it. */
+  const mayWake = async (sessionID: string): Promise<boolean> => {
+    if (options.mayWake && !(await options.mayWake(sessionID).catch(() => true))) return false
+    return true
+  }
+
   const deliver = async (sessionID: string, notification: Notification): Promise<void> => {
     const source = front.sessions[sessionID]
     // Program news wakes nobody and never moves to a parent.
@@ -234,7 +242,12 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     }
     // Not busy means `route` went up to a main session.
     const ask = notification.metadata.ask === true && isReviewAssistant(session ?? {})
-    const resume = !watcher.isBusy(target) && !isRunOut(notification.description) && (ask || (session?.wakes ?? 0) < MAX_WAKES)
+    const allowed = await mayWake(target)
+    const resume =
+      !watcher.isBusy(target) &&
+      !isRunOut(notification.description) &&
+      (ask || (session?.wakes ?? 0) < MAX_WAKES) &&
+      allowed
     await ctx.session.synthetic({
       sessionID: target,
       description: notification.description,
@@ -528,6 +541,8 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       session.lastRun = now()
       void save()
     },
+    /** Whether a session may be resumed now. */
+    mayWake,
     /** Ready tasks of the session's campaign. */
     async readyCount(sessionID: string): Promise<number> {
       const wanted = await options.campaignLabel?.(sessionID)

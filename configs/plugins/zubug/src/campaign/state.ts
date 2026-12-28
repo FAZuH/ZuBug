@@ -40,6 +40,10 @@ export interface CampaignSession {
   reported?: boolean
   /** When it was last told to wrap up, ms. */
   warnedAt?: number
+  /** The server said this machine is no longer the campaign coordinator. */
+  stopped?: boolean
+  /** The server sent no assignment for the running campaign; the session waits. */
+  suspended?: boolean
 }
 
 export interface RootRecord {
@@ -301,6 +305,8 @@ export function parseCampaignState(raw: unknown): CampaignState {
       ended: entry.ended === true,
       reported: entry.reported === true,
       ...(number(entry.warnedAt) !== undefined ? { warnedAt: number(entry.warnedAt)! } : {}),
+      ...(entry.stopped === true ? { stopped: true } : {}),
+      ...(entry.suspended === true ? { suspended: true } : {}),
     }
   }
   for (const [id, value] of Object.entries(asRecord(record.slots) ?? {})) {
