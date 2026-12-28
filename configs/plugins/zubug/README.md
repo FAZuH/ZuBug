@@ -203,6 +203,11 @@ The board times are read from `GET /board/api/zubug/settings` at start and every
 the session that blocked it (or the task's creator, when the web blocked it) and
 is kept watched until then. A task whose block ended is taken only by number.
 
+News reaches a session within about a second: the process leader holds one
+`GET /board/api/events` long-poll while a session is registered and wakes the
+watcher when events arrive, at most once a second. The 5 s poll stays as the
+fallback; a failing held request backs off from 1 s to 30 s.
+
 `lib/` is a copy of `plugins/opencode-agent-board/lib/` in FAZuH/agent, pinned in
 `lib.json`. Never edit it here: change it there, then run
 `python3 scripts/board-lib.py update <commit>`. CI runs `board-lib.py check`.

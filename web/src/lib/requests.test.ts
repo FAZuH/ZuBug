@@ -31,6 +31,17 @@ test("an entry without an id or with an unknown kind is left out", () => {
   expect(list?.requests).toEqual([]);
 });
 
+test("a request's status reads as stale only when the server says so", () => {
+  const list = parseRequestList({
+    total: 2,
+    requests: [
+      { id: "r-1", kind: "permission", status: "stale" },
+      { id: "r-2", kind: "permission" },
+    ],
+  });
+  expect(list?.requests.map((request) => request.status)).toEqual(["stale", "pending"]);
+});
+
 test.each([[{ requests: [] }], [{ total: 1 }], [null]])("%p is not a request list", (body) => {
   expect(parseRequestList(body)).toBeNull();
 });
@@ -69,6 +80,7 @@ test("a refusal closes the other permissions of the same campaign, machine and s
   expect(refusedWith(first, [request({ id: "r-2", machine: "hunt-box-2" })])).toBe(0);
   expect(refusedWith(first, [request({ id: "r-2", session: "ses_b" })])).toBe(0);
   expect(refusedWith(first, [request({ id: "r-2", kind: "question" })])).toBe(0);
+  expect(refusedWith(first, [request({ id: "r-2", status: "stale" })])).toBe(0);
   expect(refusedWith(first, [first])).toBe(0);
 });
 
@@ -152,6 +164,15 @@ describe("mergeCards", () => {
       ["r-1", true],
       ["r-2", false],
     ]);
+  });
+
+  test("a pending request that turns stale updates in place", () => {
+    const next = mergeCards(start, [request({ id: "r-1", status: "stale" }), request({ id: "r-2" })]);
+    expect(ids(next)).toEqual([
+      ["r-1", false],
+      ["r-2", false],
+    ]);
+    expect(next[0].request.status).toBe("stale");
   });
 
   test("a changed command under the same id is a new card, and the old one closes unchanged", () => {

@@ -102,11 +102,15 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
     /** Answers /plugin/*, as a `zb serve` with campaigns does. */
     campaigns: undefined as ((request: globalThis.Request) => Promise<Response>) | undefined,
   }
+  const aborted: string[] = []
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
+    // The doorbell holds /events for up to 25 s; Bun's default idle timeout is 10 s.
+    idleTimeout: 60,
     async fetch(request) {
       const url = new URL(request.url)
+      request.signal.addEventListener("abort", () => aborted.push(url.pathname.replace("/board/api", "") + url.search), { once: true })
       if (url.pathname.startsWith("/plugin/"))
         return mode.campaigns ? mode.campaigns(request) : Response.json({ error: "not found" }, { status: 404 })
       if (url.pathname === "/mcp") {
@@ -177,7 +181,7 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
   })
   registerCleanup(() => server.stop(true))
   const origin = `http://127.0.0.1:${server.port}`
-  return { origin, requests, mode, zb }
+  return { origin, requests, aborted, mode, zb }
 }
 
 export type Proxy = ReturnType<typeof startProxy>
@@ -203,6 +207,10 @@ export interface AgentOptions {
   context?: Record<string, unknown>
   /** Runs inside session.get, to see or delay a lookup. */
   onSessionGet?: HarnessOptions["onSessionGet"]
+  /** The watcher's poll interval; 20 ms by default. */
+  pollMs?: number
+  /** The doorbell's test seams. */
+  doorbell?: Record<string, unknown>
 }
 
 /** One OpenCode process's worth of the plugin, against `proxy`. */
@@ -235,7 +243,12 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     options: {
       ...(options.campaign ? { _campaign: options.campaign } : {}),
       ...(options.memory ? { _memory: options.memory } : {}),
-      _board: { pollMs: 20, retryMs: 0, now: () => Date.now() + (options.skew?.ms ?? 0) },
+      _board: {
+        pollMs: options.pollMs ?? 20,
+        retryMs: 0,
+        now: () => Date.now() + (options.skew?.ms ?? 0),
+        ...(options.doorbell ? { doorbell: options.doorbell } : {}),
+      },
       _log: (error: unknown) => errors.push(String(error)),
     },
   })

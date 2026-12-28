@@ -145,7 +145,7 @@ Failures are saved under .tear-failures/ (gitignored) with replay commands.
 | POST /api/budgets | admin | Replace the whole budget settings object |
 | GET /api/machines | admin | Machine health, check-in, version, assigned work, warnings, auto accept, excluded, subagent cap, work blocked, model, current model, reported models and stop |
 | POST /api/machines/{name} | admin | Set auto accept {auto_accept: true\|false}, excluded {excluded: true\|false}, model {model: {providerID, id, variant?}\|null} and/or resume {resume: true} |
-| GET /api/requests?status=pending&limit=&offset= | admin | Pending permissions, questions and needs-you requests, with the waiting total for Overview |
+| GET /api/requests?status=pending\|stale&limit=&offset= | admin | Pending permissions, questions and needs-you requests, with the waiting total for Overview; stale requests newest first |
 | POST /api/requests/{id}/decision | admin | Decide one (approve_once, approve_campaign, answer, done, refuse with an optional message); 409 with the reason when late |
 
 The web app is Vite + React + TypeScript with shadcn/ui components (in
@@ -210,11 +210,12 @@ form holds only the fields the admin changed, so a refresh updates the others
 and never overwrites typed text. After an action its buttons stay disabled
 until the new state is on screen. Budgets are saved whole: every listed machine
 is sent until Remove, and a value the form does not offer is sent back as it
-was. Each machine card shows its name, badges, check-in line, a one-line stop
-reason and **Configure**. The dialog has the model picker (the models it
+was. Each machine card shows its name, badges (including a warning badge for
+woken without work or gave up), check-in line, a one-line stop reason and
+**Configure**. The dialog has the model picker (the models it
 reported plus **Machine default**), the model in use when it differs from the
 chosen one, **Auto accept** (which asks to confirm when turned on), **Excluded**
-(which takes effect at once), the full switch and stop error text, and
+(which takes effect at once), the full switch, stop and warning text, and
 **Resume** when stopped; each switch sends only its own field. Pure parsing,
 budget and campaign form round trips, and button rules live
 in src/lib/campaigns.ts and src/lib/machines.ts.
@@ -223,7 +224,9 @@ Permissions (/permissions) is admin only, with the waiting count on its nav
 item and in the Overview strip; reviewers never call the route. Cards keep
 their place and typed text across the ten-second refresh; a decision disables
 the card until the new list answers, and a 409 shows the server's error on that
-card. Request text is shown as plain text through src/lib/visible.ts, which
+card. Stale requests follow pending ones, marked stale with no actions; only
+the newest 20 are fetched and they never count as waiting. Request text is
+shown as plain text through src/lib/visible.ts, which
 spells out control, bidi, zero-width, tab and look-alike characters where a
 command or path is decided on. Rules live in src/lib/requests.ts.
 

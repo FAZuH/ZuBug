@@ -41,6 +41,8 @@ export interface CheckContext {
   isWaiting?: (sessionID: string) => Promise<boolean>
   /** Saves which agent the session is. */
   identify: (sessionID: string, session: FrontSession) => Promise<void>
+  /** Tells the doorbell that the set of sessions changed. */
+  sessionsChanged?: () => void
 }
 
 // Once per round for the whole process, not once per session.
@@ -257,6 +259,7 @@ async function leaveIfIdle(context: CheckContext, sessionID: string, entry: Sess
   session.stash = entry.claims
   await context.save()
   await watcher().leave(sessionID)
+  context.sessionsChanged?.()
   return true
 }
 
@@ -280,6 +283,7 @@ async function claimableBy(
 
 export async function moreNotices(context: CheckContext, sessionID: string, entry: SessionState): Promise<MoreNotice[]> {
   const { front, save, watcher, log } = context
+  context.sessionsChanged?.()
   const session = front.sessions[sessionID]
   if (!session) return []
   if (watcher().isBusy(sessionID)) session.lastRun = context.now()

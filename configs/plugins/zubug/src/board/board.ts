@@ -16,6 +16,7 @@ import { moreNotices, type CheckContext } from "./checks.js"
 import { openFront, pausedNames, programState, type FrontSession } from "./front.js"
 import { createClaimHooks } from "./late.js"
 import { releasedChange, writeLabels } from "./labels.js"
+import { startDoorbell, type Doorbell, type DoorbellSeams } from "./doorbell.js"
 import { boardName } from "./names.js"
 import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
@@ -32,6 +33,7 @@ export interface BoardSeams {
   pollMs?: number
   retryMs?: number
   now?: () => number
+  doorbell?: DoorbellSeams
 }
 
 export interface BoardOptions {
@@ -308,6 +310,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   }
 
   const programs = createPrograms({ front, save, watcher: () => watcher, now, log: options.log })
+  let doorbell: Doorbell | undefined
   const checks: CheckContext = {
     programs,
     identify,
@@ -320,6 +323,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     paused,
     deliver,
     log: options.log,
+    sessionsChanged: () => doorbell?.check(),
     ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
     ...(options.hasSlot ? { hasSlot: options.hasSlot } : {}),
     ...(options.isWaiting ? { isWaiting: options.isWaiting } : {}),
@@ -366,6 +370,14 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     close()
     throw error
   })
+  doorbell = startDoorbell({
+    url,
+    token,
+    fetch: host.fetch,
+    watcher: () => watcher,
+    clock,
+    seams: seams.doorbell,
+  })
 
   /** The session's entry in the watcher, under its name, also after it left. */
   const join = async (sessionID: string): Promise<{ session: FrontSession; entry: SessionState }> => {
@@ -383,6 +395,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       await watcher.save()
     }
     await save()
+    doorbell?.check()
     return { session, entry }
   }
 
@@ -405,6 +418,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   }
 
   const stop = (): void => {
+    doorbell?.stop()
     watcher.stop()
     close()
   }
@@ -528,11 +542,13 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     }
   })()
   watcher.start()
+  doorbell.check()
 
   return {
     registration: {
       dispose: async () => {
         boardStopped = true
+        doorbell?.stop()
         void boardEvents.return?.()?.catch(() => undefined)
         await subagentBefore?.dispose?.()
         await subagentAfter?.dispose?.()

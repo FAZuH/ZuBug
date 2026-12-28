@@ -379,6 +379,7 @@ fn record_unsupported_api(
             map.insert("name".to_string(), json!(machine));
             Value::Object(map)
         });
+        let old_unhealthy_since = super::machine_unhealthy_since_raw(&data, now);
         to_object(&mut data, "machine")?;
         if let Some(map) = data.as_object_mut() {
             map.insert("name".to_string(), json!(machine));
@@ -389,6 +390,10 @@ fn record_unsupported_api(
             }
             map.entry("auto_accept".to_string())
                 .or_insert_with(|| json!(false));
+            if !map.contains_key("unhealthy_since") {
+                let since = old_unhealthy_since.unwrap_or(now);
+                map.insert("unhealthy_since".to_string(), json!(now_text(since)));
+            }
         }
         tx.execute(
             "DELETE FROM campaign_slots WHERE machine = ?1",
@@ -536,6 +541,9 @@ fn apply_check_in_writes(
     let now_string = now_text(now);
     let machine = check_in.machine.clone();
     let old_machine = load_machine(tx, &machine)?;
+    let old_unhealthy_since = old_machine
+        .as_ref()
+        .and_then(|data| super::machine_unhealthy_since_raw(data, now));
     let old_boot = old_machine
         .as_ref()
         .and_then(|data| data.get("boot_id"))
@@ -634,6 +642,14 @@ fn apply_check_in_writes(
     let machine_stop_value = machine_stop_check_in_value(&data, &machine);
     let stopped = machine_stop_reason(&data).is_some();
     let healthy = machine_healthy(&data, now);
+    if let Some(map) = data.as_object_mut() {
+        if healthy {
+            map.remove("unhealthy_since");
+        } else if !map.contains_key("unhealthy_since") {
+            let since = old_unhealthy_since.unwrap_or(now);
+            map.insert("unhealthy_since".to_string(), json!(now_text(since)));
+        }
+    }
     let excluded = super::machine_excluded(&data);
     // A stop wins over unhealthy: a stopped machine keeps its held slots
     // (they are not released here) and does not renew them below.
@@ -790,6 +806,7 @@ pub fn plugin_check_in(store: &Store, body: &Value, now: DateTime<Utc>) -> Campa
                 },
                 "task_label": format!("campaign={}", row.id),
                 "joined_at": joined_at,
+                "permission_timeout_minutes": super::permission_timeout_minutes(&row.data),
             })
         }
         _ => Value::Null,
@@ -871,6 +888,14 @@ pub fn plugin_slot_put(
             let campaign = applied.campaign;
             if campaign.status != "running" {
                 return Ok(Some(json!({"granted": false, "reason": "stopped"})));
+            }
+            let role = super::requests::session_role(tx, &campaign.id, &machine, &session)?;
+            let coordinator_machine = campaign
+                .data
+                .get("coordinator_machine")
+                .and_then(Value::as_str);
+            if role == "coordinator" && coordinator_machine != Some(machine.as_str()) {
+                return Ok(Some(json!({"granted": false, "reason": "not_coordinator"})));
             }
             if budget::has_applicable_stop(tx, &campaign.id, &machine)? {
                 return Ok(Some(json!({"granted": false, "reason": "stopped"})));

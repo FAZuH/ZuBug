@@ -193,8 +193,15 @@ describe("a claim tied to a subagent", () => {
     const notice = await plugin.notice("ses_child", /a reply for the child/)
     expect(notice.resume).toBe(false)
 
+    const before = plugin.told("ses_child").length
     await plugin.task("ses_parent", { action: "complete", id, note: "done" })
     expect(await threadsFollowed(board, child)).not.toContain(id)
+    let toldDone = false
+    for (let round = 0; round < 10 && !toldDone; round++) {
+      await rounds(plugin, proxy, "ses_child", 1)
+      toldDone = plugin.told("ses_child").slice(before).some((one) => one.text.includes("Done. done"))
+    }
+    if (!toldDone) throw new Error("the child was never told the parent's completion reply")
     await plugin.call("ses_other", "zboard_post", { reply_to: id, text: "after the tie" })
     await rounds(plugin, proxy, "ses_child")
     expect(plugin.told("ses_child").some((one) => one.text.includes("after the tie"))).toBe(false)

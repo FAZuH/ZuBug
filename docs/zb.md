@@ -1925,11 +1925,25 @@ stopped campaign goes back to running by itself.
 A campaign is `prepared`, `running`, `stopped` or `ended`. At most one is
 prepared and at most one is running or stopped. Starting the prepared one ends
 a stopped one; a fleet stop (any cause) sets `stopped`, a machine stop leaves
-the status alone. A `null` coordinator makes the server pick a machine that is
-healthy, not excluded, not stopped and has a subagent cap at start and store
-it; no such machine is `409`. A named coordinator must be an existing machine
-(`400` at create or update if unknown), must be healthy, not excluded, not
-stopped and have a subagent cap at start (`409` otherwise). The
+the status alone. A `null` coordinator makes the server pick a random machine
+among those that are healthy, not excluded, not stopped and have a subagent
+cap at start and store it; no such machine is `409`. A named coordinator must
+be an existing machine (`400` at create or update if unknown), must be healthy,
+not excluded, not stopped and have a subagent cap at start (`409` otherwise).
+While a campaign is `running`, the server moves the coordinator to another
+eligible machine (healthy, not excluded, not stopped, with a subagent cap) when
+the current coordinator has been unhealthy for 10 minutes; exclusion alone does
+not move it, and a machine that is both excluded and unhealthy for 10 minutes
+does.
+Only the running server moves a coordinator (a local read of the store does
+not), and server downtime does not count as machine silence: the unhealthy
+clock starts no earlier than the server's start. The move keeps `started_at`,
+joins the new coordinator, and leaves the old machine joined as a foreman. If
+no eligible machine exists, the coordinator stays until one is available. A
+`stopped` campaign does not move; resuming it lets the next server request
+move it if the coordinator is still unhealthy. The web page sees the move as
+the new `coordinator_machine` on the campaign and `assignment.coordinator`
+true for the new machine and false for the old one on `GET /api/machines`. The
 campaign object is:
 
 ```json
@@ -2053,11 +2067,14 @@ picked as coordinator and a named excluded coordinator answers `409` at start.
 It gets no new work like an unhealthy machine (`campaign: null` until it has
 joined, then `assignment: null` with `stop` and `limits` as usual), but unlike
 an unhealthy machine its held slots stay and keep renewing; a new slot request
-answers `{"granted": false, "reason": "excluded"}` (`stopped` wins if a stop
-applies). An excluded machine that also checks in unhealthy still keeps and
-renews its held slots, a repeated PUT for a held slot is still granted, and a
-new slot answers `excluded` rather than `unhealthy` because exclusion is the
-standing setting.
+answers `{"granted": false, "reason": "excluded"}`. The slot checks run in
+order: a stopped campaign answers `stopped`, then a coordinator-role session on
+a machine that is no longer the coordinator answers `not_coordinator`, then an
+applicable or machine stop answers `stopped` (so a stale coordinator with a
+stop answers `not_coordinator`, not `stopped` or `excluded`). An excluded
+machine that also checks in unhealthy still keeps and renews its held slots, a
+repeated PUT for a held slot is still granted, and a new slot answers
+`excluded` rather than `unhealthy` because exclusion is the standing setting.
 
 **Plugin routes.** These use the bearer token (`Authorization: Bearer ...`)
 like `/files/`, not the web session, and refuse any `Origin` header with `403`.
@@ -2095,7 +2112,11 @@ machine's pending `{"id","kind","task"}` items), and `decisions`
 (`{"id","outcome"}` plus `message`, `task` or `answers` where they apply),
 repeated until the plugin lists the id in `applied`. `campaign` carries
 `assignment` (`coordinator` and `orchestrator`), `task_label`
-(`campaign=<id>`) and `joined_at`. An unhealthy machine frees its slots and
+(`campaign=<id>`), `joined_at` and `permission_timeout_minutes` (the
+campaign's permission timeout, default 30). After a coordinator move, the old
+coordinator's check-in answers `assignment.coordinator: false` (it stays
+joined as a foreman) and the new coordinator's answers `true`. An unhealthy
+machine frees its slots and
 lists them in `gone_slots`: if it has joined the live campaign it still gets
 `campaign` (with its status), `stop` and `limits`, with
 `campaign.assignment: null`; if it has not joined, `campaign` is `null` and it
@@ -2143,15 +2164,16 @@ to repeat: sessions merge by maximum token fields and the latest
 `PUT /plugin/slots/<slot>` takes
 `{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers
 `{"granted":true,"expires_at":"..."}` or
-`{"granted":false,"reason":"machine_cap"|"no_cap"|"stopped"|"unhealthy"|"excluded"}`.
+`{"granted":false,"reason":"machine_cap"|"no_cap"|"stopped"|"unhealthy"|"excluded"|"not_coordinator"}`.
 The plugin chooses the slot id, so repeating the same id returns the same
-grant without taking another slot; the refusal checks (stopped campaign,
-applicable stop, machine model/quota stop, machine health, missing cap, reached
-cap) run before a repeat is granted. A stopped campaign, an applicable stop, a
-machine model/quota stop, an unhealthy machine, an excluded machine (for a new
-slot), a machine without a subagent cap (`no_cap`) or a reached cap refuses
-(`stopped` wins when a stopped campaign, applicable stop or machine stop
-applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
+grant without taking another slot; the refusal checks run before a repeat is
+granted, in this order: a stopped campaign answers `stopped`, then a
+coordinator-role session on a machine that is no longer the campaign
+coordinator answers `not_coordinator`, then an applicable stop or machine
+model/quota stop answers `stopped`, then an unhealthy machine, an excluded
+machine (for a new slot), a machine without a subagent cap (`no_cap`) or a
+reached cap refuses.
+`DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 `PUT /plugin/requests/<id>` takes a permission, question or needs-you request
 (`id` is `r-<machine>-<OpenCode id>`):
@@ -2164,22 +2186,29 @@ applies). `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 The question kind takes `questions` (`header`, `question`, `options` with
 `label`/`description`, `multiple`, `custom`); `needs_you` takes `detail` and an
-optional board `task`. The server strips secrets using `secrets.rs` and redacts `tool` the same way
-(a grant matches the exact `tool` and the SHA-256 of the raw target), truncates
-`target` to 16 KiB and `detail` to 4 KiB, and lists `target_truncated`,
-`target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
-text (`question` fields, option labels and descriptions, decision `message`,
-each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
-`campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists
-(64 questions, 256 options and 256 answers); over-limit input answers `400`
-and is not truncated. Question answers are checked only for one list per
-question, non-empty strings, and exactly one for a single-select; option labels
-are not matched. A `needs_you` request's `detail` must not be blank. A permission that
-matches a campaign grant is answered `status: decided, outcome:
-approved_campaign` at once; otherwise it waits with a deadline (the campaign's
-permission timeout; a question has one too, `needs_you` has `deadline: null`).
-Repeating an id returns the stored request. `DELETE /plugin/requests/<id>`
-marks a waiting request `withdrawn`.
+optional board `task`. The server strips secrets using `secrets.rs` and redacts
+`tool` the same way (a grant matches the exact `tool` and the SHA-256 of the raw
+target). Truncation is decided from the raw length: `target` over 16 KiB and
+`detail` over 4 KiB set `target_truncated`/`detail_truncated`; the stored text
+is the redacted text cut to the limit when it is still over the limit, or the
+full redacted text when redaction shrinks it under the limit. A raw value under
+the limit is kept in full even when redaction makes the stored text longer than
+the limit. A permission whose target is truncated cannot be approved (`409`).
+It lists `target_truncated`, `target_redacted`, `detail_truncated` and
+`detail_redacted`. Other untrusted text (`question` fields, option labels and
+descriptions, decision `message`, each answer string, `tool`, `task`) is capped
+at 16 KiB, ids (`request id`, `campaign`, `machine`, `boot_id`, `session`,
+`slot`) at 1 KiB, and lists (64 questions, 256 options and 256 answers);
+over-limit input answers `400` and is not truncated. Question answers are
+checked only for one list per question, non-empty strings, and exactly one for
+a single-select; option labels are not matched. A `needs_you` request's
+`detail` must not be blank. A permission that matches a campaign grant is
+answered `status: decided, outcome: approved_campaign` at once; otherwise it
+waits with a deadline (the campaign's permission timeout; a question has one
+too, `needs_you` has `deadline: null`).
+Repeating an id returns the stored request. A request from a coordinator-role
+session on a machine that is no longer the campaign coordinator is refused
+`409`. `DELETE /plugin/requests/<id>` marks a waiting request `withdrawn`.
 
 `POST /api/requests/<id>/decision` accepts `approve_once`, `approve_campaign`,
 `refuse` (`message` optional), `answer` (`answers`, one non-empty list per
@@ -2190,8 +2219,9 @@ same campaign, machine and session as `decided` / `refused_with_other`.
 Expiry is judged on check-in, web read and decision; a permission is `expired`
 (outcome `expired`) and a question too. When a campaign ends its pending
 requests become `stale`. Pending lists sort by deadline, requests without one
-last. Decisions reach the machine in `decisions` until it lists the id in
-`applied`; a `needs_you` decision carries its `task`.
+last; stale lists sort newest first. Decisions reach the machine in
+`decisions` until it lists the id in `applied`; a `needs_you` decision carries
+its `task`.
 
 `zb serve` sends one background Discord message per new pending request when
 `server.origin` and a 0600 webhook file are set (`server.webhook_file`,
@@ -2243,14 +2273,17 @@ edits instruction, targets and permission timeout and, while prepared,
 programs and coordinator, and shows stops, limits, counted findings
 and grants with **Revoke**. **Budgets** edits the fleet and per-machine budgets
 and warn grace as one object. **Machines** shows a card per machine with its
-name, health badges, check-in line, a one-line stop reason and **Configure**;
+name, health badges, a warning badge per warning kind (`woken without work`,
+`gave up`), check-in line, a one-line stop reason and **Configure**;
 the dialog has the model picker (the models it reported plus **Machine
 default**), the model in use when it differs from the chosen one, **Auto
 accept** (which asks to confirm when turned on), **Excluded** (which applies at
-once), the full switch and stop error text, and **Resume** when stopped; each
-switch sends only its own field. **Permissions** lists the admin's waiting permissions,
-questions and needs-you requests, with the pending count on its nav item and
-in the Overview strip; a decision disables its card, a 409 shows the server's
+once), the full switch, stop and warning text (each warning with its session
+and time), and **Resume** when stopped; each switch sends only its own field.
+**Permissions** lists the admin's waiting permissions, questions and needs-you
+requests, then the newest 20 stale requests, marked `stale` with no actions;
+the pending count on its nav item and in the Overview strip leaves stale out;
+a decision disables its card, a 409 shows the server's
 error on that card, and request text is plain text with hidden characters
 spelled out. A reviewer never sees or calls these screens.
 

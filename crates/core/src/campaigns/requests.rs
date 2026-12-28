@@ -270,9 +270,9 @@ fn optional_string(
 fn prepare_text(raw: &str, limit: usize) -> (String, bool, bool) {
     let redacted_text = redact(raw);
     let redacted = redacted_text != raw;
-    let truncated = redacted_text.len() > limit;
+    let truncated = raw.len() > limit;
     let mut end = if truncated {
-        limit
+        limit.min(redacted_text.len())
     } else {
         redacted_text.len()
     };
@@ -471,7 +471,7 @@ fn parse_request(id: &str, body: &Value) -> CampaignResult<RequestInput> {
     })
 }
 
-fn session_role(
+pub(super) fn session_role(
     conn: &Connection,
     campaign: &str,
     machine: &str,
@@ -502,12 +502,7 @@ fn request_deadline(kind: &str, campaign: &CampaignRow, now: DateTime<Utc>) -> O
     if kind == "needs_you" {
         return None;
     }
-    let minutes = campaign
-        .data
-        .get("permission_timeout_minutes")
-        .and_then(Value::as_i64)
-        .filter(|n| *n > 0)
-        .unwrap_or(super::DEFAULT_PERMISSION_TIMEOUT_MINUTES);
+    let minutes = super::permission_timeout_minutes(&campaign.data);
     let seconds = minutes.saturating_mul(60);
     let deadline = now
         .checked_add_signed(Duration::seconds(seconds))
@@ -738,6 +733,15 @@ pub fn plugin_request_put_outcome(
         }
         let deadline = request_deadline(&input.kind, &campaign, now);
         let role = session_role(tx, &input.campaign, &input.machine, &input.session)?;
+        let coordinator_machine = campaign
+            .data
+            .get("coordinator_machine")
+            .and_then(Value::as_str);
+        if role == "coordinator" && coordinator_machine != Some(input.machine.as_str()) {
+            return Err(super::conflict(
+                "session is no longer the campaign coordinator",
+            ));
+        }
         let mut data = input.data;
         if let Some(map) = data.as_object_mut() {
             map.insert("role".to_string(), json!(role));

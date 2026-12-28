@@ -101,6 +101,7 @@ pub struct WebState {
     by_state_cache: Arc<Mutex<BTreeMap<String, (Instant, BTreeMap<String, i64>)>>>,
     pub(crate) evidence_zip_cache: crate::review::EvidenceZipCache,
     pub(crate) discord: Option<Arc<crate::discord::DiscordNotifier>>,
+    pub server_started_at: String,
 }
 
 impl WebState {
@@ -114,6 +115,7 @@ impl WebState {
             by_state_cache: Arc::new(Mutex::new(BTreeMap::new())),
             evidence_zip_cache: crate::review::EvidenceZipCache::new(),
             discord: None,
+            server_started_at: zb_core::util::utc_now(),
         }
     }
 }

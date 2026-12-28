@@ -2098,7 +2098,7 @@ PYDISCORD
   campaigns_expect "$assertions" machines_default_excluded 200 "$status" "$out-machines-default.json" \
     'any(m.get("name") == "hunt-box-1" and m.get("excluded") is False for m in d["machines"]) and any(m.get("name") == "hunt-box-2" and m.get("excluded") is False for m in d["machines"])'
 
-  c_body='{"programs":["hackerone/acme"],"instruction":"Requests and grants.","targets":["app.example.com"],"coordinator_machine":null,"permission_timeout_minutes":30}'
+  c_body='{"programs":["hackerone/acme"],"instruction":"Requests and grants.","targets":["app.example.com"],"coordinator_machine":"hunt-box-1","permission_timeout_minutes":30}'
   status=$(campaigns_http POST /api/campaigns "$out-campaign-create.json" "$admin_cookie" - "$c_body")
   campaigns_expect "$assertions" campaign_create 201 "$status" "$out-campaign-create.json" \
     'd.get("id") == "c-1" and d.get("status") == "prepared"'
@@ -2113,6 +2113,20 @@ PYDISCORD
   status=$(campaigns_http POST /plugin/check-in "$out-checkin-assigned-hb2.json" - "$auth_header" "$assigned_hb2")
   campaigns_expect "$assertions" checkin_hb2_joined 200 "$status" "$out-checkin-assigned-hb2.json" \
     'd.get("campaign", {}).get("id") == "c-1" and d.get("campaign", {}).get("status") == "running" and d["campaign"].get("assignment") == {"coordinator": False, "orchestrator": True}'
+
+  # A coordinator-role session on a machine that is not the coordinator is refused.
+  stale_coord_hb2='{"api":1,"machine":"hunt-box-2","boot_id":"b-2","zb_version":"'"$api_version"'","ready":{"workspace":true,"model":true,"context_watch":true},"campaign":"c-1","sessions":[{"session":"ses_stale_coord","parent":null,"role":"coordinator","state":"running","counts":true,"tokens":{"input":0,"output":0,"reasoning":0,"cache_read":0,"cache_write":0}}],"slots":[],"findings":[],"quota_wait_until":null,"warnings":[],"applied":[]}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-stale-coord.json" - "$auth_header" "$stale_coord_hb2")
+  campaigns_expect "$assertions" checkin_stale_coord_session 200 "$status" "$out-checkin-stale-coord.json" \
+    'd.get("campaign", {}).get("id") == "c-1" and d["campaign"].get("assignment") == {"coordinator": False, "orchestrator": True}'
+  stale_coord_slot='{"campaign":"c-1","machine":"hunt-box-2","session":"ses_stale_coord"}'
+  status=$(campaigns_http PUT /plugin/slots/s-stale-coord "$out-slot-stale-coord.json" - "$auth_header" "$stale_coord_slot")
+  campaigns_expect "$assertions" slot_not_coordinator 200 "$status" "$out-slot-stale-coord.json" \
+    'd.get("granted") is False and d.get("reason") == "not_coordinator"'
+  stale_coord_req='{"campaign":"c-1","machine":"hunt-box-2","boot_id":"b-2","session":"ses_stale_coord","kind":"permission","tool":"shell","target":"echo stale coordinator","detail":""}'
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-2-per_stale_coord "$out-request-stale-coord.json" - "$auth_header" "$stale_coord_req")
+  campaigns_expect "$assertions" request_stale_coordinator_409 409 "$status" "$out-request-stale-coord.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
 
   # The first new pending request notifies the local fake Discord webhook, once, without details.
   discord_req_body=$(python3 - "$api_version" <<'PY'
@@ -2318,6 +2332,9 @@ PY
   status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_trunc "$out-request-trunc.json" - "$auth_header" "$trunc_body")
   campaigns_expect "$assertions" request_target_truncated 200 "$status" "$out-request-trunc.json" \
     'd.get("status") == "pending" and d.get("target_truncated") is True and d.get("target_redacted") is False and len(d.get("target", "")) <= 16384 and d.get("target", "").startswith("echo ")'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_trunc/decision "$out-decision-trunc.json" "$admin_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" decision_truncated_target_409 409 "$status" "$out-decision-trunc.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
   status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_trunc "$out-request-trunc-withdraw.json" - "$auth_header" -)
   if [ "$status" = 204 ]; then
     campaigns_assert "$assertions" request_trunc_withdraw ok
@@ -2325,6 +2342,54 @@ PY
     campaigns_assert "$assertions" request_trunc_withdraw fail
     printf 'request_trunc_withdraw: status=%s\n' "$status" >>"$detail"
   fi
+  shrink_body=$(python3 - <<'PY'
+import json
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": "github_pat_" + "a" * 20000,
+    "detail": "",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_shrink "$out-request-shrink.json" - "$auth_header" "$shrink_body")
+  campaigns_expect "$assertions" request_target_shrinks_under_limit 200 "$status" "$out-request-shrink.json" \
+    'd.get("status") == "pending" and d.get("target_truncated") is True and d.get("target_redacted") is True and len(d.get("target", "")) < 16384 and "github_pat_" not in d.get("target", "")'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_shrink/decision "$out-decision-shrink.json" "$admin_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" decision_shrunk_target_409 409 "$status" "$out-decision-shrink.json" \
+    'isinstance(d.get("error"), str) and len(d["error"]) > 0'
+  status=$(campaigns_http DELETE /plugin/requests/r-hunt-box-1-per_shrink "$out-request-shrink-withdraw.json" - "$auth_header" -)
+  if [ "$status" = 204 ]; then
+    campaigns_assert "$assertions" request_shrink_withdraw ok
+  else
+    campaigns_assert "$assertions" request_shrink_withdraw fail
+    printf 'request_shrink_withdraw: status=%s\n' "$status" >>"$detail"
+  fi
+  grow_body=$(python3 - <<'PY'
+import json
+secret = "sk-12345678"
+print(json.dumps({
+    "campaign": "c-1",
+    "machine": "hunt-box-1",
+    "boot_id": "b-1",
+    "session": "ses_grant",
+    "kind": "permission",
+    "tool": "shell",
+    "target": " ".join([secret] * 1300),
+    "detail": "",
+}))
+PY
+)
+  status=$(campaigns_http PUT /plugin/requests/r-hunt-box-1-per_grow "$out-request-grow.json" - "$auth_header" "$grow_body")
+  campaigns_expect "$assertions" request_target_grows_past_limit 200 "$status" "$out-request-grow.json" \
+    'd.get("status") == "pending" and d.get("target_truncated") is False and d.get("target_redacted") is True and len(d.get("target", "")) > 16384 and "sk-12345678" not in d.get("target", "")'
+  status=$(campaigns_http POST /api/requests/r-hunt-box-1-per_grow/decision "$out-decision-grow.json" "$admin_cookie" - '{"decision":"approve_once"}')
+  campaigns_expect "$assertions" decision_grown_target_approved 200 "$status" "$out-decision-grow.json" \
+    'd.get("status") == "decided" and d.get("outcome") == "approved_once"'
 
   # Questions: shape, invalid answers, answer and refuse decisions.
   que_body='{"campaign":"c-1","machine":"hunt-box-1","boot_id":"b-1","session":"ses_refuse","kind":"question","questions":[{"header":"Test account","question":"Which test account?","options":[{"label":"account A","description":"Owns the export."}],"multiple":false,"custom":true},{"header":"Scope","question":"Which pages?","options":[{"label":"exports","description":""},{"label":"uploads","description":""}],"multiple":true,"custom":false}]}'
@@ -2468,6 +2533,7 @@ applied = [
     "r-hunt-box-1-per_discord",
     "r-hunt-box-1-per_redact",
     "r-hunt-box-1-per_auto",
+    "r-hunt-box-1-per_grow",
     "r-hunt-box-1-que_1",
     "r-hunt-box-1-que_refuse",
     "r-hunt-box-1-neu_1",
@@ -2575,6 +2641,34 @@ PY
   status=$(campaigns_http GET /api/machines "$out-machines-excluded-clear.json" "$admin_cookie" - -)
   campaigns_expect "$assertions" machines_excluded_clear 200 "$status" "$out-machines-excluded-clear.json" \
     'any(m.get("name") == "hunt-box-1" and m.get("excluded") is False for m in d["machines"]) and any(m.get("name") == "hunt-box-2" and m.get("auto_accept") is True and m.get("excluded") is False for m in d["machines"])'
+
+  # Automatic coordinator pick: one of the healthy machines, and check-in agrees.
+  c4_body='{"programs":["hackerone/acme"],"instruction":"Automatic coordinator.","targets":["app.example.com"],"coordinator_machine":null,"permission_timeout_minutes":30}'
+  status=$(campaigns_http POST /api/campaigns "$out-campaign-c4.json" "$admin_cookie" - "$c4_body")
+  campaigns_expect "$assertions" campaign_create_c4 201 "$status" "$out-campaign-c4.json" \
+    'd.get("id") == "c-4" and d.get("status") == "prepared" and d.get("coordinator_machine") is None'
+  status=$(campaigns_http POST /api/campaigns/c-4/start "$out-campaign-c4-start.json" "$admin_cookie" - '{}')
+  campaigns_expect "$assertions" campaign_start_c4_auto_pick 200 "$status" "$out-campaign-c4-start.json" \
+    'd.get("id") == "c-4" and d.get("status") == "running" and d.get("coordinator_machine") in ["hunt-box-1", "hunt-box-2"]'
+  picked=$(campaigns_field "$out-campaign-c4-start.json" coordinator_machine)
+  if [ "$picked" = "hunt-box-1" ]; then
+    picked_hb1=True
+    picked_hb2=False
+  else
+    picked_hb1=False
+    picked_hb2=True
+  fi
+  c4_hb1="${idle_hb1/\"campaign\":null/\"campaign\":\"c-4\"}"
+  c4_hb2="${idle_hb2/\"campaign\":null/\"campaign\":\"c-4\"}"
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-c4-hb1.json" - "$auth_header" "$c4_hb1")
+  campaigns_expect "$assertions" checkin_c4_hb1 200 "$status" "$out-checkin-c4-hb1.json" \
+    'd.get("campaign", {}).get("id") == "c-4" and d["campaign"].get("assignment") == {"coordinator": '"$picked_hb1"', "orchestrator": True}'
+  status=$(campaigns_http POST /plugin/check-in "$out-checkin-c4-hb2.json" - "$auth_header" "$c4_hb2")
+  campaigns_expect "$assertions" checkin_c4_hb2 200 "$status" "$out-checkin-c4-hb2.json" \
+    'd.get("campaign", {}).get("id") == "c-4" and d["campaign"].get("assignment") == {"coordinator": '"$picked_hb2"', "orchestrator": True}'
+  status=$(campaigns_http POST /api/campaigns/c-4/stop "$out-campaign-c4-stop.json" "$admin_cookie" - '{"mode":"force"}')
+  campaigns_expect "$assertions" campaign_c4_stop 200 "$status" "$out-campaign-c4-stop.json" \
+    'd.get("id") == "c-4" and d.get("status") == "stopped"'
 
   # The webhook URL never appears in any evidence or server log.
   if grep -R -F -q -- "$expected_path" "$run/evidence" || grep -R -F -q -- "http://127.0.0.1:$discord_port" "$run/evidence"; then
