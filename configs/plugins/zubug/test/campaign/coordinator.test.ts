@@ -128,6 +128,39 @@ describe("assignment null", () => {
   })
 })
 
+describe("unhealthy check-in", () => {
+  test("null assignment suspends, then coordinator: true resumes when the machine recovers in time", async () => {
+    const { server, coord, ...harness } = await withCoordinator()
+    server.mode.campaign = { ...CAMPAIGN, assignment: null }
+    await harness.tick()
+
+    expect(harness.interrupts).toContain(coord)
+    await expect(harness.prompt(coord)).rejects.toThrow("no campaign assignment")
+    expect(harness.told(coord).filter((one) => one.resume)).toEqual([])
+
+    server.mode.campaign = WITH_COORDINATOR
+    await harness.tick()
+
+    expect(harness.told(coord).filter((one) => one.resume).length).toBeGreaterThan(0)
+    await expect(harness.prompt(coord)).resolves.toBeUndefined()
+  })
+
+  test("null assignment suspends, then coordinator: false stops it for good after the move", async () => {
+    const { server, coord, ...harness } = await withCoordinator()
+    server.mode.campaign = { ...CAMPAIGN, assignment: null }
+    await harness.tick()
+    server.mode.campaign = FOREMAN_ONLY
+    await harness.tick()
+
+    expect(harness.interrupts).toContain(coord)
+    await expect(harness.prompt(coord)).rejects.toThrow("no longer the campaign coordinator")
+    await expect(harness.before(coord, "zboard_task", { action: "create", text: "x" })).rejects.toThrow(
+      /no longer the campaign coordinator.*Retry/,
+    )
+    expect(harness.told(coord).filter((one) => one.resume)).toEqual([])
+  })
+})
+
 describe("coordinator: true mid-campaign", () => {
   test("starts a coordinator when the machine gets the role", async () => {
     const server = fakeCampaignServer()
