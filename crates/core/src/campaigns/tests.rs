@@ -292,6 +292,37 @@ fn token_budget_counts_true_sessions_keeps_maxima_and_excludes_cache_read() {
 }
 
 #[test]
+fn check_in_campaign_value_carries_permission_timeout_minutes() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({"hunt-box-1": {"subagents": {"limit": 5}}}),
+        ),
+        t0,
+    );
+    healthy_checkin(store, "hunt-box-1", t0);
+    let mut body = campaign_body(json!("hunt-box-1"));
+    body["permission_timeout_minutes"] = json!(15);
+    let created = create_campaign(store, &body, t0).unwrap();
+    let id = created["id"].as_str().unwrap();
+    start_campaign(store, id, t0).unwrap();
+    let response = plugin_check_in(
+        store,
+        &checkin("hunt-box-1", Some(id), vec![], vec![]),
+        t0 + chrono::Duration::seconds(1),
+    )
+    .unwrap();
+    assert_eq!(
+        response["campaign"]["permission_timeout_minutes"],
+        json!(15)
+    );
+}
+
+#[test]
 fn check_in_requires_counts_and_reports_unsupported_api() {
     let tmp = TempStore::new();
     let store = &tmp.store;
@@ -1176,6 +1207,40 @@ fn no_cap_machine_is_not_picked_as_coordinator() {
     assert!(
         matches!(&error, CampaignError::Conflict(msg) if msg.contains("no_subagent_cap")),
         "{error:?}"
+    );
+}
+
+#[test]
+fn automatic_coordinator_pick_is_random_among_healthy_machines() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    set_budget(
+        store,
+        &settings(
+            json!({}),
+            json!({
+                "hunt-box-1": {"subagents": {"limit": 5}},
+                "hunt-box-2": {"subagents": {"limit": 5}},
+            }),
+        ),
+        t0,
+    );
+    healthy_checkin(store, "hunt-box-1", t0);
+    healthy_checkin(store, "hunt-box-2", t0);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..64 {
+        let created = create_campaign(store, &campaign_body(Value::Null), t0).unwrap();
+        let id = created["id"].as_str().unwrap();
+        let started = start_campaign(store, id, t0).unwrap();
+        seen.insert(started["coordinator_machine"].as_str().unwrap().to_string());
+        stop_campaign(store, id, &json!({}), t0).unwrap();
+    }
+    assert_eq!(
+        seen,
+        ["hunt-box-1".to_string(), "hunt-box-2".to_string()]
+            .into_iter()
+            .collect()
     );
 }
 
@@ -3039,6 +3104,43 @@ fn request_text_is_redacted_truncated_and_grant_matching_uses_the_raw_hash() {
         ),
         Err(CampaignError::Conflict(_))
     ));
+}
+
+#[test]
+fn target_under_the_limit_that_grows_through_redaction_stays_approvable() {
+    let tmp = TempStore::new();
+    let store = &tmp.store;
+    let t0 = at("2026-01-05T10:00:00Z");
+    let id = start_one(store, t0);
+    let secret = "sk-12345678";
+    let raw_target = vec![secret; 1300].join(" ");
+    assert!(raw_target.len() <= super::requests::TEXT_LIMIT);
+    let request = plugin_request_put(
+        store,
+        "r-hunt-box-1-per_grow",
+        &request_body(
+            &id,
+            "hunt-box-1",
+            "ses_a1",
+            "permission",
+            permission_fields("shell", &raw_target, ""),
+        ),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(request["target_redacted"], json!(true));
+    assert_eq!(request["target_truncated"], json!(false));
+    let target = request["target"].as_str().unwrap();
+    assert!(!target.contains(secret));
+    assert!(target.len() > super::requests::TEXT_LIMIT);
+    let decided = decide_request(
+        store,
+        "r-hunt-box-1-per_grow",
+        &json!({"decision": "approve_once"}),
+        t0,
+    )
+    .unwrap();
+    assert_eq!(decided["outcome"], json!("approved_once"));
 }
 
 #[test]

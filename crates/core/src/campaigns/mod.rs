@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::store::Store;
 use crate::util::compact_json;
 use crate::util::fmt_ts;
+use crate::util::rand_hex;
 
 mod budget;
 mod model;
@@ -614,6 +615,13 @@ fn timeout_value(value: &Value) -> CampaignResult<i64> {
         .ok_or_else(|| invalid("permission_timeout_minutes must be a positive integer"))
 }
 
+pub(super) fn permission_timeout_minutes(data: &Value) -> i64 {
+    data.get("permission_timeout_minutes")
+        .and_then(Value::as_i64)
+        .filter(|minutes| *minutes > 0)
+        .unwrap_or(DEFAULT_PERMISSION_TIMEOUT_MINUTES)
+}
+
 fn changed_budget_keys(old: &BudgetSettings, new: &BudgetSettings) -> BTreeSet<BudgetKey> {
     let mut changed = BTreeSet::new();
     for budget in FLEET_BUDGETS {
@@ -923,16 +931,13 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                     })
                     .map_err(|e| db_err("pick coordinator", e))?;
-                let mut picked: Option<String> = None;
+                let mut eligible: Vec<String> = Vec::new();
                 let mut blocked: Option<&'static str> = None;
                 for candidate in rows {
                     let (name, text) = candidate.map_err(|e| db_err("pick coordinator", e))?;
                     let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                     match machine_work_blocked(&data, now, settings.subagent_cap(&name).is_some()) {
-                        None => {
-                            picked = Some(name);
-                            break;
-                        }
+                        None => eligible.push(name),
                         Some(reason) => {
                             if blocked.is_none() {
                                 blocked = Some(reason);
@@ -940,15 +945,15 @@ pub fn start_campaign(store: &Store, id: &str, now: DateTime<Utc>) -> CampaignRe
                         }
                     }
                 }
-                match picked {
-                    Some(name) => name,
-                    None => {
-                        let Some(reason) = blocked else {
-                            return Err(conflict("no machine has checked in"));
-                        };
-                        return Err(conflict(format!("no machine can take work: {reason}")));
-                    }
+                if eligible.is_empty() {
+                    let Some(reason) = blocked else {
+                        return Err(conflict("no machine has checked in"));
+                    };
+                    return Err(conflict(format!("no machine can take work: {reason}")));
                 }
+                let index =
+                    u64::from_str_radix(&rand_hex(8), 16).unwrap_or(0) as usize % eligible.len();
+                eligible.swap_remove(index)
             }
         };
         set_campaign_status(&mut row, "running");
