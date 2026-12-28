@@ -1925,9 +1925,9 @@ stopped campaign goes back to running by itself.
 A campaign is `prepared`, `running`, `stopped` or `ended`. At most one is
 prepared and at most one is running or stopped. Starting the prepared one ends
 a stopped one; a fleet stop (any cause) sets `stopped`, a machine stop leaves
-the status alone. A `null` coordinator makes the server pick a machine that is
-healthy, not excluded, not stopped and has a subagent cap at start and store
-it; no such machine is `409`. A named coordinator must be an existing machine
+the status alone. A `null` coordinator makes the server pick a random machine
+among those that are healthy, not excluded, not stopped and have a subagent
+cap at start and store it; no such machine is `409`. A named coordinator must be an existing machine
 (`400` at create or update if unknown), must be healthy, not excluded, not
 stopped and have a subagent cap at start (`409` otherwise). While a campaign
 is `running`, the server moves the coordinator to another eligible machine
@@ -2067,7 +2067,9 @@ It gets no new work like an unhealthy machine (`campaign: null` until it has
 joined, then `assignment: null` with `stop` and `limits` as usual), but unlike
 an unhealthy machine its held slots stay and keep renewing; a new slot request
 answers `{"granted": false, "reason": "excluded"}` (`stopped` wins if a stop
-applies). An excluded machine that also checks in unhealthy still keeps and
+applies; a stopped campaign answers `stopped` first, then a coordinator-role
+session on a machine that is no longer the coordinator answers
+`not_coordinator` before the stop checks). An excluded machine that also checks in unhealthy still keeps and
 renews its held slots, a repeated PUT for a held slot is still granted, and a
 new slot answers `excluded` rather than `unhealthy` because exclusion is the
 standing setting.
@@ -2169,7 +2171,9 @@ a coordinator-role session on a machine that is no longer the campaign
 coordinator (`not_coordinator`), an applicable stop, a machine model/quota
 stop, an unhealthy machine, an excluded machine (for a new slot), a machine
 without a subagent cap (`no_cap`) or a reached cap refuses (`stopped` wins
-when a stopped campaign, applicable stop or machine stop applies).
+when a stopped campaign, applicable stop or machine stop applies, except that
+`not_coordinator` is checked after the stopped-campaign check and before the
+applicable and machine stop checks).
 `DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
 
 `PUT /plugin/requests/<id>` takes a permission, question or needs-you request
@@ -2185,10 +2189,13 @@ The question kind takes `questions` (`header`, `question`, `options` with
 `label`/`description`, `multiple`, `custom`); `needs_you` takes `detail` and an
 optional board `task`. The server strips secrets using `secrets.rs` and redacts `tool` the same way
 (a grant matches the exact `tool` and the SHA-256 of the raw target). Truncation
-is decided from the raw length: `target` over 16 KiB and `detail` over 4 KiB are
-cut after redaction, while a raw value under the limit is kept in full even when
-redaction makes the stored text longer than the limit. It lists `target_truncated`,
-`target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
+is decided from the raw length: `target` over 16 KiB and `detail` over 4 KiB set
+`target_truncated`/`detail_truncated`; the stored text is the redacted text cut
+to the limit when it is still over the limit, or the full redacted text when
+redaction shrinks it under the limit. A raw value under the limit is kept in
+full even when redaction makes the stored text longer than the limit. A
+permission whose target is truncated cannot be approved (`409`). It lists
+`target_truncated`, `target_redacted`, `detail_truncated` and `detail_redacted`. Other untrusted
 text (`question` fields, option labels and descriptions, decision `message`,
 each answer string, `tool`, `task`) is capped at 16 KiB, ids (`request id`,
 `campaign`, `machine`, `boot_id`, `session`, `slot`) at 1 KiB, and lists
