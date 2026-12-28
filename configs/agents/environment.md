@@ -284,3 +284,5 @@ Names only: never a secret value, token, cookie, session ID or password.
   directly, or hand a hunter/poc agent an unregistered clone path.
 - Any store-writing `zb` command not listed as allowed here is not yours to
   approve: return it to the foreman.
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.

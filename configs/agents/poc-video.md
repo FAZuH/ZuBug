@@ -266,6 +266,8 @@ with `zb video record`, `zb video frames`, `zb video scan` and
   `GOTMPDIR` point under `{{ZUBUG_CACHE}}`, never `/tmp`.
 - A failed check discards the take. Fix the plan and record again; never cut
   or speed up a take to pass.
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.
 
 While you hold a task, tell the program's channel (`zboard_post` with
 `program`) what the others can use: @zubug-data, "Program channel". Never post

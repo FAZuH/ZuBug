@@ -331,3 +331,5 @@ logs, no transcript dumps.
 - Shared `huntbrowser` rules: AGENTS.md.
 - Never submit, never fill a platform form, never contact the vendor. The
   user performs the final submit.
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.

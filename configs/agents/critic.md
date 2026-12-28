@@ -353,3 +353,5 @@ Order defects by what would get the report closed: false claim, duplicate, out-o
 - Cite, do not restate: quote the sentence and the evidence line.
 - Do not soften a defect into a suggestion. A claim without evidence is FALSE until the evidence exists.
 - Do not invent program policy. Quote the policy text you were given, or list it as unverified.
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.

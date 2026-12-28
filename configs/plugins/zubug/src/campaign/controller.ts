@@ -942,6 +942,14 @@ export function createController(deps: ControllerDeps) {
       // Without a label no task matches.
       return { key: key ?? "", value: value ?? "" }
     },
+    /** Whether the machine has a free subagent slot for this campaign session's work. */
+    async hasSlot(sessionID: string): Promise<boolean> {
+      const entry = await registry.resolve(sessionID)
+      if (!entry) return true
+      const cap = machineCap()
+      if (cap === undefined) return false
+      return currentSlots() < cap
+    },
   }
 }
 

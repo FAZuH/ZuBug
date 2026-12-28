@@ -53,3 +53,5 @@ Skills: @zubug-workflow (load first), @zubug-data, @zubug-scope.
   start subagents until the cap is reached. The plugin refuses new subagents
   once a stop applies, the cap is reached, or the machine has no cap set.
 - The user's finding review runs in `review-desk` (primary), not here.
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.

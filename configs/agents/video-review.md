@@ -199,6 +199,11 @@ the record is terminal and retention elapses. Text rounds stay:
 `REVIEW.md` is never swept, and no reviewer deletes round files by
 hand.
 
+## Rules
+
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.
+
 ## Return
 
 `PASS` or `REWORK` with the numbered defect list. `REWORK` goes back to

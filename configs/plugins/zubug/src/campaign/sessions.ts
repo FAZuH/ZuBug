@@ -43,7 +43,7 @@ export function campaignBrief(campaign: Campaign, role: RootRole): string {
   lines.push(
     "",
     role === "coordinator"
-      ? "Turn this campaign into hunts and board tasks. For each requested program, run scout to check it and update its record, then create tasks. Every task carries the task label; you do not hunt or look for new programs on your own."
+      ? "Turn this campaign into hunts and board tasks. First list the campaign's existing tasks with zboard_tasks; do not create duplicates. For each requested program, run scout to check it and update its record, then create tasks. Every task carries the task label; you do not hunt or look for new programs on your own."
       : "You are the campaign foreman. Run this campaign's board tasks. Take only tasks with the task label; do not hunt outside them.",
   )
   return lines.join("\n")

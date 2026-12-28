@@ -823,7 +823,9 @@ const server = {
         seams: ctx.options?._board as BoardSeams | undefined,
         mcpFetch: fetchImpl,
         log,
-        ...(campaigns ? { campaignLabel: campaigns.taskLabel, isWaiting: campaigns.isWaiting } : {}),
+        ...(campaigns
+          ? { campaignLabel: campaigns.taskLabel, hasSlot: campaigns.hasSlot, isWaiting: campaigns.isWaiting }
+          : {}),
       })
       if (board) registrations.push(board.registration)
     } catch (error) {

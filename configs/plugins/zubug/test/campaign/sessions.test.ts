@@ -48,6 +48,19 @@ describe("assignment", () => {
     )
   })
 
+  test("the coordinator brief tells it to list existing tasks before creating any", async () => {
+    const server = fakeCampaignServer()
+    server.mode.campaign = ASSIGNED
+    const harness = await startCampaign(server)
+
+    await harness.tick()
+
+    const coordinator = harness.createdSessions.find((one) => one.input.agent === "coordinator")!
+    const brief = harness.userPrompts.find((one) => one.sessionID === coordinator.id)!.text
+    expect(brief).toContain("existing tasks")
+    expect(brief).toContain("do not create duplicates")
+  })
+
   test.each([
     ["the coordinator", { coordinator: true, orchestrator: false }, "coordinator"],
     ["the orchestrator", { coordinator: false, orchestrator: true }, "orchestrator"],

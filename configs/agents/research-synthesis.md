@@ -163,6 +163,9 @@ missing evidence.
   scope row or clause and name the strongest exclusion argument and its best
   answer.
 
+- **Deadbolt:** a `deadbolt://` reference from the operator is used through
+  `deadbolt run` or `deadbolt ask`; never read or print the secret.
+
 When external evidence is needed, search varied angles, fetch the most
 promising primary sources, and drop SEO filler and outdated posts. State any
 gap instead of guessing.

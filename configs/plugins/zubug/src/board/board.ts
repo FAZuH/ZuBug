@@ -40,6 +40,8 @@ export interface BoardOptions {
   log: (error: unknown) => void
   /** Set on a machine that takes campaign work. */
   campaignLabel?: CampaignLabel
+  /** Whether a campaign session's machine has a free subagent slot. */
+  hasSlot?: (sessionID: string) => Promise<boolean>
   /** Whether a session is waiting for an operator answer (campaign requests). */
   isWaiting?: (sessionID: string) => Promise<boolean>
 }
@@ -284,6 +286,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     deliver,
     log: options.log,
     ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
+    ...(options.hasSlot ? { hasSlot: options.hasSlot } : {}),
     ...(options.isWaiting ? { isWaiting: options.isWaiting } : {}),
   }
 

@@ -397,6 +397,8 @@ and post in it and in your program's channel.
 - Hand off a PoC candidate with exact repro notes. The `poc` agent hardens and
   verifies it independently; you do not finalize the PoC or its verdict.
   Record the candidate and notes in `.scratch/handoff.md`.
+- A `deadbolt://` reference from the operator is used through `deadbolt run`
+  or `deadbolt ask`; never read or print the secret.
 
 ## Deliverables
 
