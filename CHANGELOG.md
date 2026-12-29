@@ -1,3 +1,11 @@
+## [0.7.1](https://github.com/FAZuH/ZuBug/compare/v0.7.0...v0.7.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **http:** skip interim 1xx responses except 101 ([9687220](https://github.com/FAZuH/ZuBug/commit/9687220431de3b926171ed2bd70c759c72604651))
+* **version:** ignore npm dependency ranges in package manifests ([2b66460](https://github.com/FAZuH/ZuBug/commit/2b664607fabf72d47cf8ef5286f2d1cfe9c276a9))
+
 ## [0.7.0](https://github.com/FAZuH/ZuBug/compare/v0.6.1...v0.7.0) (2026-12-29)
 
 

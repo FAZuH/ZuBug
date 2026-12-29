@@ -3,4 +3,4 @@ members = ["crates/cli", "crates/core", "crates/http", "crates/mcp", "crates/ser
 resolver = "2"
 
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
