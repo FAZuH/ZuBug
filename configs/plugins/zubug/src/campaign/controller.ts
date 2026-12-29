@@ -1130,6 +1130,13 @@ export function createController(deps: ControllerDeps) {
       // Without a label no task matches.
       return { key: key ?? "", value: value ?? "" }
     },
+    /** For the board: the current campaign's programs, for a root session only. */
+    async campaignPrograms(sessionID: string): Promise<string[] | undefined> {
+      const entry = await registry.resolve(sessionID)
+      if (!entry || !current(entry) || entry.over) return undefined
+      if (entry.role !== "coordinator" && entry.role !== "orchestrator") return undefined
+      return state.campaign?.programs
+    },
     /** Whether a campaign session may be woken (not stopped or suspended). */
     async mayWake(sessionID: string): Promise<boolean> {
       const entry = await registry.resolve(sessionID)

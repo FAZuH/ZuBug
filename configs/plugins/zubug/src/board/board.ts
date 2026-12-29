@@ -46,6 +46,8 @@ export interface BoardOptions {
   log: (error: unknown) => void
   /** Set on a machine that takes campaign work. */
   campaignLabel?: CampaignLabel
+  /** The current campaign's programs, for a campaign root session. */
+  campaignPrograms?: (sessionID: string) => Promise<string[] | undefined>
   /** Whether a campaign session's machine has a free subagent slot. */
   hasSlot?: (sessionID: string) => Promise<boolean>
   /** Whether a campaign session may be woken (not stopped or suspended). */
@@ -310,7 +312,14 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     })
   }
 
-  const programs = createPrograms({ front, save, watcher: () => watcher, now, log: options.log })
+  const programs = createPrograms({
+    front,
+    save,
+    watcher: () => watcher,
+    now,
+    log: options.log,
+    ...(options.campaignPrograms ? { campaignPrograms: options.campaignPrograms } : {}),
+  })
   let doorbell: Doorbell | undefined
   const checks: CheckContext = {
     programs,

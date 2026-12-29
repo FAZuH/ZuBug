@@ -549,6 +549,36 @@ describe("coordinator releasing ran-out tasks", () => {
   })
 })
 
+describe("program channel posting", () => {
+  const PROGRAM = "example-platform/example-program"
+
+  test.each([
+    ["foreman", "ses_orc"],
+    ["coordinator", "ses_coord"],
+  ])("a campaign %s posts to its campaign's program channel without a task", async (_role, sessionID) => {
+    const { plugin } = await campaign()
+
+    expect(await plugin.call(sessionID, "zboard_post", { program: PROGRAM, text: "campaign state" })).toContain("Posted #")
+  })
+
+  test("a campaign root cannot post to another program's channel", async () => {
+    const { plugin } = await campaign()
+
+    await expect(plugin.call("ses_orc", "zboard_post", { program: "example/other", text: "state" })).rejects.toThrow(/hold/)
+  })
+
+  test("a non-campaign session and a hunter without that program's task are still refused", async () => {
+    const { plugin, taskFor } = await campaign()
+    const id = await taskFor("c-3", "Labelled")
+    await plugin.startChild("ses_orc", "ses_hunter", id)
+
+    await expect(plugin.call("ses_mine", "zboard_post", { program: PROGRAM, text: "state" })).rejects.toThrow(/hold/)
+    await expect(plugin.call("ses_hunter", "zboard_post", { program: PROGRAM, text: "state" })).rejects.toThrow(
+      /task thread or its program channel/,
+    )
+  })
+})
+
 describe("campaign wake limit", () => {
   const readyWakes = (plugin: Plugin, sessionID: string) =>
     plugin.told(sessionID).filter((one) => one.resume && /new ready task/.test(one.description))

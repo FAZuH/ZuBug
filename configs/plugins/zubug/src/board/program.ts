@@ -31,6 +31,8 @@ export interface ProgramContext {
   watcher: () => Watcher
   now: () => number
   log: (error: unknown) => void
+  /** The current campaign's programs, for a campaign root session. */
+  campaignPrograms?: (sessionID: string) => Promise<string[] | undefined>
 }
 
 /** Reviewers stay out, so their verdict stays their own. An agent not yet known stays out too. */
@@ -60,7 +62,7 @@ const remember = (ring: string[], id: string): void => {
   if (ring.length > SEEN_MAX) ring.splice(0, ring.length - SEEN_MAX)
 }
 
-export function createPrograms({ front, save, watcher, now, log }: ProgramContext) {
+export function createPrograms({ front, save, watcher, now, log, campaignPrograms }: ProgramContext) {
   const client = (): BoardClient => watcher().client
 
   /** The tasks this session holds now, by the claims it saved and what the board says, with their channel. */
@@ -306,12 +308,16 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
       session.counted = false
     },
 
-    /** Posts to a program channel, only for a session that holds a task of it. */
-    async require(session: FrontSession, entry: SessionState, channel: string): Promise<void> {
+    /** Posts to a program channel, only for a session that holds a task of it or is a campaign root for it. */
+    async require(sessionID: string, session: FrontSession, entry: SessionState, channel: string): Promise<void> {
       // Not `sync`: a failing follow or unfollow must not refuse a holder's post.
       const channels = await held(session, entry)
-      if (!channels.has(channel))
-        throw new Error("You can post only to the channel of a program you hold a task of. Claim one of its tasks first.")
+      if (channels.has(channel)) return
+      const programs = await campaignPrograms?.(sessionID)
+      if (programs?.some((program) => programChannel(program) === channel)) return
+      throw new Error(
+        "You can post only to the channel of a program you hold a task of, or of your campaign's program. Claim one of its tasks first.",
+      )
     },
 
     /** One line, under the holder's name. Never fails the action that caused it. */
