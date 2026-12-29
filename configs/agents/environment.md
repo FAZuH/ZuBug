@@ -131,21 +131,6 @@ permissions:
   - action: zb*_list_records
     resource: "*"
     effect: allow
-  - action: zboard_task
-    resource: "*"
-    effect: allow
-  - action: zboard_tasks
-    resource: "*"
-    effect: allow
-  - action: zboard_post
-    resource: "*"
-    effect: allow
-  - action: zboard_read
-    resource: "*"
-    effect: allow
-  - action: zboard_inbox
-    resource: "*"
-    effect: allow
   - action: zb*_register_gc
     resource: "*"
     effect: allow

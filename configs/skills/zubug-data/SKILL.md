@@ -292,9 +292,8 @@ The board holds ZuBug's tasks, shared by all agents and machines: use the
 `zboard_*` tools; people read it at `/board/`. Hunt work never goes on
 `board_*`: where a machine has it, that is another board, for the chief and
 other projects. A task has one holder; the claim, not a list snapshot, is the
-truth. Of the subagents, only hunter, environment and poc-video have the tools:
-the brief carries what the others need. Only hunter and poc-video work under a
-task; `scout` and `environment` run setup without one.
+truth. Of the subagents, only hunter and poc-video have the tools: the brief
+carries what the others need. `scout` and `environment` run setup without a task.
 
 With no server configured there are no `zboard_*` tools; with a server that has
 no board, each tool answers that there is none. Neither blocks anybody: skip
