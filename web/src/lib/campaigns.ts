@@ -252,12 +252,52 @@ export interface Grant {
   created_at: string;
 }
 
+export interface Usage {
+  time_seconds: number;
+  tokens: number;
+  findings: number;
+  subagents?: number;
+}
+
+export interface CampaignUsage {
+  fleet: Usage;
+  machines: Record<string, Usage>;
+}
+
 export interface CampaignDetail {
   campaign: Campaign;
+  usage: CampaignUsage;
   limits: Limit[];
   stops: Stop[];
   findings: string[];
   grants: Grant[];
+}
+
+function parseUsage(value: unknown, withSubagents: boolean): Usage | null {
+  const raw = rec(value);
+  if (!raw) return null;
+  const usage: Usage = {
+    time_seconds: finite(raw.time_seconds) ? raw.time_seconds : 0,
+    tokens: finite(raw.tokens) ? raw.tokens : 0,
+    findings: finite(raw.findings) ? raw.findings : 0,
+  };
+  if (withSubagents) usage.subagents = finite(raw.subagents) ? raw.subagents : 0;
+  return usage;
+}
+
+function parseCampaignUsage(value: unknown): CampaignUsage {
+  const raw = rec(value);
+  const fleet = parseUsage(raw?.fleet, false) ?? { time_seconds: 0, tokens: 0, findings: 0 };
+  const machineMap = rec(raw?.machines);
+  const machines: Record<string, Usage> = {};
+  if (machineMap) {
+    for (const [name, entry] of Object.entries(machineMap)) {
+      if (!name) continue;
+      const usage = parseUsage(entry, true);
+      if (usage) machines[name] = usage;
+    }
+  }
+  return { fleet, machines };
 }
 
 function parseLimit(value: unknown): Limit | null {
@@ -314,6 +354,7 @@ export function parseCampaignDetail(body: unknown): CampaignDetail | null {
   if (!campaign) return null;
   return {
     campaign,
+    usage: parseCampaignUsage(raw.usage),
     limits: Array.isArray(raw.limits)
       ? raw.limits.map(parseLimit).filter((item): item is Limit => item !== null)
       : [],
@@ -392,6 +433,70 @@ export function limitsByScope(limits: Limit[]): LimitScopeGroup[] {
     groups.set(key, group);
   }
   return [...groups.values()];
+}
+
+export interface BudgetEntry {
+  budget: BudgetKind;
+  used: number;
+  limit?: Limit;
+}
+
+export interface BudgetScopeGroup {
+  key: string;
+  scope: string;
+  entries: BudgetEntry[];
+}
+
+const FLEET_BUDGETS: BudgetKind[] = ["time_seconds", "tokens", "findings"];
+const MACHINE_BUDGETS: BudgetKind[] = ["time_seconds", "tokens", "findings", "subagents"];
+
+function usageValue(usage: Usage, budget: BudgetKind): number {
+  if (budget === "time_seconds") return usage.time_seconds;
+  if (budget === "tokens") return usage.tokens;
+  if (budget === "findings") return usage.findings;
+  return usage.subagents ?? 0;
+}
+
+/** Limits keep their used / limit, and usage fills the budgets without one. */
+export function budgetGroups(limits: Limit[], usage?: CampaignUsage): BudgetScopeGroup[] {
+  const groups = new Map<string, BudgetScopeGroup>();
+  const add = (key: string, scope: string, entry: BudgetEntry) => {
+    const group = groups.get(key) ?? { key, scope, entries: [] };
+    group.entries.push(entry);
+    groups.set(key, group);
+  };
+  for (const limit of limits) {
+    const key = limit.scope === "fleet" ? "fleet" : "machine:" + (limit.machine ?? "");
+    add(key, scopeName(limit), { budget: limit.budget, used: limit.used, limit });
+  }
+  if (usage) {
+    const limited = new Set(
+      limits.map(
+        (limit) => (limit.scope === "fleet" ? "fleet" : "machine:" + (limit.machine ?? "")) + ":" + limit.budget,
+      ),
+    );
+    const addUsage = (key: string, scope: string, source: Usage, budgets: BudgetKind[]) => {
+      for (const budget of budgets) {
+        const used = usageValue(source, budget);
+        if (used <= 0 || limited.has(key + ":" + budget)) continue;
+        add(key, scope, { budget, used });
+      }
+    };
+    addUsage("fleet", "Fleet", usage.fleet, FLEET_BUDGETS);
+    for (const machine of Object.keys(usage.machines).sort()) {
+      addUsage("machine:" + machine, machine, usage.machines[machine], MACHINE_BUDGETS);
+    }
+  }
+  return [...groups.values()]
+    .sort((a, b) => {
+      if (a.key === "fleet") return -1;
+      if (b.key === "fleet") return 1;
+      return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    })
+    .map((group) => {
+      const order = group.key === "fleet" ? FLEET_BUDGETS : MACHINE_BUDGETS;
+      return { ...group, entries: [...group.entries].sort((a, b) => order.indexOf(a.budget) - order.indexOf(b.budget)) };
+    });
 }
 
 // ------- budget form <-> API -------

@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import type { Campaign } from "@/lib/campaigns";
+import type { Campaign, CampaignDetail } from "@/lib/campaigns";
 
-import { CampaignsBoard } from "./campaigns-view";
+import { CampaignsBoard, PastCard, PreparedCard } from "./campaigns-view";
 
 const campaign = (over: Partial<Campaign> = {}): Campaign => ({
   id: "c-3",
@@ -29,6 +29,25 @@ const render = (over: Partial<Parameters<typeof CampaignsBoard>[0]> = {}) =>
       ...over,
     }),
   );
+
+const detail = (over: Partial<CampaignDetail> = {}): CampaignDetail => ({
+  campaign: campaign(),
+  usage: {
+    fleet: { time_seconds: 5400, tokens: 1250000, findings: 1 },
+    machines: { "hunt-box-1": { time_seconds: 3600, tokens: 500000, findings: 0, subagents: 2 } },
+  },
+  limits: [
+    { scope: "fleet", budget: "tokens", limit: 5000000, used: 1250000, mode: "warn" },
+    { scope: "machine", machine: "hunt-box-1", budget: "tokens", limit: 2000000, used: 500000, mode: "warn" },
+  ],
+  stops: [],
+  findings: [],
+  grants: [],
+  ...over,
+});
+
+const loaded = (over: Partial<CampaignDetail> = {}) => ({ data: detail(over), error: "", at: 1 });
+const loading = { data: null, error: "", at: 0 };
 
 describe("CampaignsBoard", () => {
   test("puts the current card first, the prepared one next, then ended campaigns", () => {
@@ -70,5 +89,34 @@ describe("CampaignsBoard", () => {
     const stale = render({ data: [campaign({ status: "ended" })], error: "store is busy" });
     expect(stale).toContain("store is busy");
     expect(stale).toContain('aria-label="Campaign c-3"');
+  });
+
+  test("prepared and past cards show their limits and usage", () => {
+    const prepared = campaign({ id: "c-4", status: "prepared" });
+    const preparedHtml = renderToStaticMarkup(
+      createElement(PreparedCard, { campaign: prepared, detail: loaded({ campaign: prepared }) }),
+    );
+    expect(preparedHtml).toContain("1.25M / 5M");
+    expect(preparedHtml).toContain("500k / 2M");
+    expect(preparedHtml).toContain("1 h 30 min");
+
+    const past = campaign({ id: "c-2", status: "ended" });
+    const pastHtml = renderToStaticMarkup(createElement(PastCard, { campaign: past, detail: loaded({ campaign: past }) }));
+    expect(pastHtml).toContain("1.25M / 5M");
+    expect(pastHtml).toContain("500k / 2M");
+    expect(pastHtml).toContain("1 h 30 min");
+  });
+
+  test("prepared and past cards keep the current card's loading and error states", () => {
+    for (const card of [PreparedCard, PastCard]) {
+      const campaignCard = campaign({ id: "c-4", status: "prepared" });
+      const loadingHtml = renderToStaticMarkup(createElement(card, { campaign: campaignCard, detail: loading }));
+      expect(loadingHtml).toContain('data-slot="skeleton"');
+      const failedHtml = renderToStaticMarkup(
+        createElement(card, { campaign: campaignCard, detail: { data: null, error: "store is busy", at: 0 } }),
+      );
+      expect(failedHtml).toContain("store is busy");
+      expect(failedHtml).not.toContain('data-slot="skeleton"');
+    }
   });
 });

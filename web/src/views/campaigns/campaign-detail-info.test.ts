@@ -48,6 +48,10 @@ const detail: CampaignDetail = {
     started_at: "2026-01-05T10:00:00Z",
     ended_at: null,
   },
+  usage: {
+    fleet: { time_seconds: 5400, tokens: 1250000, findings: 1 },
+    machines: { "hunt-box-1": { time_seconds: 3600, tokens: 1250000, findings: 0, subagents: 2 } },
+  },
   limits: [
     { scope: "fleet", budget: "tokens", limit: 5000000, used: 1250000, mode: "warn" },
     { scope: "machine", machine: "hunt-box-1", budget: "tokens", limit: 2000000, used: 1250000, mode: "warn" },
@@ -80,6 +84,50 @@ describe("CampaignDetailInfo", () => {
     expect(html).toContain("stopped by you");
     expect(html).toContain("hunt-box-1: tokens budget reached");
     expect(html).not.toMatch(/lane|expired|lapsed/i);
+  });
+
+  test("a limit shows its mode next to the amount", () => {
+    const html = render({
+      limits: [
+        { scope: "fleet", budget: "tokens", limit: 5000000, used: 1250000, mode: "warn" },
+        { scope: "fleet", budget: "findings", limit: 3, used: 1, mode: "force" },
+      ],
+      usage: { fleet: { time_seconds: 0, tokens: 0, findings: 0 }, machines: {} },
+    });
+    expect(html).toContain("1.25M / 5M");
+    expect(html).toContain(">warn<");
+    expect(html).toContain(">force<");
+    expect(html).not.toContain("undefined");
+  });
+
+  test("usage shows for budgets without a limit and never duplicates a limit", () => {
+    const html = render({
+      limits: [{ scope: "fleet", budget: "tokens", limit: 5000000, used: 1250000, mode: "warn" }],
+      usage: {
+        fleet: { time_seconds: 5400, tokens: 1250000, findings: 3 },
+        machines: { "hunt-box-1": { time_seconds: 3600, tokens: 0, findings: 0, subagents: 2 } },
+      },
+    });
+    expect(html).toContain("1 h 30 min");
+    expect(html).toContain(">3<");
+    expect(html).toContain(">2<");
+    expect(html.match(/1\.25M/g)).toHaveLength(1);
+    expect(html).not.toContain(">0 s<");
+  });
+
+  test("a campaign with no budget limits still shows its usage", () => {
+    const html = render({
+      limits: [],
+      usage: {
+        fleet: { time_seconds: 5400, tokens: 1250000, findings: 3 },
+        machines: {},
+      },
+    });
+    expect(html).toContain("Fleet");
+    expect(html).toContain("1 h 30 min");
+    expect(html).toContain("1.25M");
+    expect(html).toContain(">3<");
+    expect(html).not.toContain(" / ");
   });
 
   test("counted findings link by their three parts and bad refs stay plain text", () => {
