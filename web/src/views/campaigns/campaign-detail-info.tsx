@@ -6,7 +6,7 @@ import { ExactBlock, Visible } from "@/components/exact-text";
 import { EYEBROW_CLASS, ErrorText } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { revokeGrant } from "@/lib/campaigns-api";
-import { findingPath, type CampaignDetail, type Grant } from "@/lib/campaigns";
+import { budgetGroups, findingPath, type CampaignDetail, type Grant } from "@/lib/campaigns";
 import type { Machine } from "@/lib/machines";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
@@ -67,13 +67,14 @@ export function CampaignDetailInfo({
 }) {
   const ended = detail.campaign.status === "ended";
   const running = detail.campaign.status === "running";
+  const budgets = budgetGroups(detail.limits, detail.usage);
   return (
     <div className="space-y-5 empty:hidden">
       <Stops stops={detail.stops} />
       {running && <MachineStops machines={machines} />}
-      {detail.limits.length > 0 && (
+      {budgets.length > 0 && (
         <div className="rounded-lg border bg-card p-4">
-          <Limits limits={detail.limits} />
+          <Limits limits={detail.limits} usage={detail.usage} />
         </div>
       )}
       {detail.findings.length > 0 && (

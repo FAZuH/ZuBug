@@ -4,6 +4,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 
 import {
   addMachineToDraft,
+  budgetGroups,
   budgetsDraftOf,
   campaignButtons,
   campaignFormOf,
@@ -174,14 +175,26 @@ describe("parseCampaignDetail", () => {
     ],
   };
 
-  test("reads limits, stops, findings and grants", () => {
+  test("reads usage, limits, stops, findings and grants", () => {
     const detail = parseCampaignDetail(answer);
+    expect(detail?.usage).toEqual({
+      fleet: { time_seconds: 5400, tokens: 1250000, findings: 1 },
+      machines: { "hunt-box-1": { time_seconds: 5400, tokens: 1250000, findings: 0, subagents: 0 } },
+    });
     expect(detail?.limits).toHaveLength(2);
     expect(detail?.limits[1]).toMatchObject({ scope: "machine", machine: "hunt-box-1", budget: "tokens" });
     expect(detail?.stops[0]).toMatchObject({ cause: "budget", budget: "tokens", interrupt: false });
     expect(detail).not.toHaveProperty("waiting");
     expect(detail?.findings).toEqual(["example-platform/example-program/idor-export"]);
     expect(detail?.grants[0].target).toBe("curl https://app.example.com/export");
+  });
+
+  test("a missing usage reads as zeros", () => {
+    const detail = parseCampaignDetail({ ...answer, usage: null });
+    expect(detail?.usage).toEqual({
+      fleet: { time_seconds: 0, tokens: 0, findings: 0 },
+      machines: {},
+    });
   });
 
   test("a waiting field from the server is ignored and bad entries are skipped", () => {
@@ -635,5 +648,38 @@ test("a machine named Fleet keeps its own group and key", () => {
   expect(groups.map((group) => [group.key, group.scope, group.limits.length])).toEqual([
     ["fleet", "Fleet", 1],
     ["machine:Fleet", "Fleet", 1],
+  ]);
+});
+
+test("usage fills only the budgets without a limit, per fleet and machine", () => {
+  const limits: Limit[] = [{ scope: "fleet", budget: "tokens", limit: 5_000_000, used: 1_250_000, mode: "warn" }];
+  const groups = budgetGroups(limits, {
+    fleet: { time_seconds: 5400, tokens: 1_250_000, findings: 1 },
+    machines: {
+      "hunt-box-2": { time_seconds: 3600, tokens: 0, findings: 0, subagents: 2 },
+      "hunt-box-1": { time_seconds: 0, tokens: 0, findings: 0, subagents: 0 },
+    },
+  });
+  expect(
+    groups.map((group) => [
+      group.key,
+      group.entries.map((entry) => [entry.budget, entry.used, entry.limit ? "limit" : "usage"]),
+    ]),
+  ).toEqual([
+    [
+      "fleet",
+      [
+        ["time_seconds", 5400, "usage"],
+        ["tokens", 1_250_000, "limit"],
+        ["findings", 1, "usage"],
+      ],
+    ],
+    [
+      "machine:hunt-box-2",
+      [
+        ["time_seconds", 3600, "usage"],
+        ["subagents", 2, "usage"],
+      ],
+    ],
   ]);
 });

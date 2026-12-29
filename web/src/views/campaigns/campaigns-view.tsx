@@ -6,10 +6,11 @@ import { ErrorAlert, ErrorText, LoadingRows, ViewTitle } from "@/components/shar
 import { buttonVariants } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { enc } from "@/lib/api";
-import { currentCampaign, orderedCampaigns, type Campaign } from "@/lib/campaigns";
+import { currentCampaign, orderedCampaigns, type Campaign, type CampaignDetail } from "@/lib/campaigns";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { useMachines } from "@/views/machines/data";
+import type { Resource } from "@/views/overview/resource-store";
 import { campaignsStore, useCampaignDetail, useCampaigns } from "./data";
 import { CampaignHeader, Limits, MachineStops, StatusBadge, Stops } from "./parts";
 
@@ -31,6 +32,22 @@ function ProgramLine({ campaign }: { campaign: Campaign }) {
   return <p className="font-mono text-xs break-all text-muted-foreground">{campaign.programs.join(" · ")}</p>;
 }
 
+function CardDetail({ detail, leading }: { detail: Resource<CampaignDetail>; leading?: ReactNode }) {
+  return (
+    <>
+      {detail.error && <ErrorText>{detail.error}</ErrorText>}
+      {detail.data ? (
+        <>
+          {leading}
+          <Limits limits={detail.data.limits} usage={detail.data.usage} />
+        </>
+      ) : (
+        !detail.error && <Skeleton className="h-6 w-full max-w-72" />
+      )}
+    </>
+  );
+}
+
 function CurrentCard({ campaign }: { campaign: Campaign }) {
   const detail = useCampaignDetail(campaign.id);
   const machines = useMachines();
@@ -38,18 +55,50 @@ function CurrentCard({ campaign }: { campaign: Campaign }) {
     <article aria-label={"Campaign " + campaign.id} className={CARD}>
       <CampaignHeader campaign={campaign} title={<CampaignLink campaign={campaign} />} />
       <ProgramLine campaign={campaign} />
-      {detail.error && <ErrorText>{detail.error}</ErrorText>}
-      {detail.data ? (
-        <>
-          <Stops stops={detail.data.stops} />
-          {campaign.status === "running" && <MachineStops machines={machines.data} />}
-          <Limits limits={detail.data.limits} />
-        </>
-      ) : (
-        !detail.error && <Skeleton className="h-6 w-full max-w-72" />
-      )}
+      <CardDetail
+        detail={detail}
+        leading={
+          detail.data && (
+            <>
+              <Stops stops={detail.data.stops} />
+              {campaign.status === "running" && <MachineStops machines={machines.data} />}
+            </>
+          )
+        }
+      />
     </article>
   );
+}
+
+export function PreparedCard({ campaign, detail }: { campaign: Campaign; detail: Resource<CampaignDetail> }) {
+  return (
+    <article key={campaign.id} aria-label={"Campaign " + campaign.id} className={CARD}>
+      <CampaignHeader campaign={campaign} title={<CampaignLink campaign={campaign} />} edit />
+      <ProgramLine campaign={campaign} />
+      <CardDetail detail={detail} />
+    </article>
+  );
+}
+
+function PreparedCardLive({ campaign }: { campaign: Campaign }) {
+  return <PreparedCard campaign={campaign} detail={useCampaignDetail(campaign.id)} />;
+}
+
+export function PastCard({ campaign, detail }: { campaign: Campaign; detail: Resource<CampaignDetail> }) {
+  return (
+    <article key={campaign.id} aria-label={"Campaign " + campaign.id} className="space-y-3 rounded-lg border bg-card px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <CampaignLink campaign={campaign} />
+        <StatusBadge status={campaign.status} />
+        <ProgramLine campaign={campaign} />
+      </div>
+      <CardDetail detail={detail} />
+    </article>
+  );
+}
+
+function PastCardLive({ campaign }: { campaign: Campaign }) {
+  return <PastCard campaign={campaign} detail={useCampaignDetail(campaign.id)} />;
 }
 
 export interface CampaignsBoardProps {
@@ -95,22 +144,9 @@ export function CampaignsBoard({ data, error, onRetry, currentCard }: CampaignsB
           ) : (
             <div className="space-y-3">
               {currentCard}
-              {prepared && (
-                <article key={prepared.id} aria-label={"Campaign " + prepared.id} className={CARD}>
-                  <CampaignHeader campaign={prepared} title={<CampaignLink campaign={prepared} />} edit />
-                  <ProgramLine campaign={prepared} />
-                </article>
-              )}
+              {prepared && <PreparedCardLive key={prepared.id} campaign={prepared} />}
               {past.map((campaign) => (
-                <article
-                  key={campaign.id}
-                  aria-label={"Campaign " + campaign.id}
-                  className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-card px-4 py-3"
-                >
-                  <CampaignLink campaign={campaign} />
-                  <StatusBadge status={campaign.status} />
-                  <ProgramLine campaign={campaign} />
-                </article>
+                <PastCardLive key={campaign.id} campaign={campaign} />
               ))}
             </div>
           )}

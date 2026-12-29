@@ -11,13 +11,15 @@ import { discardCampaign, resumeCampaign, startCampaign, stopCampaign, type Acti
 import {
   BUDGET_NAMES,
   CAMPAIGN_STATUS_LABELS,
+  budgetGroups,
   campaignButtons,
-  limitsByScope,
+  formatBudgetAmount,
   stopWords,
   usageText,
   type BudgetKind,
   type Campaign,
   type CampaignStatus,
+  type CampaignUsage,
   type Limit,
   type Stop,
 } from "@/lib/campaigns";
@@ -210,6 +212,7 @@ function Meter({ limit }: { limit: Limit }) {
       <dt className="text-[11px] text-muted-foreground">{BUDGET_NAMES[limit.budget]}</dt>
       <dd className={cn("text-sm tabular-nums [overflow-wrap:anywhere]", reached && "text-red-300")}>
         {usageText(limit)}
+        {limit.mode && <span className="ml-1 text-[11px] text-muted-foreground">{limit.mode}</span>}
       </dd>
       <div aria-hidden="true" className="h-0.5 bg-zinc-800">
         <div
@@ -221,17 +224,31 @@ function Meter({ limit }: { limit: Limit }) {
   );
 }
 
-export function Limits({ limits }: { limits: Limit[] }) {
-  if (limits.length === 0) return null;
+function UsageValue({ budget, used }: { budget: BudgetKind; used: number }) {
   return (
-    <ul aria-label="Limits" className="space-y-4">
-      {limitsByScope(limits).map((group) => (
+    <div className={cn("min-w-0 space-y-1", COLUMN[budget])}>
+      <dt className="text-[11px] text-muted-foreground">{BUDGET_NAMES[budget]}</dt>
+      <dd className="text-sm tabular-nums [overflow-wrap:anywhere]">{formatBudgetAmount(budget, used)}</dd>
+    </div>
+  );
+}
+
+export function Limits({ limits, usage }: { limits: Limit[]; usage?: CampaignUsage }) {
+  const groups = budgetGroups(limits, usage);
+  if (groups.length === 0) return null;
+  return (
+    <ul aria-label="Limits and usage" className="space-y-4">
+      {groups.map((group) => (
         <li key={group.key} className="grid gap-x-4 gap-y-2 sm:grid-cols-[7rem_minmax(0,1fr)]">
           <span className="font-mono text-xs break-all text-muted-foreground">{group.scope}</span>
           <dl className="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
-            {group.limits.map((limit) => (
-              <Meter key={limit.budget} limit={limit} />
-            ))}
+            {group.entries.map((entry) =>
+              entry.limit ? (
+                <Meter key={entry.budget} limit={entry.limit} />
+              ) : (
+                <UsageValue key={entry.budget} budget={entry.budget} used={entry.used} />
+              ),
+            )}
           </dl>
         </li>
       ))}
