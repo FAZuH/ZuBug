@@ -1,17 +1,31 @@
 #![allow(dead_code)]
-use rusqlite::{params, Connection};
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
 use std::net::TcpStream;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+use std::time::Instant;
+
+use rusqlite::params;
+use rusqlite::Connection;
+use serde_json::json;
+use serde_json::Value;
+use sha2::Digest;
+use sha2::Sha256;
 
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut h = Sha256::new();
@@ -214,6 +228,8 @@ pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
         .env("OPENCODE_CONFIG_DIR", home.join(".config/opencode"))
         .env("ZUBUG_DATA", "")
         .env("ZUBUG_CACHE", "")
+        .env("ZUBUG_SERVE_TOKEN_FILE", "")
+        .env("ZUBUG_ADMIN_TOKEN_FILE", "")
         .env("ZUBUG_WEB_SECURE_COOKIE", "")
         .env("USER", "tester")
         // Existing install tests never reach a real user systemd or service.
@@ -293,7 +309,12 @@ impl T {
     pub fn run_cwd(&self, args: &[&str], cwd: &Path, use_root: bool) -> (i32, String, String) {
         self.run_opts(args, use_root, Some(cwd), &[])
     }
-    pub fn run_cwd_direct(&self, args: &[&str], cwd: &Path, use_root: bool) -> (i32, String, String) {
+    pub fn run_cwd_direct(
+        &self,
+        args: &[&str],
+        cwd: &Path,
+        use_root: bool,
+    ) -> (i32, String, String) {
         self.run_opts_direct(args, use_root, Some(cwd), &[])
     }
 
@@ -979,10 +1000,19 @@ pub fn validate_json_schema(schema: &Value, value: &Value, path: &str) -> Result
 
 /// The bearer token every `Serve` accepts.
 pub const SERVE_TOKEN: &str = "test-serve-token-0123456789";
+/// The admin bearer token every `Serve` accepts on `/admin/mcp`.
+pub const ADMIN_TOKEN: &str = "test-admin-token-0123456789";
 
 pub fn write_token(dir: &Path, mode: u32) -> PathBuf {
     let path = dir.join("server-token");
     fs::write(&path, format!("{}\n", SERVE_TOKEN)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    path
+}
+
+pub fn write_admin_token(dir: &Path, mode: u32) -> PathBuf {
+    let path = dir.join("admin-token");
+    fs::write(&path, format!("{}\n", ADMIN_TOKEN)).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
     path
 }
@@ -1000,6 +1030,7 @@ impl Serve {
 
     pub fn start_env(t: &T, env: &[(&str, &str)]) -> Self {
         let token = write_token(&t.tmp, 0o600);
+        let admin_token = write_admin_token(&t.tmp, 0o600);
         let mut cmd = Command::new(zb_bin());
         cmd.args([
             "--root",
@@ -1011,6 +1042,8 @@ impl Serve {
             "0",
             "--token-file",
             &token.display().to_string(),
+            "--admin-token-file",
+            &admin_token.display().to_string(),
         ]);
         isolate_zb_env(&mut cmd, &t.home);
         cmd.envs(env.iter().copied());

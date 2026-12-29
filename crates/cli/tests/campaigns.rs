@@ -53,6 +53,7 @@ struct Serve {
 impl Serve {
     fn start(t: &T) -> Self {
         let token = write_token(&t.tmp);
+        let admin_token = write_admin_token(&t.tmp, 0o600);
         let mut cmd = Command::new(zb_bin());
         cmd.args([
             "--root",
@@ -64,6 +65,8 @@ impl Serve {
             "0",
             "--token-file",
             &token.display().to_string(),
+            "--admin-token-file",
+            &admin_token.display().to_string(),
         ]);
         isolate_zb_env(&mut cmd, &t.home);
         cmd.current_dir(&t.tmp)
@@ -2236,4 +2239,75 @@ fn machine_model_and_stop_routes_follow_the_contract() {
         json!({"id": "err-3", "reason": "model", "detail": "x".repeat(16 * 1024 + 1)});
     let response = web.plugin("POST", "/plugin/check-in", Some(&over));
     assert_eq!(response.status, 400, "{}", response.text());
+}
+
+#[test]
+fn fleet_cli_leaves_start_stop_resume_and_decide_requests() {
+    let t = T::new();
+    let web = Web::start(&t);
+    let check_in = web.plugin("POST", "/plugin/check-in", Some(&checkin_body(None)));
+    assert_eq!(check_in.status, 200, "{}", check_in.text());
+    t.zb_ok(&[
+        "fleet",
+        "set-budgets",
+        "--budgets",
+        r#"{"fleet": {}, "machines": {"hunt-box-1": {"subagents": {"limit": 5}}}}"#,
+    ]);
+
+    let created: Value = serde_json::from_str(&t.zb_ok(&[
+        "fleet",
+        "create-campaign",
+        "--instruction",
+        "Look at the export features.",
+        "--coordinator-machine",
+        "hunt-box-1",
+    ]))
+    .unwrap();
+    let id = created["id"].as_str().expect("campaign id").to_string();
+    let started: Value = serde_json::from_str(&t.zb_ok(&["fleet", "start-campaign", &id])).unwrap();
+    assert_eq!(started["status"], json!("running"));
+    let stopped: Value =
+        serde_json::from_str(&t.zb_ok(&["fleet", "stop-campaign", &id, "--mode", "warn"])).unwrap();
+    assert_eq!(stopped["status"], json!("stopped"));
+    let resumed: Value =
+        serde_json::from_str(&t.zb_ok(&["fleet", "resume-campaign", &id])).unwrap();
+    assert_eq!(resumed["status"], json!("running"));
+
+    let mut with_session = checkin_body(Some(&id));
+    with_session["sessions"] = json!([{
+        "session": "ses_a1",
+        "parent": null,
+        "role": "hunter",
+        "state": "running",
+        "counts": true,
+        "tokens": {"input": 1, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0}
+    }]);
+    let response = web.plugin("POST", "/plugin/check-in", Some(&with_session));
+    assert_eq!(response.status, 200, "{}", response.text());
+    let request = web.plugin(
+        "PUT",
+        "/plugin/requests/r-hunt-box-1-per_1",
+        Some(&permission_request(
+            &id,
+            "ses_a1",
+            "shell",
+            "curl https://app.example.com/export",
+            "Fetch the export file.",
+        )),
+    );
+    assert_eq!(request.status, 200, "{}", request.text());
+
+    let listing: Value =
+        serde_json::from_str(&t.zb_ok(&["fleet", "list-requests", "--status", "pending"])).unwrap();
+    assert_eq!(listing["total"], json!(1));
+    let decided: Value = serde_json::from_str(&t.zb_ok(&[
+        "fleet",
+        "decide-request",
+        "r-hunt-box-1-per_1",
+        "--decision",
+        "approve_campaign",
+    ]))
+    .unwrap();
+    assert_eq!(decided["status"], json!("decided"));
+    assert_eq!(decided["outcome"], json!("approved_campaign"));
 }

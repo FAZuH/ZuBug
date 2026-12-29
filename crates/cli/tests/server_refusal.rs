@@ -784,9 +784,17 @@ impl Server {
             std::os::unix::fs::PermissionsExt::from_mode(0o600),
         )
         .unwrap();
+        let admin_token_file = write_admin_token(&t.tmp, 0o600);
         let mut cmd = Command::new(zb_bin());
         cmd.args(["--root", &t.root.display().to_string(), "serve"]);
-        cmd.args(["--port", "0", "--token-file", token_file.to_str().unwrap()]);
+        cmd.args([
+            "--port",
+            "0",
+            "--token-file",
+            token_file.to_str().unwrap(),
+            "--admin-token-file",
+            admin_token_file.to_str().unwrap(),
+        ]);
         isolate_zb_env(&mut cmd, &t.home);
         let mut child = cmd
             .current_dir(cwd)
@@ -889,6 +897,18 @@ const REFUSED: &[&str] = &[
     "compliance set",
     "evidence check",
     "evidence package",
+    "fleet create-campaign",
+    "fleet decide-request",
+    "fleet get-budgets",
+    "fleet get-campaign",
+    "fleet list-campaigns",
+    "fleet list-machines",
+    "fleet list-requests",
+    "fleet resume-campaign",
+    "fleet set-budgets",
+    "fleet start-campaign",
+    "fleet stop-campaign",
+    "fleet update-machine",
     "finding artifact list",
     "finding artifact show",
     "finding attach",

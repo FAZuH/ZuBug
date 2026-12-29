@@ -19,6 +19,7 @@ HOME_DIR="$RUN/home"
 CONFIG_DIR="$RUN/config"
 CACHE_DIR="$RUN/cache"
 TOKEN="$RUN/serve-token"
+ADMIN_TOKEN="$RUN/admin-token"
 SERVE_LOG="$RUN/serve.log"
 EVIDENCE="$BASE/smoke-evidence"
 SMOKE_LOG="$BASE/smoke.log"
@@ -67,11 +68,12 @@ note "seeded store: $(grep -m1 '^platforms:' "$RUN/seed.log")"
 (
   umask 077
   python3 -c 'import secrets; print(secrets.token_hex(32))' >"$TOKEN"
+  python3 -c 'import secrets; print(secrets.token_hex(32))' >"$ADMIN_TOKEN"
 )
-chmod 600 "$TOKEN"
+chmod 600 "$TOKEN" "$ADMIN_TOKEN"
 TOKEN_VALUE="$(cat "$TOKEN")"
 
-"$ZB" serve --bind 127.0.0.1 --port 0 --token-file "$TOKEN" >"$SERVE_LOG" 2>&1 &
+"$ZB" serve --bind 127.0.0.1 --port 0 --token-file "$TOKEN" --admin-token-file "$ADMIN_TOKEN" >"$SERVE_LOG" 2>&1 &
 SERVE_PID=$!
 
 cleanup() {

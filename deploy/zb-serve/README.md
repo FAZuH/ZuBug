@@ -29,7 +29,7 @@ serves only `/mcp` and `/healthz`) and MCP calls fail with `fetch failed`; with
 the proxy but no `login-browser`, `/login-browser/` answers `502`.
 
 The `zb-serve` container runs one command, `zb serve`, serving the web UI (`/`), the
-web API (`/api/*`), MCP (`/mcp`), record files (`/files/*`), plugin routes
+web API (`/api/*`), MCP (`/mcp`), admin MCP (`/admin/mcp`), record files (`/files/*`), plugin routes
 (`/plugin/*`) and git smart-HTTP routes (`/git/*`) on a single listener. The
 image has `ffmpeg` for the video check. The defaults keep the historical single-volume layout under
 `/data`, and every runtime path is environment-driven so a deployment can
@@ -41,7 +41,8 @@ The image entrypoint is equivalent to:
     zb serve --root "${ZUBUG_DATA:-/data}" \
       --bind "${ZUBUG_SERVE_BIND:-0.0.0.0}" \
       --port "${ZUBUG_SERVE_PORT:-7700}" \
-      --token-file "${ZUBUG_SERVE_TOKEN_FILE:-${ZUBUG_DATA:-/data}/serve-token}"
+      --token-file "${ZUBUG_SERVE_TOKEN_FILE:-${ZUBUG_DATA:-/data}/serve-token}" \
+      --admin-token-file "${ZUBUG_ADMIN_TOKEN_FILE:-${ZUBUG_DATA:-/data}/admin-token}"
 
 ## Runtime paths
 
@@ -53,6 +54,7 @@ The image entrypoint is equivalent to:
 | Web auth database | `<web state dir>/auth.db` (accounts, sessions, assignments); web state dir is `ZUBUG_WEB_DATA_DIR` > store root | `/data/auth.db` |
 | Web snapshot fallback | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `/data/web-snapshot.db` |
 | MCP serve token file | `--token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `server.token_file` | `/data/serve-token` (entrypoint passes `--token-file`) |
+| Admin MCP token file | `--admin-token-file` > `ZUBUG_ADMIN_TOKEN_FILE` > `server.admin_token_file` | `/data/admin-token` (entrypoint passes `--admin-token-file`) |
 | Server Discord webhook file | `server.webhook_file` > `ZUBUG_SERVE_WEBHOOK_FILE` > `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` when present | none when absent (`/data/.config/zubug/secrets/discord/notify.key` when present) |
 | Install bin dir (not used by this image) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | n/a |
 
@@ -62,7 +64,7 @@ drive the container listener. The image sets `HOME=/data`, so relocating
 `ZUBUG_CONFIG_DIR`/`XDG_CONFIG_HOME` and `ZUBUG_CACHE`/`XDG_CACHE_HOME` too (or
 use the Compose variables below). Empty values fall back to the next source.
 In the Rust resolver a whitespace-only value also counts as unset. For the
-`zb_core::dirs` roots above and the serve token file, a non-empty value is kept
+`zb_core::dirs` roots above and the serve and admin token files, a non-empty value is kept
 untrimmed (no surrounding-whitespace trim); the TypeScript plugin helpers trim
 values before testing. The server Discord webhook sources are trimmed before
 use: `server.webhook_file` and `ZUBUG_SERVE_WEBHOOK_FILE` expand a leading `~`,
@@ -90,6 +92,7 @@ regardless of the host shell:
 | `ZB_SERVE_SNAPSHOT` | `ZUBUG_SNAPSHOT` | empty (`/data/web-snapshot.db` via the store root default; `<web state dir>/snapshot.db` when `ZB_SERVE_WEB_DATA_DIR` is set) |
 | `ZB_SERVE_SECURE_COOKIE` | `ZUBUG_WEB_SECURE_COOKIE` | empty; `1` marks the web login cookie `Secure` |
 | `ZB_SERVE_TOKEN_FILE` | `ZUBUG_SERVE_TOKEN_FILE` | empty (`${ZUBUG_DATA}/serve-token` via the entrypoint) |
+| `ZB_SERVE_ADMIN_TOKEN_FILE` | `ZUBUG_ADMIN_TOKEN_FILE` | empty (`${ZUBUG_DATA}/admin-token` via the entrypoint) |
 | `ZB_SERVE_PORT` | `ZUBUG_SERVE_PORT` | `7700` (published port, and the port `proxy` and `zb-serve` listen on) |
 | `ZB_SERVE_CONTAINER_BIND` | `ZUBUG_SERVE_BIND` | `0.0.0.0` (container listener bind) |
 | `ZB_SERVE_OPTMEM_VERSION` | n/a (optmem build arg) | `v0.1.1` |
@@ -120,7 +123,7 @@ the published host port is `${ZB_SERVE_BIND:-127.0.0.1}:${ZB_SERVE_PORT:-7700}`.
 The named volume `data` is mounted at `ZUBUG_DATA`
 (`${ZB_SERVE_DATA:-/data}`). The healthcheck computes the token path and port
 from `ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_DATA` and `ZUBUG_SERVE_PORT`, so overrides
-work without editing the healthcheck. If `ZB_SERVE_DATA` is moved to a path
+work without editing the healthcheck; the admin token path is passed the same way. If `ZB_SERVE_DATA` is moved to a path
 outside `/data`, pre-create that directory (or seed the volume there) owned by
 the container user `10001:10001`; the image only creates and chowns `/data`.
 `ZB_SERVE_CONTAINER_BIND` has to stay `0.0.0.0`: on loopback the proxy cannot
@@ -360,29 +363,31 @@ described in [OptMem memory service](#optmem-memory-service).
 
 ## Seed the volume (first start)
 
-The paths below use the defaults (`ZUBUG_DATA=/data`, token at
-`/data/serve-token`). If you set `ZB_SERVE_*` relocation variables in Compose,
-create/seed the corresponding paths instead and make sure the token file
-passed via `ZUBUG_SERVE_TOKEN_FILE` (or `${ZUBUG_DATA}/serve-token` by default)
-exists.
+The paths below use the defaults (`ZUBUG_DATA=/data`, serve token at
+`/data/serve-token`, admin token at `/data/admin-token`). If you set
+`ZB_SERVE_*` relocation variables in Compose, create/seed the corresponding
+paths instead and make sure the token files passed via
+`ZUBUG_SERVE_TOKEN_FILE` / `ZUBUG_ADMIN_TOKEN_FILE` (or
+`${ZUBUG_DATA}/serve-token` and `${ZUBUG_DATA}/admin-token` by default) exist.
 
 Stop the previous writer first: only one process may own the store (SQLite
 WAL needs local filesystem semantics). Then copy an initialised store and
-a token file into the volume before first start:
+both token files into the volume before first start:
 
 1. Initialise a store somewhere (`zb init`, import your records), or copy
    an existing store root. The volume root must contain `store.db`.
-2. Create the token file with 32 random bytes hex-encoded, mode 0600:
+2. Create both token files with 32 random bytes hex-encoded, mode 0600:
 
        openssl rand -hex 32 > serve-token && chmod 600 serve-token
+       openssl rand -hex 32 > admin-token && chmod 600 admin-token
 
-3. Create the volume and copy both files in, owned by the container
-   user (uid 10001), with a throwaway container:
+3. Create the volume and copy the store and both token files in, owned by
+   the container user (uid 10001), with a throwaway container:
 
        docker volume create zb-serve_data
        docker run --rm -v zb-serve_data:/data -v "$PWD/seed":/seed:ro \
          --user root --entrypoint sh zb-serve:${ZB_SERVE_IMAGE_TAG:-dev} -c \
-         'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && chmod 600 /data/serve-token && chown -R 10001:10001 /data'
+         'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && cp /seed/admin-token /data/admin-token && chmod 600 /data/serve-token /data/admin-token && chown -R 10001:10001 /data'
 
    For a relocated `ZUBUG_DATA`, mount the volume at that target (Compose
    does this automatically via `data:${ZB_SERVE_DATA:-/data}`) and adjust the
@@ -410,7 +415,8 @@ a token file into the volume before first start:
 
 The volume persists across container recreation: store.db, auth.db (accounts,
 password hashes, sessions and assignments, in `ZUBUG_WEB_DATA_DIR` or the store
-root), the web snapshot (if taken), and a rotated serve-token all survive.
+root), the web snapshot (if taken), a rotated serve-token and the admin token
+all survive.
 
 ## Web accounts
 
@@ -880,8 +886,8 @@ frees the port. The `board-data` volume stays; `huntbrowser`,
 `huntbrowser-relay` and `egress-proxy` keep no data.
 
 Stop the container (`docker compose down`, keep the volume) and restart
-the previous `zb serve` with the same root and token file (and any
-relocated `ZUBUG_WEB_DATA_DIR`/`ZUBUG_SNAPSHOT`/config/cache env). The
+the previous `zb serve` with the same root and serve/admin token files (and any
+relocated `ZUBUG_WEB_DATA_DIR`/`ZUBUG_SNAPSHOT`/`ZUBUG_ADMIN_TOKEN_FILE`/config/cache env). The
 previous binary reads the same store. The newer binary migrates `auth.db` to
 accounts: the old password moves to `admin`, old sessions are deleted, and the
 legacy `credential` row keeps a copy of the admin password, so the previous
@@ -893,7 +899,8 @@ binary ignores.
 ## Contract
 
 - Listener defaults to port 7700 (`ZUBUG_SERVE_PORT`) and bind `0.0.0.0`
-  (`ZUBUG_SERVE_BIND`); `/` web UI, `/mcp` MCP, `/api/*` web API, `/files/*`
+  (`ZUBUG_SERVE_BIND`); `/` web UI, `/mcp` MCP, `/admin/mcp` admin MCP
+  (separate bearer token), `/api/*` web API, `/files/*`
   record files, `/plugin/*` plugin routes (bearer token; unhealthy machines
   free their slots, joined ones still receive campaign/stop with assignment
   null, and a slot refusal names `unhealthy`, with `stopped` winning if a stop
@@ -903,8 +910,9 @@ binary ignores.
 - Named volume `data` mounted at `ZUBUG_DATA` (default `/data`; set
   `ZB_SERVE_DATA` in Compose) holds store.db, auth.db (default; accounts,
   sessions and assignments, relocatable via `ZUBUG_WEB_DATA_DIR` /
-  `ZB_SERVE_WEB_DATA_DIR`) and serve-token (default;
-  relocatable via `ZUBUG_SERVE_TOKEN_FILE` / `ZB_SERVE_TOKEN_FILE`).
+  `ZB_SERVE_WEB_DATA_DIR`), serve-token (default; relocatable via
+  `ZUBUG_SERVE_TOKEN_FILE` / `ZB_SERVE_TOKEN_FILE`) and admin-token (default;
+  relocatable via `ZUBUG_ADMIN_TOKEN_FILE` / `ZB_SERVE_ADMIN_TOKEN_FILE`).
 - Named volume `board-data` mounted at `/data` in `board`.
 - When the `optmem` profile is enabled: named volume `optmem-data` mounted at
   `/data` in `optmem`; token file `/data/optmem-mcp-token` (roles `agent`,

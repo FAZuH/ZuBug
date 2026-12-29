@@ -64,6 +64,7 @@ impl ToolExecutor for Recorder {
 fn all() -> Scope {
     let mut scope = Scope::new(Some("all"), false).unwrap();
     scope.video = true;
+    scope.sets.push(Toolset::Fleet);
     scope
 }
 
@@ -484,6 +485,74 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             json!({"agent": "a", "ack": 3}),
             vec!["agent events --agent a --ack 3 --json"],
         ),
+        (
+            "list_machines",
+            json!({"limit": 10, "offset": 2}),
+            vec!["fleet list-machines --limit 10 --offset 2"],
+        ),
+        (
+            "update_machine",
+            json!({
+                "name": "box",
+                "model": "{\"providerID\":\"p\",\"id\":\"m\"}",
+                "auto_accept": true,
+                "excluded": false,
+                "resume": true,
+            }),
+            vec!["fleet update-machine box --model {\"providerID\":\"p\",\"id\":\"m\"} --auto-accept true --excluded false --resume true"],
+        ),
+        ("get_budgets", json!({}), vec!["fleet get-budgets"]),
+        (
+            "set_budgets",
+            json!({"budgets": "{\"time_seconds\":3600}"}),
+            vec!["fleet set-budgets --budgets {\"time_seconds\":3600}"],
+        ),
+        (
+            "list_campaigns",
+            json!({"limit": 5}),
+            vec!["fleet list-campaigns --limit 5"],
+        ),
+        (
+            "get_campaign",
+            json!({"id": "c-1"}),
+            vec!["fleet get-campaign c-1"],
+        ),
+        (
+            "create_campaign",
+            json!({
+                "instruction": "find bugs",
+                "programs": ["a/b"],
+                "targets": ["api.example"],
+                "coordinator_machine": "box",
+                "permission_timeout_minutes": 30,
+            }),
+            vec!["fleet create-campaign --programs a/b --instruction find bugs --targets api.example --coordinator-machine box --permission-timeout-minutes 30"],
+        ),
+        (
+            "start_campaign",
+            json!({"id": "c-1"}),
+            vec!["fleet start-campaign c-1"],
+        ),
+        (
+            "stop_campaign",
+            json!({"id": "c-1", "mode": "soft"}),
+            vec!["fleet stop-campaign c-1 --mode soft"],
+        ),
+        (
+            "resume_campaign",
+            json!({"id": "c-1"}),
+            vec!["fleet resume-campaign c-1"],
+        ),
+        (
+            "list_requests",
+            json!({"status": "decided", "limit": 10, "offset": 1}),
+            vec!["fleet list-requests --status decided --limit 10 --offset 1"],
+        ),
+        (
+            "decide_request",
+            json!({"id": "r-1", "decision": "answer", "message": "m", "answers": "[[\"a\"]]"}),
+            vec!["fleet decide-request r-1 --decision answer --message m --answers [[\"a\"]]"],
+        ),
     ]
 }
 
@@ -813,13 +882,22 @@ fn the_default_set_is_small_and_toolsets_are_exact() {
     let programs = listed(&Scope::from_query("toolsets=programs").unwrap());
     assert_eq!(
         programs,
-        ["save_snapshot", "fetch_snapshot", "add_program", "update_program"]
+        [
+            "save_snapshot",
+            "fetch_snapshot",
+            "add_program",
+            "update_program"
+        ]
     );
     let admin = listed(&Scope::from_query("toolsets=admin").unwrap());
     for tool in ["add_program", "update_program"] {
         assert!(admin.contains(&tool.to_string()), "admin has {}", tool);
     }
-    assert_eq!(listed(&all()).len(), 51);
+    assert_eq!(listed(&all()).len(), 63);
+    assert_eq!(
+        listed(&Scope::from_query("toolsets=all").unwrap()).len(),
+        51
+    );
 }
 
 #[test]
@@ -913,7 +991,8 @@ fn every_tool_is_named_described_and_annotated() {
             [
                 "add", "attach", "check", "commit", "create", "delete", "fetch", "get", "list",
                 "package", "plan", "poll", "pull", "read", "record", "register", "render",
-                "report", "review", "run", "save", "score", "search", "set", "update",
+                "decide", "report", "resume", "review", "run", "save", "score", "search", "set",
+                "start", "stop", "update",
             ]
             .contains(&verb),
             "{} is not verb_noun",
@@ -1257,8 +1336,7 @@ fn snapshot_bodies_are_sent_on_stdin_and_not_capped_by_one_argument() {
             "payloadB64": zb_core::snapshots::base64_encode(raw.as_bytes()),
         }
     });
-    let result =
-        handle_call(Some(&params), None, &executor, &all(), Transport::Http).unwrap();
+    let result = handle_call(Some(&params), None, &executor, &all(), Transport::Http).unwrap();
     assert_eq!(result["isError"], json!(false), "{}", result);
     let argv = executor.argv();
     assert_eq!(
@@ -1284,8 +1362,7 @@ fn snapshot_bodies_are_sent_on_stdin_and_not_capped_by_one_argument() {
             "file": "/home/someone/page.json",
         }
     });
-    let result =
-        handle_call(Some(&direct), None, &executor, &all(), Transport::Http).unwrap();
+    let result = handle_call(Some(&direct), None, &executor, &all(), Transport::Http).unwrap();
     assert_eq!(result["isError"], json!(true));
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("zb mcp proxy"), "{}", text);
@@ -1353,8 +1430,14 @@ fn snapshot_capture_file_is_confined_and_read_on_the_client() {
             "file": capture.to_str().unwrap(),
         }
     });
-    let result =
-        handle_call(Some(&params), Some(root), &executor, &all(), Transport::Stdio).unwrap();
+    let result = handle_call(
+        Some(&params),
+        Some(root),
+        &executor,
+        &all(),
+        Transport::Stdio,
+    )
+    .unwrap();
     assert_eq!(result["isError"], json!(false), "{}", result);
     assert_eq!(executor.argv().len(), 1);
     assert!(
@@ -1379,8 +1462,14 @@ fn snapshot_capture_file_is_confined_and_read_on_the_client() {
             "file": outside.to_str().unwrap(),
         }
     });
-    let result =
-        handle_call(Some(&escaped), Some(root), &executor, &all(), Transport::Stdio).unwrap();
+    let result = handle_call(
+        Some(&escaped),
+        Some(root),
+        &executor,
+        &all(),
+        Transport::Stdio,
+    )
+    .unwrap();
     assert_eq!(result["isError"], json!(true));
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("outside the allowed"), "{}", text);

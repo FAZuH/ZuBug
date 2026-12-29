@@ -1,10 +1,13 @@
-use serde_json::{json, Value};
+use serde_json::json;
+use serde_json::Value;
 
 mod ops;
 mod shape;
 mod tools;
 
-pub use tools::{is_write_tool, Scope, Toolset};
+pub use tools::is_write_tool;
+pub use tools::Scope;
+pub use tools::Toolset;
 
 pub const CLI_LEAVES: &[&[&str]] = &[
     &["init"],
@@ -106,6 +109,18 @@ pub const CLI_LEAVES: &[&[&str]] = &[
     &["gc", "registry", "list"],
     &["agent", "status"],
     &["agent", "events"],
+    &["fleet", "list-machines"],
+    &["fleet", "update-machine"],
+    &["fleet", "get-budgets"],
+    &["fleet", "set-budgets"],
+    &["fleet", "list-campaigns"],
+    &["fleet", "get-campaign"],
+    &["fleet", "create-campaign"],
+    &["fleet", "start-campaign"],
+    &["fleet", "stop-campaign"],
+    &["fleet", "resume-campaign"],
+    &["fleet", "list-requests"],
+    &["fleet", "decide-request"],
     &["file", "pull"],
     &["file", "push"],
     &["file", "status"],

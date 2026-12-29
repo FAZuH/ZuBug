@@ -3642,8 +3642,8 @@ impl ZbServeApp {
 
 pub struct ZbServeHost;
 
-/// `zb serve` on loopback over `root`: the process, its port and its token,
-/// which is also in `<trial>/server-token`.
+/// `zb serve` on loopback over `root`: the process, its port and its tokens,
+/// which are also in `<trial>/server-token` and `<trial>/admin-token`.
 fn start_serve(
     zb: &Path,
     root: &Path,
@@ -3653,12 +3653,14 @@ fn start_serve(
     use std::process::Stdio;
     use std::time::{Duration, Instant};
     let token_path = trial.join("server-token");
+    let admin_token_path = trial.join("admin-token");
     let token = format!("serve-model-token-{}", std::process::id());
-    std::fs::write(&token_path, format!("{token}\n"))
-        .map_err(|e| Failure::assert("open", format!("write {}: {e}", token_path.display())))?;
-    {
+    let admin_token = format!("admin-model-token-{}", std::process::id());
+    for (path, value) in [(&token_path, &token), (&admin_token_path, &admin_token)] {
+        std::fs::write(path, format!("{value}\n"))
+            .map_err(|e| Failure::assert("open", format!("write {}: {e}", path.display())))?;
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600))
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| Failure::assert("open", format!("chmod token: {e}")))?;
     }
     let log_path = trial.join("serve.log");
@@ -3675,7 +3677,9 @@ fn start_serve(
             "0",
             "--token-file",
         ])
-        .arg(&token_path);
+        .arg(&token_path)
+        .arg("--admin-token-file")
+        .arg(&admin_token_path);
     isolate_zb_env(&mut cmd, home);
     let mut child = cmd
         .current_dir(trial)

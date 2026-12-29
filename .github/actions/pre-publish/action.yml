@@ -96,17 +96,18 @@ runs:
           echo "::error::extracted zb sha256 $EXTRACTED_SHA256 != gate sha256 $EXPECTED_ZB_SHA256"
           exit 1
         fi
-        # Seed a throwaway store, then copy store.db and a fresh 0600
-        # token into a throwaway volume (deploy README pattern).
+        # Seed a throwaway store, then copy store.db and fresh 0600
+        # serve/admin tokens into a throwaway volume (deploy README pattern).
         "$ZB_BIN" --root "$STORE_DIR" init >/dev/null
         "$ZB_BIN" --root "$STORE_DIR" doctor
         openssl rand -hex 32 > "$SEED_DIR/serve-token"
-        chmod 600 "$SEED_DIR/serve-token"
+        openssl rand -hex 32 > "$SEED_DIR/admin-token"
+        chmod 600 "$SEED_DIR/serve-token" "$SEED_DIR/admin-token"
         cp "$STORE_DIR/store.db" "$SEED_DIR/store.db"
         docker volume create "$VOLUME_NAME" >/dev/null
         docker run --rm -v "$VOLUME_NAME:/data" -v "$SEED_DIR:/seed:ro" \
           --user root --entrypoint sh "$IMAGE" -c \
-          'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && chmod 600 /data/serve-token && chown -R 10001:10001 /data'
+          'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && cp /seed/admin-token /data/admin-token && chmod 600 /data/serve-token /data/admin-token && chown -R 10001:10001 /data'
         docker run -d --name "$CONTAINER_NAME" -v "$VOLUME_NAME:/data" -p 127.0.0.1::7700 "$IMAGE" >/dev/null
         PORT=""
         for _ in $(seq 1 50); do

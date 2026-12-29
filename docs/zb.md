@@ -136,6 +136,7 @@ the plugins mirror the same chains where they resolve paths in TypeScript.
 | Web state dir (`auth.db`: accounts, sessions, assignments, token resets) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
 | Web snapshot file (read-only fallback) | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `<store>/web-snapshot.db` |
 | Server token file | `zb serve --token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `config.json` `server.token_file` | required (no implicit path) |
+| Admin token file | `zb serve --admin-token-file` > `ZUBUG_ADMIN_TOKEN_FILE` > `config.json` `server.admin_token_file` | required (no implicit path) |
 | Server Discord webhook file | `config.json` `server.webhook_file` > `ZUBUG_SERVE_WEBHOOK_FILE` > `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` when present | none (no Discord message) |
 | Install bin dir (`zb` symlink) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | `~/.local/bin` |
 | Plugin project config dir (`plugin.json`, `config.env`, `token`) | `ZUBUG_PROJECT_CONFIG_DIR` > `<project>/.opencode/zubug` | `<project>/.opencode/zubug` |
@@ -1496,10 +1497,10 @@ is not safe on a network mount); remote clients speak to the HTTP endpoint
 instead of mounting the store.
 
 ```bash
-zb serve --bind 127.0.0.1 --port 8765 --token-file ~/.config/zubug/server-token
-ZUBUG_SERVE_TOKEN_FILE=~/.config/zubug/server-token zb serve
-zb serve                      # server.bind / server.port / server.token_file from config.json
-zb config set server.bind=127.0.0.1 server.port=8765 server.token_file=~/.config/zubug/server-token
+zb serve --bind 127.0.0.1 --port 8765 --token-file ~/.config/zubug/server-token --admin-token-file ~/.config/zubug/admin-token
+ZUBUG_SERVE_TOKEN_FILE=~/.config/zubug/server-token ZUBUG_ADMIN_TOKEN_FILE=~/.config/zubug/admin-token zb serve
+zb serve                      # server.bind / server.port / server.token_file / server.admin_token_file from config.json
+zb config set server.bind=127.0.0.1 server.port=8765 server.token_file=~/.config/zubug/server-token server.admin_token_file=~/.config/zubug/admin-token
 zb config set server.origin=https://hunt-host.example/zb   # public origin + optional path prefix
 zb config set server.webhook_file=~/.config/zubug/secrets/discord/notify.key
 ```
@@ -1516,6 +1517,13 @@ program's event log (keepalive comments between events), with a
 bounded replay ring for `Last-Event-ID` resumes. The store is pinned by
 the server process (`--root` or the usual resolution), and each tool call
 still runs the real `zb` CLI as a child.
+
+`/admin/mcp` is the separate admin endpoint: `POST`, `GET` and `DELETE`
+behave like `/mcp` (same JSON-RPC dispatch, SSE stream and in-memory
+session handling), but it accepts only the admin bearer token and serves
+only the `fleet` toolset. Its query string is ignored: `?toolsets=` cannot
+narrow or widen it. `/admin/mcp/*` is reserved and answers `404`; other
+paths do not fall through to the web UI.
 
 `/files/` moves the files of a record between machines; `<kind>` is `finding`,
 `hunt` or `program`, `<ref>` is any ref of an existing record, and `<path>` is
@@ -1569,18 +1577,26 @@ when relative, and must be inside it. Over stdio it is any file the server can
 read. `set_poc` also takes `sections` and `checklist`, and `set_video` takes
 `script`, as JSON text. One value holds at most 131071 bytes.
 
-The MCP, file, git and plugin (`/plugin/*`) routes require the same bearer
-token, including on loopback; there is no unauthenticated MCP endpoint and no
-separate MCP OAuth layer. Plugin routes do not accept the web session cookie. Git routes also accept the token as the password of a Basic
+The MCP (`/mcp`), file, git and plugin (`/plugin/*`) routes require the
+serve bearer token, including on loopback; there is no unauthenticated MCP
+endpoint and no separate MCP OAuth layer. Plugin routes do not accept the web
+session cookie. Git routes also accept the token as the password of a Basic
 credential (any username), because git clients cannot send a Bearer
 header without extra configuration; their 401 advertises
-`Basic realm="zb"`. The token file path is `--token-file`, then
+`Basic realm="zb"`. `/admin/mcp` requires the separate admin bearer token;
+it refuses the serve token, and `/mcp` refuses the admin token.
+`/api/auth/check` accepts only the serve token. The serve token file path is
+`--token-file`, then
 `ZUBUG_SERVE_TOKEN_FILE`, then `server.token_file` in `config.json`; an
 empty or whitespace-only `ZUBUG_SERVE_TOKEN_FILE` falls back to
 `server.token_file`, and a non-empty value is kept untrimmed like the other
-Rust resolver overrides. The token value itself is never argv or config. That
-file must be mode
-`0600` (group/other bits are refused), and it is never logged.
+Rust resolver overrides. The admin token file path is `--admin-token-file`,
+then `ZUBUG_ADMIN_TOKEN_FILE`, then `server.admin_token_file` in
+`config.json`, with the same empty/whitespace fallback and untrimmed
+handling. Both are required at startup (neither is generated) and their
+values must differ, the token values themselves are never argv or config, and
+each file must be mode `0600` (group/other bits are refused) and is never
+logged.
 A missing or wrong token is a `401`, with an empty body on `/mcp` and git
 routes and a JSON error on `/files/` and `/plugin/*`. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:
@@ -2456,13 +2472,15 @@ matching `zb` leaves. `tools/list` carries every schema.
 | `admin` | `add_platform`, `add_vendor`, `add_program`, `update_vendor`, `update_program`, `set_config`, `run_doctor`, `get_config`, `get_workspace`, `get_auth_status`, `pull_wiki`, `delete_wiki_note` |
 | `programs` | `add_program`, `update_program` (also in `admin`) plus `save_snapshot`, `fetch_snapshot` (program page snapshots) |
 | `presence` | `report_presence`, `poll_events` (called by the ZuBug plugin) |
+| `fleet` | `list_machines`, `update_machine`, `get_budgets`, `set_budgets`, `list_campaigns`, `get_campaign`, `create_campaign`, `start_campaign`, `stop_campaign`, `resume_campaign`, `list_requests`, `decide_request` (only on `/admin/mcp`) |
 
 A connection gets `default` unless it names others: `--toolsets LIST` or
 `ZB_MCP_TOOLSETS` on stdio, `?toolsets=` over HTTP (comma-separated, or
 `all`; naming sets drops `default`). `--read-only`, `ZB_MCP_READ_ONLY=true` or
 `?read_only=true` keeps only the tools with `readOnlyHint: true`. An unknown
 toolset or query parameter is an error. A tool outside the connection's scope
-is neither listed nor callable. `initialize` returns `instructions` that name
+is neither listed nor callable. `fleet` is not part of `all` and is refused
+on stdio and `/mcp`; `/admin/mcp` always serves exactly `fleet` (12 tools). `initialize` returns `instructions` that name
 only listed tools. `check_finding` offers `check: "video"` only where
 `ffmpeg` and `ffprobe` are on `PATH`.
 

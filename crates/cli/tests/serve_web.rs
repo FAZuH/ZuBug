@@ -1,15 +1,24 @@
-
 mod common;
-use common::*;
-use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+use std::time::Instant;
+
+use common::*;
+use serde_json::json;
+use serde_json::Value;
 
 const TOKEN: &str = "serve-web-test-token-0123456789";
 const PASSWORD: &str = "correct horse battery staple";
@@ -36,6 +45,7 @@ impl Serve {
 
     fn start_with_env(t: &T, extra: &[(&str, &str)]) -> Self {
         let token = write_token(&t.tmp);
+        let admin_token = write_admin_token(&t.tmp, 0o600);
         let mut cmd = Command::new(zb_bin());
         cmd.args([
             "--root",
@@ -47,6 +57,8 @@ impl Serve {
             "0",
             "--token-file",
             &token.display().to_string(),
+            "--admin-token-file",
+            &admin_token.display().to_string(),
         ]);
         isolate_zb_env(&mut cmd, &t.home);
         cmd.current_dir(&t.tmp)
@@ -107,7 +119,10 @@ impl Serve {
             if let Ok(Some(_)) = self.child.try_wait() {
                 return;
             }
-            assert!(Instant::now() < deadline, "serve did not exit after SIGTERM");
+            assert!(
+                Instant::now() < deadline,
+                "serve did not exit after SIGTERM"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -235,9 +250,8 @@ fn post_json(port: u16, path: &str, cookie: Option<&str>, value: &Value) -> Http
 }
 
 fn mcp_session_cache() -> &'static Mutex<std::collections::HashMap<(u16, String), String>> {
-    static CACHE: std::sync::OnceLock<
-        Mutex<std::collections::HashMap<(u16, String), String>>,
-    > = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<(u16, String), String>>> =
+        std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -268,7 +282,10 @@ fn mcp_raw(port: u16, token: &str, method: &str, session: Option<&str>) -> HttpR
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
         .to_string()
         .into_bytes();
-    let mut headers = vec![("Content-Type", "application/json"), ("Authorization", auth.as_str())];
+    let mut headers = vec![
+        ("Content-Type", "application/json"),
+        ("Authorization", auth.as_str()),
+    ];
     if let Some(sid) = session {
         headers.push(("Mcp-Session-Id", sid));
     }
@@ -289,7 +306,12 @@ fn mcp(port: u16, token: &str, method: &str) -> HttpResponse {
 }
 
 fn setup_session(port: u16) -> String {
-    let resp = post_json(port, "/api/auth/setup", None, &json!({"password": PASSWORD}));
+    let resp = post_json(
+        port,
+        "/api/auth/setup",
+        None,
+        &json!({"password": PASSWORD}),
+    );
     assert_eq!(resp.status, 200, "setup: {}", resp.text());
     resp.session_cookie()
 }
@@ -366,7 +388,12 @@ fn setup_login_data_logout_flow() {
     t.init();
     let server = Serve::start(&t);
 
-    let short = post_json(server.port, "/api/auth/setup", None, &json!({"password": "short"}));
+    let short = post_json(
+        server.port,
+        "/api/auth/setup",
+        None,
+        &json!({"password": "short"}),
+    );
     assert_eq!(short.status, 400, "{}", short.text());
 
     let setup = post_json(
@@ -381,7 +408,11 @@ fn setup_login_data_logout_flow() {
     assert!(cookie_header.contains("HttpOnly"), "{}", cookie_header);
     assert!(cookie_header.contains("SameSite=Lax"), "{}", cookie_header);
     assert!(cookie_header.contains("Path=/"), "{}", cookie_header);
-    assert!(cookie_header.contains("Max-Age=604800"), "{}", cookie_header);
+    assert!(
+        cookie_header.contains("Max-Age=604800"),
+        "{}",
+        cookie_header
+    );
     let cookie = setup.session_cookie();
 
     // Setup runs exactly once, with or without a session.
@@ -423,7 +454,10 @@ fn setup_login_data_logout_flow() {
 
     let logout = post_json(server.port, "/api/auth/logout", Some(&cookie), &json!({}));
     assert_eq!(logout.status, 200, "{}", logout.text());
-    let clear = logout.header("set-cookie").expect("clear cookie").to_string();
+    let clear = logout
+        .header("set-cookie")
+        .expect("clear cookie")
+        .to_string();
     assert!(clear.contains("Max-Age=0"), "{}", clear);
     let revoked = get(server.port, "/api/stats", Some(&cookie));
     assert_eq!(revoked.status, 401, "logout revokes the session");
@@ -498,11 +532,19 @@ fn token_reset_rotates_bearer_and_rewrites_token_file() {
     fs::remove_file(&server.token_path).unwrap();
     assert!(!server.token_path.exists());
 
-    let reset = post_json(server.port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+    let reset = post_json(
+        server.port,
+        "/api/settings/mcp-token",
+        Some(&cookie),
+        &json!({}),
+    );
     assert_eq!(reset.status, 200, "{}", reset.text());
     let cache = reset.header("cache-control").unwrap_or("").to_string();
     assert!(cache.contains("no-store"), "{}", cache);
-    let new_token = reset.json()["token"].as_str().expect("token field").to_string();
+    let new_token = reset.json()["token"]
+        .as_str()
+        .expect("token field")
+        .to_string();
     assert_eq!(new_token.len(), 64, "32 random bytes hex");
     assert!(
         new_token.chars().all(|c| c.is_ascii_hexdigit()),
@@ -526,7 +568,9 @@ fn token_reset_rotates_bearer_and_rewrites_token_file() {
     let list = mcp(server.port, &new_token, "tools/list");
     assert_eq!(list.status, 200);
     let list_body = list.json();
-    let tools = list_body["result"]["tools"].as_array().expect("tools array");
+    let tools = list_body["result"]["tools"]
+        .as_array()
+        .expect("tools array");
     assert_eq!(tools.len(), 21, "tool count unchanged");
 }
 
@@ -548,8 +592,10 @@ fn session_survives_restart_within_expiry() {
 
 #[test]
 fn concurrent_token_resets_settle_to_the_token_file() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Barrier, Mutex};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::Barrier;
+    use std::sync::Mutex;
 
     let t = T::new();
     t.init();
@@ -588,8 +634,7 @@ fn concurrent_token_resets_settle_to_the_token_file() {
         resetters.push(std::thread::spawn(move || {
             gate.wait();
             for _ in 0..10 {
-                let resp =
-                    post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                let resp = post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
                 assert_eq!(resp.status, 200, "reset: {}", resp.text());
                 let token = resp.json()["token"].as_str().unwrap().to_string();
                 collected.lock().unwrap().push(token);
@@ -615,7 +660,8 @@ fn concurrent_token_resets_settle_to_the_token_file() {
     );
     let final_resp = mcp(server.port, file_token, "initialize");
     assert_eq!(
-        final_resp.status, 200,
+        final_resp.status,
+        200,
         "token in file validates after resets settle: {}",
         final_resp.text()
     );
@@ -629,7 +675,8 @@ fn concurrent_token_resets_settle_to_the_token_file() {
 
 #[test]
 fn session_logged_out_concurrently_never_validates_after() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
 
     let t = T::new();
     t.init();
@@ -679,7 +726,8 @@ fn session_logged_out_concurrently_never_validates_after() {
 
 #[test]
 fn reset_stress_rounds_settle_to_the_token_file() {
-    use std::sync::{Barrier, Mutex};
+    use std::sync::Barrier;
+    use std::sync::Mutex;
 
     let t = T::new();
     t.init();
@@ -722,7 +770,10 @@ fn reset_stress_rounds_settle_to_the_token_file() {
         if let Some(prev) = &previous_file_token {
             if prev != &file_token {
                 let old = mcp(server.port, prev, "initialize");
-                assert_eq!(old.status, 401, "round {round}: previous round token must reject");
+                assert_eq!(
+                    old.status, 401,
+                    "round {round}: previous round token must reject"
+                );
             }
         }
         previous_file_token = Some(file_token);
@@ -731,8 +782,10 @@ fn reset_stress_rounds_settle_to_the_token_file() {
 
 #[test]
 fn resets_racing_mcp_traffic_never_5xx_and_settle() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Barrier, Mutex};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::Barrier;
+    use std::sync::Mutex;
 
     let t = T::new();
     t.init();
@@ -766,8 +819,7 @@ fn resets_racing_mcp_traffic_never_5xx_and_settle() {
         resetters.push(std::thread::spawn(move || {
             gate.wait();
             for _ in 0..8 {
-                let resp =
-                    post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                let resp = post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
                 assert_eq!(resp.status, 200, "reset: {}", resp.text());
                 collected
                     .lock()
@@ -815,7 +867,8 @@ fn resets_racing_mcp_traffic_never_5xx_and_settle() {
 
 #[test]
 fn resets_do_not_disturb_sessions() {
-    use std::sync::{Barrier, Mutex};
+    use std::sync::Barrier;
+    use std::sync::Mutex;
 
     let t = T::new();
     t.init();
@@ -832,8 +885,7 @@ fn resets_do_not_disturb_sessions() {
         workers.push(std::thread::spawn(move || {
             gate.wait();
             for _ in 0..6 {
-                let resp =
-                    post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                let resp = post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
                 assert_eq!(resp.status, 200, "reset: {}", resp.text());
             }
         }));
@@ -895,8 +947,10 @@ fn resets_do_not_disturb_sessions() {
 
 #[test]
 fn resets_with_token_file_deleter_stay_consistent() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Barrier, Mutex};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::Barrier;
+    use std::sync::Mutex;
 
     let t = T::new();
     t.init();
@@ -928,8 +982,7 @@ fn resets_with_token_file_deleter_stay_consistent() {
         resetters.push(std::thread::spawn(move || {
             gate.wait();
             for _ in 0..10 {
-                let resp =
-                    post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
+                let resp = post_json(port, "/api/settings/mcp-token", Some(&cookie), &json!({}));
                 statuses.lock().unwrap().push(resp.status);
                 if resp.status == 200 {
                     collected
@@ -1015,7 +1068,11 @@ fn api_health_gains_version_fields_additively() {
     let body = resp.json();
     // Old fields intact.
     assert_eq!(body["ok"], json!(true), "{}", body);
-    assert!(body.get("store_mode").is_some_and(|v| v.is_string()), "{}", body);
+    assert!(
+        body.get("store_mode").is_some_and(|v| v.is_string()),
+        "{}",
+        body
+    );
     // New additive fields.
     assert_eq!(body["api_version"], json!(zb_core::API_VERSION), "{}", body);
     assert_eq!(body["protocol_version"], json!(1), "{}", body);
@@ -1041,7 +1098,10 @@ fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
         server.port,
         "POST",
         "/mcp",
-        &[("Content-Type", "application/json"), ("Authorization", &auth)],
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &auth),
+        ],
         Some(&body),
     );
     assert_eq!(resp.status, 200, "{}", resp.text());
@@ -1051,10 +1111,17 @@ fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
         .unwrap_or_else(|| panic!("expected JSON-RPC error, got {}", value));
     assert!(msg.contains("client protocol 0"), "{}", msg);
     assert!(msg.contains("server protocol 1"), "{}", msg);
-    assert!(msg.contains(&format!("api {}", zb_core::API_VERSION)), "{}", msg);
+    assert!(
+        msg.contains(&format!("api {}", zb_core::API_VERSION)),
+        "{}",
+        msg
+    );
     assert!(msg.contains("[1, 1]"), "{}", msg);
     // A rejected initialize issues no session.
-    assert!(resp.header("mcp-session-id").is_none(), "rejected initialize must not issue a session");
+    assert!(
+        resp.header("mcp-session-id").is_none(),
+        "rejected initialize must not issue a session"
+    );
 
     // Nothing dispatches after the rejection: a follow-up tools/list
     // without a session is refused at the gate, not served.
@@ -1065,26 +1132,58 @@ fn http_mcp_legacy_initialize_without_zb_api_is_rejected() {
         server.port,
         "POST",
         "/mcp",
-        &[("Content-Type", "application/json"), ("Authorization", &auth)],
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &auth),
+        ],
         Some(&list_body),
     );
     assert_eq!(gated.status, 200, "{}", gated.text());
     let gated_value = gated.json();
-    assert_eq!(gated_value["error"]["code"], json!(-32602), "{}", gated_value);
-    let gated_msg = gated_value["error"]["message"].as_str().expect("gate message");
+    assert_eq!(
+        gated_value["error"]["code"],
+        json!(-32602),
+        "{}",
+        gated_value
+    );
+    let gated_msg = gated_value["error"]["message"]
+        .as_str()
+        .expect("gate message");
     assert!(gated_msg.contains("negotiation required"), "{}", gated_msg);
     assert!(gated_msg.contains("Mcp-Session-Id"), "{}", gated_msg);
-    assert!(gated_value.get("result").is_none(), "nothing dispatched: {}", gated_value);
+    assert!(
+        gated_value.get("result").is_none(),
+        "nothing dispatched: {}",
+        gated_value
+    );
 
     // Matching initialize still succeeds and advertises zb_api.
     let ok = mcp(server.port, TOKEN, "initialize");
     assert_eq!(ok.status, 200, "{}", ok.text());
     let value = ok.json();
     assert!(value.get("error").is_none(), "{}", value);
-    assert_eq!(value["result"]["capabilities"]["zb_api"]["protocol"], json!(1), "{}", value);
-    assert_eq!(value["result"]["capabilities"]["zb_api"]["api"], json!(zb_core::API_VERSION), "{}", value);
-    assert_eq!(value["result"]["serverInfo"]["version"], json!(zb_core::API_VERSION), "{}", value);
-    assert!(ok.header("mcp-session-id").is_some(), "accepted initialize issues a session");
+    assert_eq!(
+        value["result"]["capabilities"]["zb_api"]["protocol"],
+        json!(1),
+        "{}",
+        value
+    );
+    assert_eq!(
+        value["result"]["capabilities"]["zb_api"]["api"],
+        json!(zb_core::API_VERSION),
+        "{}",
+        value
+    );
+    assert_eq!(
+        value["result"]["serverInfo"]["version"],
+        json!(zb_core::API_VERSION),
+        "{}",
+        value
+    );
+    assert!(
+        ok.header("mcp-session-id").is_some(),
+        "accepted initialize issues a session"
+    );
 }
 
 #[test]
@@ -1096,12 +1195,18 @@ fn api_agents_lists_presence_and_flips_stale_to_offline() {
 
     // A hunter reports presence through the CLI the agent_status tool runs.
     t.zb_ok(&[
-        "agent", "status",
-        "--agent", "hunter-a",
-        "--machine", "machine-a",
-        "--session", "session-a",
-        "--project", "project-a",
-        "--state", "busy",
+        "agent",
+        "status",
+        "--agent",
+        "hunter-a",
+        "--machine",
+        "machine-a",
+        "--session",
+        "session-a",
+        "--project",
+        "project-a",
+        "--state",
+        "busy",
         "--json",
     ]);
 
@@ -1155,7 +1260,11 @@ fn api_agents_lists_presence_and_flips_stale_to_offline() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(stored_after, record.to_string(), "the read never rewrites the row");
+    assert_eq!(
+        stored_after,
+        record.to_string(),
+        "the read never rewrites the row"
+    );
 }
 
 #[test]
@@ -1165,7 +1274,14 @@ fn api_agents_tolerates_a_corrupt_presence_row() {
     let server = Serve::start(&t);
     let cookie = setup_session(server.port);
     t.zb_ok(&[
-        "agent", "status", "--agent", "hunter-a", "--machine", "machine-a", "--state", "busy",
+        "agent",
+        "status",
+        "--agent",
+        "hunter-a",
+        "--machine",
+        "machine-a",
+        "--state",
+        "busy",
     ]);
     t.db()
         .execute(
@@ -1197,11 +1313,15 @@ fn api_agents_tolerates_a_corrupt_presence_row() {
     );
 }
 
-
 // ---- agent control (#225) ----
 
 fn control_post(port: u16, agent: &str, cookie: Option<&str>, body: &Value) -> HttpResponse {
-    post_json(port, &format!("/api/agents/{}/control", agent), cookie, body)
+    post_json(
+        port,
+        &format!("/api/agents/{}/control", agent),
+        cookie,
+        body,
+    )
 }
 
 fn count_rows(t: &T, sql: &str) -> i64 {
@@ -1224,9 +1344,11 @@ fn agent_row(port: u16, cookie: &str, agent: &str) -> Value {
 fn control_event(t: &T, seq: i64) -> (String, Value) {
     let (kind, payload): (String, String) = t
         .db()
-        .query_row("SELECT kind, payload FROM agent_events WHERE seq = ?1", [seq], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        .query_row(
+            "SELECT kind, payload FROM agent_events WHERE seq = ?1",
+            [seq],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .unwrap();
     (kind, serde_json::from_str(&payload).unwrap())
 }
@@ -1238,7 +1360,14 @@ fn api_agent_control_requires_session_and_validates_input() {
     let server = Serve::start(&t);
     let cookie = setup_session(server.port);
     t.zb_ok(&[
-        "agent", "status", "--agent", "hunter-a", "--machine", "machine-a", "--state", "busy",
+        "agent",
+        "status",
+        "--agent",
+        "hunter-a",
+        "--machine",
+        "machine-a",
+        "--state",
+        "busy",
     ]);
 
     let anon = control_post(
@@ -1322,7 +1451,10 @@ fn api_agent_control_requires_session_and_validates_input() {
 
     // No rejected call queued an event or wrote an audit row.
     assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 0);
-    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 0);
+    assert_eq!(
+        count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"),
+        0
+    );
 }
 
 #[test]
@@ -1332,8 +1464,14 @@ fn api_agent_control_queues_events_audits_and_marks_presence() {
     let server = Serve::start(&t);
     let cookie = setup_session(server.port);
     t.zb_ok(&[
-        "agent", "status", "--agent", "hunter-a", "--machine", "machine-a",
-        "--state", "busy",
+        "agent",
+        "status",
+        "--agent",
+        "hunter-a",
+        "--machine",
+        "machine-a",
+        "--state",
+        "busy",
     ]);
     let seen_before = agent_row(server.port, &cookie, "hunter-a")["last_seen"].clone();
 
@@ -1386,7 +1524,10 @@ fn api_agent_control_queues_events_audits_and_marks_presence() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .unwrap();
-    assert_eq!(audit, ("hunter-a".to_string(), "pause".to_string(), pause_seq));
+    assert_eq!(
+        audit,
+        ("hunter-a".to_string(), "pause".to_string(), pause_seq)
+    );
 
     // resume: back to the state reported before the pause.
     let resume = control_post(
@@ -1396,7 +1537,10 @@ fn api_agent_control_queues_events_audits_and_marks_presence() {
         &json!({"action": "resume", "command_id": "cmd-resume"}),
     );
     assert_eq!(resume.status, 200, "{}", resume.text());
-    assert_eq!(agent_row(server.port, &cookie, "hunter-a")["state"], json!("busy"));
+    assert_eq!(
+        agent_row(server.port, &cookie, "hunter-a")["state"],
+        json!("busy")
+    );
 
     // stop: notice queued and the presence marked stopped (paused + stamp).
     let stop = control_post(
@@ -1430,7 +1574,9 @@ fn api_agent_control_message_carries_its_text() {
         &json!({"action": "message", "command_id": "cmd-msg", "text": "  tighten the PoC  "}),
     );
     assert_eq!(message.status, 200, "{}", message.text());
-    let msg_seq = message.json()["event_seq"].as_i64().expect("message event_seq");
+    let msg_seq = message.json()["event_seq"]
+        .as_i64()
+        .expect("message event_seq");
     let (kind, payload) = control_event(&t, msg_seq);
     assert_eq!(kind, "control");
     assert_eq!(payload["action"], json!("message"));
@@ -1477,7 +1623,10 @@ fn api_agent_control_applies_each_command_id_once() {
     assert_eq!(second_body["event_seq"], json!(first_seq));
 
     assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 1);
-    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 1);
+    assert_eq!(
+        count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"),
+        1
+    );
 
     // A replayed command id is the original command, even with another action.
     let replay = control_post(
@@ -1511,7 +1660,10 @@ fn api_agent_control_resume_respects_a_newer_heartbeat_and_clears_stop() {
         &json!({"action": "pause", "command_id": "cmd-pause"}),
     );
     assert_eq!(pause.status, 200, "{}", pause.text());
-    assert_eq!(agent_row(server.port, &cookie, "hunter-a")["paused_from"], json!("idle"));
+    assert_eq!(
+        agent_row(server.port, &cookie, "hunter-a")["paused_from"],
+        json!("idle")
+    );
 
     // A heartbeat reports busy while still paused: resume keeps the
     // heartbeat state and drops the stale pre-pause restore.
@@ -1546,7 +1698,11 @@ fn api_agent_control_resume_respects_a_newer_heartbeat_and_clears_stop() {
     assert_eq!(resume.status, 200, "{}", resume.text());
     let row = agent_row(server.port, &cookie, "hunter-a");
     assert_eq!(row["state"], json!("busy"), "{}", row);
-    assert!(row.get("stopped_at").is_none(), "resume clears the stop stamp: {}", row);
+    assert!(
+        row.get("stopped_at").is_none(),
+        "resume clears the stop stamp: {}",
+        row
+    );
     assert!(row.get("paused_from").is_none(), "{}", row);
 }
 
@@ -1569,7 +1725,9 @@ fn api_agent_control_rebuilds_a_duplicate_from_an_existing_event() {
 
     // Simulate an event queued without its audit row: the next attempt must
     // replay it, not fail or queue a second event.
-    t.db().execute("DELETE FROM agent_control_audit", []).unwrap();
+    t.db()
+        .execute("DELETE FROM agent_control_audit", [])
+        .unwrap();
     let replay = control_post(
         server.port,
         "hunter-a",
@@ -1591,7 +1749,10 @@ fn api_agent_control_refuses_a_corrupt_presence_row() {
     let cookie = setup_session(server.port);
     t.zb_ok(&["agent", "status", "--agent", "hunter-a", "--state", "busy"]);
     t.db()
-        .execute("UPDATE agent_presence SET data = 'not-json' WHERE agent = 'hunter-a'", [])
+        .execute(
+            "UPDATE agent_presence SET data = 'not-json' WHERE agent = 'hunter-a'",
+            [],
+        )
         .unwrap();
 
     let resp = control_post(
@@ -1609,11 +1770,18 @@ fn api_agent_control_refuses_a_corrupt_presence_row() {
     // Refused, not overwritten, and the whole transaction rolled back.
     let stored: String = t
         .db()
-        .query_row("SELECT data FROM agent_presence WHERE agent = 'hunter-a'", [], |row| row.get(0))
+        .query_row(
+            "SELECT data FROM agent_presence WHERE agent = 'hunter-a'",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(stored, "not-json");
     assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 0);
-    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 0);
+    assert_eq!(
+        count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"),
+        0
+    );
 }
 
 #[test]
@@ -1640,9 +1808,11 @@ fn api_agent_control_concurrent_identical_posts_apply_once() {
         "both attempts report the one queued event"
     );
     assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_events"), 1);
-    assert_eq!(count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"), 1);
+    assert_eq!(
+        count_rows(&t, "SELECT COUNT(*) FROM agent_control_audit"),
+        1
+    );
 }
-
 
 #[test]
 fn mcp_tool_child_inherits_config_dir_env_override() {
@@ -1702,7 +1872,11 @@ fn fresh_web_data_dir_is_created_private_for_auth_and_snapshot() {
     let dir_mode = fs::metadata(&web_data).unwrap().permissions().mode() & 0o777;
     assert_eq!(dir_mode, 0o700, "web state dir must be private");
     let auth_db = web_data.join("auth.db");
-    assert!(auth_db.is_file(), "auth.db missing at {}", auth_db.display());
+    assert!(
+        auth_db.is_file(),
+        "auth.db missing at {}",
+        auth_db.display()
+    );
     let auth_mode = fs::metadata(&auth_db).unwrap().permissions().mode() & 0o777;
     assert_eq!(auth_mode, 0o600, "auth.db must be private");
     assert!(
@@ -1784,7 +1958,6 @@ fn default_store_root_mode_is_unchanged_by_serve() {
     );
     server.shutdown();
 }
-
 
 // ---- list filters, server-side sorts and /api/values ----
 

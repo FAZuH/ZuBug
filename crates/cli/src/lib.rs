@@ -8,6 +8,7 @@ mod commands2;
 mod doctor;
 mod file_remote;
 mod file_sync;
+mod fleet;
 mod gate_live;
 mod gc;
 mod hooks;
@@ -547,7 +548,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
         "wiki" => crate::wiki::cmd_wiki(&store, &rest),
         "serve" => {
             let spec = Spec {
-                values: &["bind", "port", "token-file"],
+                values: &["bind", "port", "token-file", "admin-token-file"],
                 bools: &[],
                 multis: &[],
             };
@@ -556,22 +557,22 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                 spec,
                 leaf_help(
                     "serve",
-                    "[--bind ADDR] [--port N] [--token-file PATH]",
-                    "  --bind ADDR          address to listen on (default: server.bind or 127.0.0.1)\n  --port N             port to listen on (default: server.port or 0 = ephemeral)\n  --token-file PATH    file holding the bearer token, mode 0600 (default: $ZUBUG_SERVE_TOKEN_FILE, then server.token_file); required\n",
+                    "[--bind ADDR] [--port N] [--token-file PATH] [--admin-token-file PATH]",
+                    "  --bind ADDR              address to listen on (default: server.bind or 127.0.0.1)\n  --port N                 port to listen on (default: server.port or 0 = ephemeral)\n  --token-file PATH        file holding the bearer token, mode 0600 (default: $ZUBUG_SERVE_TOKEN_FILE, then server.token_file); required\n  --admin-token-file PATH  file holding the admin bearer token, mode 0600 (default: $ZUBUG_ADMIN_TOKEN_FILE, then server.admin_token_file); required\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             let port = parse_i64_opt(&parsed, "port")?;
-            zb(
-                resolve_serve_config(&store, parsed.get("bind"), port, parsed.get("token-file"))
-                    .and_then(|config| {
-                        zb_server::serve::cmd_serve(
-                            &store,
-                            config,
-                            std::sync::Arc::new(CurrentExeExecutor),
-                        )
-                    }),
+            zb(resolve_serve_config(
+                &store,
+                parsed.get("bind"),
+                port,
+                parsed.get("token-file"),
+                parsed.get("admin-token-file"),
             )
+            .and_then(|config| {
+                zb_server::serve::cmd_serve(&store, config, std::sync::Arc::new(CurrentExeExecutor))
+            }))
         }
         "mcp" => {
             if rest.len() == 1 && (rest[0] == "-h" || rest[0] == "--help") {
@@ -597,7 +598,10 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                     ),
                 )?;
                 check_pos_count(&parsed, 0, Some(0), &[])?;
-                return zb(crate::client::cmd_mcp_proxy(&store, parsed.get("url").as_deref()));
+                return zb(crate::client::cmd_mcp_proxy(
+                    &store,
+                    parsed.get("url").as_deref(),
+                ));
             }
             if rest.first().map(|s| s == "connect").unwrap_or(false) {
                 let spec = Spec {
@@ -2737,6 +2741,176 @@ error.
                 Some(parsed.pos[0].clone()),
             ))
         }
+        ("fleet", "list-machines") => {
+            let spec = Spec {
+                values: &["limit", "offset"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--limit N] [--offset N]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::fleet::cmd_list_machines(
+                store,
+                parse_i64_opt(&parsed, "limit")?,
+                parse_i64_opt(&parsed, "offset")?,
+            ))
+        }
+        ("fleet", "update-machine") => {
+            let spec = Spec {
+                values: &["model", "auto-accept", "excluded", "resume"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "<name> [--model JSON] [--auto-accept true|false] [--excluded true|false] [--resume true|false]", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["name"])?;
+            zb(crate::fleet::cmd_update_machine(
+                store,
+                parsed.pos[0].clone(),
+                parsed.get("model"),
+                parsed.get("auto-accept"),
+                parsed.get("excluded"),
+                parsed.get("resume"),
+            ))
+        }
+        ("fleet", "get-budgets") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::fleet::cmd_get_budgets(store))
+        }
+        ("fleet", "set-budgets") => {
+            let spec = Spec {
+                values: &["budgets"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "--budgets JSON", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::fleet::cmd_set_budgets(
+                store,
+                req_opt(&parsed, "budgets")?,
+            ))
+        }
+        ("fleet", "list-campaigns") => {
+            let spec = Spec {
+                values: &["limit", "offset"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "[--limit N] [--offset N]", ""),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::fleet::cmd_list_campaigns(
+                store,
+                parse_i64_opt(&parsed, "limit")?,
+                parse_i64_opt(&parsed, "offset")?,
+            ))
+        }
+        ("fleet", "get-campaign") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "<id>", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(crate::fleet::cmd_get_campaign(store, parsed.pos[0].clone()))
+        }
+        ("fleet", "create-campaign") => {
+            let spec = Spec {
+                values: &[
+                    "instruction",
+                    "coordinator-machine",
+                    "permission-timeout-minutes",
+                ],
+                bools: &[],
+                multis: &["programs", "targets"],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "--instruction TEXT [--programs P ...] [--targets T ...] [--coordinator-machine M] [--permission-timeout-minutes N]", ""))?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::fleet::cmd_create_campaign(
+                store,
+                req_opt(&parsed, "instruction")?,
+                parsed.all("programs"),
+                parsed.all("targets"),
+                parsed.get("coordinator-machine"),
+                parse_i64_opt(&parsed, "permission-timeout-minutes")?,
+            ))
+        }
+        ("fleet", "start-campaign") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "<id>", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(crate::fleet::cmd_start_campaign(
+                store,
+                parsed.pos[0].clone(),
+            ))
+        }
+        ("fleet", "stop-campaign") => {
+            let spec = Spec {
+                values: &["mode"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(&cmd_path, "<id> [--mode warn|soft|force]", ""),
+            )?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(crate::fleet::cmd_stop_campaign(
+                store,
+                parsed.pos[0].clone(),
+                parsed.get("mode"),
+            ))
+        }
+        ("fleet", "resume-campaign") => {
+            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "<id>", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(crate::fleet::cmd_resume_campaign(
+                store,
+                parsed.pos[0].clone(),
+            ))
+        }
+        ("fleet", "list-requests") => {
+            let spec = Spec {
+                values: &["status", "limit", "offset"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(
+                &sub_rest,
+                spec,
+                leaf_help(
+                    &cmd_path,
+                    "[--status pending|decided|expired|withdrawn|stale] [--limit N] [--offset N]",
+                    "",
+                ),
+            )?;
+            check_pos_count(&parsed, 0, Some(0), &[])?;
+            zb(crate::fleet::cmd_list_requests(
+                store,
+                parsed.get("status"),
+                parse_i64_opt(&parsed, "limit")?,
+                parse_i64_opt(&parsed, "offset")?,
+            ))
+        }
+        ("fleet", "decide-request") => {
+            let spec = Spec {
+                values: &["decision", "message", "answers"],
+                bools: &[],
+                multis: &[],
+            };
+            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "<id> --decision approve_once|approve_campaign|refuse|done|answer [--message M] [--answers JSON]", ""))?;
+            check_pos_count(&parsed, 1, Some(1), &["id"])?;
+            zb(crate::fleet::cmd_decide_request(
+                store,
+                parsed.pos[0].clone(),
+                req_opt(&parsed, "decision")?,
+                parsed.get("message"),
+                parsed.get("answers"),
+            ))
+        }
         _ => Err(ParseErr::Error(format!(
             "unrecognized arguments: {}",
             echo_mask(&sub)
@@ -2760,6 +2934,7 @@ fn resolve_serve_config(
     bind: Option<String>,
     port: Option<i64>,
     token_file: Option<String>,
+    admin_token_file: Option<String>,
 ) -> Res<zb_server::serve::ServeConfig> {
     let config = load_config(store)?;
     let server = config.get("server");
@@ -2804,6 +2979,23 @@ fn resolve_serve_config(
                 })?,
         },
     };
+    let admin_token_path = match admin_token_file {
+        Some(path) => path,
+        None => match std::env::var("ZUBUG_ADMIN_TOKEN_FILE")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+        {
+            Some(path) => path,
+            None => server
+                .and_then(|s| s.get("admin_token_file"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .ok_or_else(|| {
+                    "zb serve requires an admin token file: pass --admin-token-file or set server.admin_token_file or ZUBUG_ADMIN_TOKEN_FILE"
+                        .to_string()
+                })?,
+        },
+    };
     let trim_path = |value: String| -> Option<String> {
         let trimmed = value.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -2842,6 +3034,7 @@ fn resolve_serve_config(
         bind_addr,
         port: port_value as u16,
         token_path: expanduser_str(&token_path),
+        admin_token_path: expanduser_str(&admin_token_path),
         webhook_file,
         public_url,
     })
@@ -2968,15 +3161,17 @@ fn real_main(argv: &[String]) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::is_broken_pipe_message;
-    use super::resolve_serve_config;
     use std::ffi::OsString;
     use std::path::Path;
     use std::path::PathBuf;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
+
     use zb_core::store::Store;
+
+    use super::is_broken_pipe_message;
+    use super::resolve_serve_config;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
     static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -3066,6 +3261,7 @@ mod tests {
                 Some("127.0.0.1".to_string()),
                 Some(0),
                 Some("serve-token".to_string()),
+                Some("admin-token".to_string()),
             )
             .unwrap()
         };
@@ -3101,8 +3297,12 @@ mod tests {
             .join("discord")
             .join("notify.key");
         std::fs::create_dir_all(default.parent().unwrap()).unwrap();
-        std::fs::write(&default, "https://example.invalid/hook
-").unwrap();
+        std::fs::write(
+            &default,
+            "https://example.invalid/hook
+",
+        )
+        .unwrap();
         assert_eq!(resolve().webhook_file, Some(default));
     }
 

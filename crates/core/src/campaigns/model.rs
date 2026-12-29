@@ -54,6 +54,18 @@ pub enum CampaignError {
 
 pub type CampaignResult<T> = Result<T, CampaignError>;
 
+impl std::fmt::Display for CampaignError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CampaignError::Invalid(message)
+            | CampaignError::Conflict(message)
+            | CampaignError::NotFound(message)
+            | CampaignError::UnsupportedApi(message)
+            | CampaignError::Internal(message) => write!(f, "{message}"),
+        }
+    }
+}
+
 pub fn invalid(msg: impl Into<String>) -> CampaignError {
     CampaignError::Invalid(msg.into())
 }
