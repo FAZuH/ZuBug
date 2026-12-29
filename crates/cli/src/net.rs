@@ -11,6 +11,8 @@ pub const USER_AGENT: &str = "zb/1";
 pub const H1_GRAPHQL: &str = "https://hackerone.com/graphql";
 pub const BUGCROWD_BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 pub const BUGCROWD_API_BASE_DEFAULT: &str = "https://hacker-api.bugcrowd.com";
+pub const YESWEHACK_API_BASE_DEFAULT: &str = "https://api.yeswehack.com";
+pub const YESWEHACK_VDP_URL_DEFAULT: &str = "https://vdp.yeswehack.com/api/v2/content.json";
 
 fn http_request_full(
     url: &str,
@@ -1938,6 +1940,621 @@ pub fn fetch_bugcrowd_official(handle: &str, token: &str, base: &str) -> Res<Bug
     })
 }
 
+fn yeswehack_api_base() -> String {
+    std::env::var("ZB_YESWEHACK_API_BASE")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| YESWEHACK_API_BASE_DEFAULT.to_string())
+}
+
+pub fn yeswehack_vdp_url() -> String {
+    std::env::var("ZB_YESWEHACK_VDP_URL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| YESWEHACK_VDP_URL_DEFAULT.to_string())
+}
+
+pub fn platform_snapshot_url(platform: &str, kind: &str) -> Option<String> {
+    match (platform, kind) {
+        ("yeswehack", "disclosure") => Some(yeswehack_vdp_url()),
+        _ => None,
+    }
+}
+
+pub fn yeswehack_program_shape_ok(v: &Value) -> bool {
+    v.is_object()
+        && v.get("slug")
+            .and_then(|s| s.as_str())
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+}
+
+pub fn yeswehack_list_shape_ok(v: &Value) -> bool {
+    v.is_object() && v.get("items").map(|i| i.is_array()).unwrap_or(false)
+}
+
+pub fn yeswehack_vdp_shape_ok(v: &Value) -> bool {
+    v.is_object()
+        && (v.get("blocks").map(|b| b.is_object()).unwrap_or(false)
+            || v.get("pages").map(|p| p.is_object()).unwrap_or(false))
+}
+
+fn yeswehack_band(grid: &Value, key: &str) -> Value {
+    match grid.get(key) {
+        Some(v) if !v.is_null() => v.clone(),
+        _ => Value::Null,
+    }
+}
+
+fn yeswehack_reward_row(program: &Value, grid_key: &str, name: &str) -> Option<Value> {
+    let grid = program.get(grid_key)?;
+    if !grid.is_object() {
+        return None;
+    }
+    let low = yeswehack_band(grid, "bounty_low");
+    let medium = yeswehack_band(grid, "bounty_medium");
+    let high = yeswehack_band(grid, "bounty_high");
+    let critical = yeswehack_band(grid, "bounty_critical");
+    if [&low, &medium, &high, &critical]
+        .iter()
+        .all(|v| v.is_null())
+    {
+        return None;
+    }
+    Some(make_obj(vec![
+        ("name", Value::String(name.to_string())),
+        ("use_range", Value::Bool(false)),
+        ("low", low),
+        ("medium", medium),
+        ("high", high),
+        ("critical", critical),
+    ]))
+}
+
+pub fn map_yeswehack_reward_rows(program: &Value) -> Vec<Value> {
+    let mut rows = vec![];
+    for (grid_key, name) in [
+        ("reward_grid_very_low", "very_low"),
+        ("reward_grid_low", "low"),
+        ("reward_grid_medium", "medium"),
+        ("reward_grid_high", "high"),
+        ("reward_grid_critical", "critical"),
+        ("reward_grid_default", "default"),
+    ] {
+        if let Some(row) = yeswehack_reward_row(program, grid_key, name) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+fn yeswehack_offers_bounties(program: &Value, rows: &[Value]) -> bool {
+    if let Some(bounty) = program.get("bounty").and_then(|v| v.as_bool()) {
+        return bounty;
+    }
+    let vdp = program
+        .get("vdp")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || program
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(|t| t.to_ascii_lowercase().starts_with("vdp"))
+            .unwrap_or(false);
+    if vdp {
+        return false;
+    }
+    !rows.is_empty()
+}
+
+pub fn map_yeswehack_scopes(program: &Value, offers: bool, rows: &[Value]) -> Vec<Value> {
+    let row_names: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .collect();
+    let default_exists = row_names.iter().any(|n| n == "default");
+    let mut scopes: Vec<Value> = vec![];
+    for item in program
+        .get("scopes")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let Some(scope) = item.get("scope").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let asset = clean_target(scope);
+        if asset.is_empty() {
+            continue;
+        }
+        let asset_value = item
+            .get("asset_value")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let payout_row = if !asset_value.is_empty() && row_names.iter().any(|n| *n == asset_value) {
+            Value::String(asset_value)
+        } else if default_exists {
+            Value::String("default".to_string())
+        } else {
+            Value::Null
+        };
+        let mut row = make_obj(vec![
+            ("asset", Value::String(asset)),
+            ("bounty", Value::Bool(offers)),
+            ("submission", Value::Bool(true)),
+            ("payout_row", payout_row),
+        ]);
+        if let Some(scope_type) = item
+            .get("scope_type")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert("type".to_string(), Value::String(scope_type.to_string()));
+            }
+        }
+        scopes.push(row);
+    }
+    for item in program
+        .get("out_of_scope")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let Some(text) = item.as_str() else {
+            continue;
+        };
+        let asset = clean_target(text);
+        if asset.is_empty() {
+            continue;
+        }
+        scopes.push(make_obj(vec![
+            ("asset", Value::String(asset)),
+            ("bounty", Value::Bool(false)),
+            ("submission", Value::Bool(false)),
+            ("payout_row", Value::Null),
+        ]));
+    }
+    scopes
+}
+
+fn yeswehack_list_values(program: &Value, key: &str) -> Vec<String> {
+    program
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn yeswehack_policy_text(program: &Value) -> String {
+    let rules = program.get("rules").and_then(|v| v.as_str()).unwrap_or("");
+    if !rules.trim().is_empty() {
+        return rules.to_string();
+    }
+    let html = program
+        .get("rules_html")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    html_to_text(html)
+}
+
+fn yeswehack_scope_text(program: &Value) -> String {
+    let mut lines = vec!["In-scope assets:".to_string()];
+    for item in program
+        .get("scopes")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let scope = item
+            .get("scope")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if scope.is_empty() {
+            continue;
+        }
+        let scope_type = item
+            .get("scope_type")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("not specified");
+        let asset_value = item
+            .get("asset_value")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("not specified");
+        lines.push(format!(
+            "- {} (type: {}, asset value: {})",
+            scope, scope_type, asset_value
+        ));
+    }
+    if lines.len() == 1 {
+        lines.push("No in-scope assets in the YesWeHack API response.".to_string());
+    }
+    lines.join("\n")
+}
+
+fn yeswehack_program_text(program: &Value) -> String {
+    let title = program
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let slug = program
+        .get("slug")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let mut lines = vec![format!(
+        "Program: {}",
+        if title.is_empty() { slug } else { title }
+    )];
+    lines.push(format!("Slug: {}", slug));
+    for (label, key) in [
+        ("Type", "type"),
+        ("Status", "status"),
+        ("Bounty", "bounty"),
+        ("VDP", "vdp"),
+        ("Public", "public"),
+    ] {
+        if let Some(v) = program.get(key) {
+            if !v.is_null() {
+                lines.push(format!("{}: {}", label, python_str(v)));
+            }
+        }
+    }
+    if let Some(business_unit) = program.get("business_unit") {
+        for (label, key) in [("Vendor", "name"), ("Vendor description", "description")] {
+            if let Some(v) = business_unit.get(key).and_then(|v| v.as_str()) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    lines.push(format!("{}: {}", label, trimmed));
+                }
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn yeswehack_rewards_text(program: &Value, rows: &[Value]) -> String {
+    let mut lines = vec!["Reward grid:".to_string()];
+    for row in rows {
+        let name = row.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let band = |key: &str| {
+            row.get(key)
+                .map(compact_json)
+                .unwrap_or_else(|| "null".to_string())
+        };
+        lines.push(format!(
+            "- {}: low={}, medium={}, high={}, critical={}",
+            name,
+            band("low"),
+            band("medium"),
+            band("high"),
+            band("critical")
+        ));
+    }
+    if rows.is_empty() {
+        lines.push("No reward grid in the YesWeHack API response.".to_string());
+    }
+    let qualifying = yeswehack_list_values(program, "qualifying_vulnerability");
+    if !qualifying.is_empty() {
+        lines.push("Qualifying vulnerabilities:".to_string());
+        for item in qualifying {
+            lines.push(format!("- {}", item));
+        }
+    }
+    lines.join("\n")
+}
+
+fn yeswehack_excluded_text(program: &Value) -> String {
+    let mut lines = vec!["Out of scope:".to_string()];
+    let out = yeswehack_list_values(program, "out_of_scope");
+    if out.is_empty() {
+        lines.push("No out-of-scope entries in the YesWeHack API response.".to_string());
+    } else {
+        for item in out {
+            lines.push(format!("- {}", item));
+        }
+    }
+    let non_qualifying = yeswehack_list_values(program, "non_qualifying_vulnerability");
+    if !non_qualifying.is_empty() {
+        lines.push("Non-qualifying vulnerabilities:".to_string());
+        for item in non_qualifying {
+            lines.push(format!("- {}", item));
+        }
+    }
+    lines.join("\n")
+}
+
+fn yeswehack_testing_text(program: &Value) -> String {
+    let user_agent = program
+        .get("user_agent")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("not specified");
+    let vpn = match program.get("vpn_active").and_then(|v| v.as_bool()) {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "not stated",
+    };
+    format!("User agent: {}\nVPN active: {}", user_agent, vpn)
+}
+
+#[derive(Debug)]
+pub struct YesWeHackSnapshot {
+    pub kind: &'static str,
+    pub text: String,
+    pub html: String,
+}
+
+#[derive(Debug)]
+pub struct YesWeHackFetch {
+    pub rows: Vec<Value>,
+    pub scope_rows: Vec<Value>,
+    pub offers_bounties: bool,
+    pub program_blockers: Vec<String>,
+    pub source: String,
+    pub policy_text: String,
+    pub policy_html: String,
+    pub snapshots: Vec<YesWeHackSnapshot>,
+}
+
+pub fn map_yeswehack_program(program: &Value, source: &str) -> YesWeHackFetch {
+    let rows = map_yeswehack_reward_rows(program);
+    let offers_bounties = yeswehack_offers_bounties(program, &rows);
+    let scope_rows = map_yeswehack_scopes(program, offers_bounties, &rows);
+    let mut program_blockers = vec![];
+    if program.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+        program_blockers.push("program is disabled".to_string());
+    }
+    if program.get("archived").and_then(|v| v.as_bool()) == Some(true) {
+        program_blockers.push("program is archived".to_string());
+    }
+    if program.get("public").and_then(|v| v.as_bool()) == Some(false) {
+        program_blockers.push("program is not public".to_string());
+    }
+    let snapshots = vec![
+        YesWeHackSnapshot {
+            kind: "scope",
+            text: yeswehack_scope_text(program),
+            html: String::new(),
+        },
+        YesWeHackSnapshot {
+            kind: "program",
+            text: yeswehack_program_text(program),
+            html: String::new(),
+        },
+        YesWeHackSnapshot {
+            kind: "rewards",
+            text: yeswehack_rewards_text(program, &rows),
+            html: String::new(),
+        },
+        YesWeHackSnapshot {
+            kind: "excluded",
+            text: yeswehack_excluded_text(program),
+            html: String::new(),
+        },
+        YesWeHackSnapshot {
+            kind: "testing",
+            text: yeswehack_testing_text(program),
+            html: String::new(),
+        },
+    ];
+    YesWeHackFetch {
+        rows,
+        scope_rows,
+        offers_bounties,
+        program_blockers,
+        source: source.to_string(),
+        policy_text: yeswehack_policy_text(program),
+        policy_html: program
+            .get("rules_html")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        snapshots,
+    }
+}
+
+pub fn parse_yeswehack_program(raw: &str, source: &str) -> Res<YesWeHackFetch> {
+    let parsed: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => return zb_err("yeswehack program returned invalid JSON"),
+    };
+    if !yeswehack_program_shape_ok(&parsed) {
+        return zb_err("yeswehack program response missing slug");
+    }
+    Ok(map_yeswehack_program(&parsed, source))
+}
+
+pub fn fetch_yeswehack_program(handle: &str) -> Res<YesWeHackFetch> {
+    let handle = handle.trim();
+    if handle.is_empty() {
+        return zb_err("yeswehack program handle is empty");
+    }
+    let source = format!("{}/programs/{}", yeswehack_api_base(), handle);
+    let raw = http_request(&source, None, None)?;
+    parse_yeswehack_program(&raw, &source)
+}
+
+pub fn parse_yeswehack_list(raw: &str) -> Res<Value> {
+    let parsed: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => return zb_err("yeswehack programs list returned invalid JSON"),
+    };
+    if !yeswehack_list_shape_ok(&parsed) {
+        return zb_err("yeswehack programs list missing items array");
+    }
+    Ok(parsed)
+}
+
+#[allow(dead_code)]
+pub fn fetch_yeswehack_programs(page: u32) -> Res<Value> {
+    let source = format!("{}/programs?page={}", yeswehack_api_base(), page);
+    let raw = http_request(&source, None, None)?;
+    parse_yeswehack_list(&raw)
+}
+
+pub fn parse_yeswehack_versions(raw: &str) -> Res<Value> {
+    let parsed: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => return zb_err("yeswehack program versions returned invalid JSON"),
+    };
+    if !yeswehack_list_shape_ok(&parsed) {
+        return zb_err("yeswehack program versions missing items array");
+    }
+    Ok(parsed)
+}
+
+#[allow(dead_code)]
+pub fn fetch_yeswehack_versions(handle: &str) -> Res<Value> {
+    let handle = handle.trim();
+    if handle.is_empty() {
+        return zb_err("yeswehack program handle is empty");
+    }
+    let source = format!("{}/programs/{}/versions", yeswehack_api_base(), handle);
+    let raw = http_request(&source, None, None)?;
+    parse_yeswehack_versions(&raw)
+}
+
+pub fn apply_yeswehack_result(record: &mut Value, fetch: &YesWeHackFetch, fetched_at: &str) {
+    let Some(obj) = record.as_object_mut() else {
+        return;
+    };
+    obj.insert(
+        "offers_bounties".to_string(),
+        Value::Bool(fetch.offers_bounties),
+    );
+    obj.insert(
+        "payout".to_string(),
+        payout_value(&fetch.source, clean_payout_rows(&fetch.rows), fetched_at),
+    );
+    obj.insert("scope".to_string(), Value::Array(fetch.scope_rows.clone()));
+}
+
+fn yeswehack_default_language(content: &Value) -> String {
+    content
+        .get("languages")
+        .and_then(|v| v.as_array())
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item.get("default").and_then(|v| v.as_bool()) == Some(true))
+        })
+        .and_then(|item| item.get("code").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("en")
+        .to_string()
+}
+
+pub fn map_yeswehack_vdp(content: &Value) -> (String, String) {
+    let lang = yeswehack_default_language(content);
+    let pages = content.get("pages").and_then(|v| v.as_object());
+    let blocks = content.get("blocks").and_then(|v| v.as_object());
+    let mut page_order: Vec<String> = content
+        .get("pageOrder")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if page_order.is_empty() {
+        if let Some(pages) = pages {
+            page_order = pages.keys().cloned().collect();
+        }
+    }
+    let mut block_order: Vec<String> = vec![];
+    for page_id in page_order {
+        if let Some(page) = pages.and_then(|p| p.get(&page_id)) {
+            if let Some(order) = page.get("blockOrder").and_then(|v| v.as_array()) {
+                for item in order {
+                    if let Some(id) = item.as_str() {
+                        block_order.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if block_order.is_empty() {
+        if let Some(blocks) = blocks {
+            block_order = blocks.keys().cloned().collect();
+        }
+    }
+    let mut seen: Vec<String> = vec![];
+    let mut html_parts: Vec<String> = vec![];
+    for block_id in block_order {
+        if seen.iter().any(|id| *id == block_id) {
+            continue;
+        }
+        seen.push(block_id.clone());
+        let Some(block) = blocks.and_then(|b| b.get(&block_id)) else {
+            continue;
+        };
+        let chosen: Option<String> = match block.get("content") {
+            Some(Value::Object(map)) => map
+                .get(&lang)
+                .and_then(|v| v.as_str())
+                .or_else(|| map.get("en").and_then(|v| v.as_str()))
+                .or_else(|| map.values().find_map(|v| v.as_str()))
+                .map(str::to_string),
+            Some(Value::String(s)) => Some(s.clone()),
+            _ => None,
+        };
+        if let Some(html) = chosen {
+            if !html.trim().is_empty() {
+                html_parts.push(html);
+            }
+        }
+    }
+    let html = html_parts.join("\n");
+    let text = html_to_text(&html);
+    (text, html)
+}
+
+pub fn parse_yeswehack_vdp(raw: &str) -> Res<(String, String)> {
+    let parsed: Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => return zb_err("yeswehack VDP returned invalid JSON"),
+    };
+    if !yeswehack_vdp_shape_ok(&parsed) {
+        return zb_err("yeswehack VDP content missing pages or blocks");
+    }
+    let (text, html) = map_yeswehack_vdp(&parsed);
+    if text.trim().is_empty() {
+        return zb_err("yeswehack VDP content has no visible text");
+    }
+    Ok((text, html))
+}
+
+pub fn fetch_yeswehack_vdp() -> Res<(String, String, String)> {
+    let source = yeswehack_vdp_url();
+    let raw = http_get_with_headers(&source, &[], None)?;
+    let (text, html) = parse_yeswehack_vdp(&raw)?;
+    Ok((text, html, source))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3329,5 +3946,304 @@ mod tests {
             "http://example.test/page",
             "http://example.test/authorization-testing-rules"
         ));
+    }
+
+    fn yeswehack_program_fixture() -> Value {
+        json!({
+            "slug": "acme",
+            "title": "Acme Bounty",
+            "type": "bug-bounty",
+            "status": "published",
+            "bounty": true,
+            "vdp": false,
+            "public": true,
+            "disabled": false,
+            "archived": false,
+            "rules": "Only test assets you own. Do not pivot.",
+            "rules_html": "<p>Only test assets you own. Do not pivot.</p>",
+            "scopes": [
+                {"scope": "api.acme.example", "scope_type": "web-application", "asset_value": "HIGH"},
+                {"scope": "www.acme.example", "scope_type": "web-application", "asset_value": "LOW"}
+            ],
+            "out_of_scope": ["Client sites", "Third-party services"],
+            "reward_grid_low": {
+                "bounty_low": null,
+                "bounty_medium": null,
+                "bounty_high": null,
+                "bounty_critical": null
+            },
+            "reward_grid_high": {
+                "bounty_low": 100,
+                "bounty_medium": 300,
+                "bounty_high": 1000,
+                "bounty_critical": 5000
+            },
+            "reward_grid_default": {
+                "bounty_low": 50,
+                "bounty_medium": 150,
+                "bounty_high": 400,
+                "bounty_critical": 2000
+            },
+            "qualifying_vulnerability": ["SQL Injection (SQLi)", "Cross-Site Scripting (XSS)"],
+            "non_qualifying_vulnerability": ["Self-XSS"],
+            "user_agent": "acme-researcher",
+            "vpn_active": true,
+            "business_unit": {"name": "Acme", "description": "Acme vendor"}
+        })
+    }
+
+    #[test]
+    fn map_yeswehack_program_maps_rewards_scopes_policy_and_snapshots() {
+        let f = map_yeswehack_program(
+            &yeswehack_program_fixture(),
+            "https://api.yeswehack.com/programs/acme",
+        );
+        assert!(f.offers_bounties);
+        assert_eq!(f.rows.len(), 2);
+        assert_eq!(f.rows[0]["name"], "high");
+        assert_eq!(f.rows[0]["use_range"], false);
+        assert_eq!(f.rows[0]["low"], 100);
+        assert_eq!(f.rows[0]["medium"], 300);
+        assert_eq!(f.rows[0]["high"], 1000);
+        assert_eq!(f.rows[0]["critical"], 5000);
+        assert_eq!(f.rows[1]["name"], "default");
+        assert_eq!(f.rows[1]["low"], 50);
+        assert_eq!(f.scope_rows.len(), 4);
+        assert_eq!(f.scope_rows[0]["asset"], "api.acme.example");
+        assert_eq!(f.scope_rows[0]["bounty"], true);
+        assert_eq!(f.scope_rows[0]["submission"], true);
+        assert_eq!(f.scope_rows[0]["payout_row"], "high");
+        assert_eq!(f.scope_rows[0]["type"], "web-application");
+        assert_eq!(f.scope_rows[1]["asset"], "www.acme.example");
+        assert_eq!(f.scope_rows[1]["payout_row"], "default");
+        assert_eq!(f.scope_rows[2]["asset"], "Client sites");
+        assert_eq!(f.scope_rows[2]["bounty"], false);
+        assert_eq!(f.scope_rows[2]["submission"], false);
+        assert!(f.scope_rows[2]["payout_row"].is_null());
+        assert_eq!(f.policy_text, "Only test assets you own. Do not pivot.");
+        assert_eq!(
+            f.policy_html,
+            "<p>Only test assets you own. Do not pivot.</p>"
+        );
+        assert!(f.program_blockers.is_empty());
+        let kinds: Vec<&str> = f.snapshots.iter().map(|s| s.kind).collect();
+        assert_eq!(
+            kinds,
+            vec!["scope", "program", "rewards", "excluded", "testing"]
+        );
+        let scope_snap = &f.snapshots[0].text;
+        assert!(scope_snap.contains("api.acme.example"));
+        assert!(scope_snap.contains("web-application"));
+        assert!(scope_snap.contains("HIGH"));
+        let rewards_snap = &f.snapshots[2].text;
+        assert!(rewards_snap.contains("- high: low=100"));
+        assert!(rewards_snap.contains("Qualifying vulnerabilities:"));
+        assert!(rewards_snap.contains("- SQL Injection (SQLi)"));
+        let excluded_snap = &f.snapshots[3].text;
+        assert!(excluded_snap.contains("- Client sites"));
+        assert!(excluded_snap.contains("Non-qualifying vulnerabilities:"));
+        assert!(excluded_snap.contains("- Self-XSS"));
+        let testing_snap = &f.snapshots[4].text;
+        assert!(testing_snap.contains("User agent: acme-researcher"));
+        assert!(testing_snap.contains("VPN active: true"));
+    }
+
+    #[test]
+    fn map_yeswehack_program_falls_back_to_rules_html_and_flags_blockers() {
+        let program = json!({
+            "slug": "acme",
+            "rules": "   ",
+            "rules_html": "<p>Only test assets.</p>",
+            "disabled": true,
+            "archived": true,
+            "public": false,
+            "scopes": []
+        });
+        let f = map_yeswehack_program(&program, "https://api.yeswehack.com/programs/acme");
+        assert_eq!(f.policy_text, "Only test assets.");
+        assert_eq!(f.policy_html, "<p>Only test assets.</p>");
+        assert_eq!(
+            f.program_blockers,
+            vec![
+                "program is disabled".to_string(),
+                "program is archived".to_string(),
+                "program is not public".to_string()
+            ]
+        );
+        assert!(f.snapshots[0].text.contains("No in-scope assets"));
+        assert!(f.snapshots[2].text.contains("No reward grid"));
+        assert!(f.snapshots[3].text.contains("No out-of-scope entries"));
+        assert!(f.snapshots[4].text.contains("VPN active: not stated"));
+    }
+
+    #[test]
+    fn map_yeswehack_offers_bounties_prefers_bounty_then_vdp_then_rows() {
+        let with_rows = json!({
+            "slug": "acme",
+            "reward_grid_default": {
+                "bounty_low": 50,
+                "bounty_medium": 100,
+                "bounty_high": 200,
+                "bounty_critical": 400
+            }
+        });
+        assert!(map_yeswehack_program(&with_rows, "s").offers_bounties);
+        let vdp = json!({
+            "slug": "acme",
+            "vdp": true,
+            "reward_grid_default": {
+                "bounty_low": 50,
+                "bounty_medium": 100,
+                "bounty_high": 200,
+                "bounty_critical": 400
+            }
+        });
+        assert!(!map_yeswehack_program(&vdp, "s").offers_bounties);
+        let vdp_type = json!({
+            "slug": "acme",
+            "type": "vdp-bug-bounty",
+            "reward_grid_default": {
+                "bounty_low": 50,
+                "bounty_medium": 100,
+                "bounty_high": 200,
+                "bounty_critical": 400
+            }
+        });
+        assert!(!map_yeswehack_program(&vdp_type, "s").offers_bounties);
+        let explicit =
+            json!({"slug": "acme", "bounty": false, "reward_grid_default": {"bounty_low": 50}});
+        assert!(!map_yeswehack_program(&explicit, "s").offers_bounties);
+        let no_rows = json!({"slug": "acme"});
+        assert!(!map_yeswehack_program(&no_rows, "s").offers_bounties);
+    }
+
+    #[test]
+    fn apply_yeswehack_result_writes_canonical_record_fields() {
+        let f = map_yeswehack_program(
+            &yeswehack_program_fixture(),
+            "https://api.yeswehack.com/programs/acme",
+        );
+        let mut record = new_program("yeswehack", "acme", vec![]);
+        apply_yeswehack_result(&mut record, &f, "2026-01-02T03:04:05Z");
+        validate_record("program", &record).unwrap();
+        assert_eq!(record["offers_bounties"], true);
+        assert_eq!(
+            record["payout"]["source"],
+            "https://api.yeswehack.com/programs/acme"
+        );
+        assert_eq!(record["payout"]["fetched_at"], "2026-01-02T03:04:05Z");
+        assert_eq!(record["payout"]["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(record["scope"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn parse_yeswehack_program_rejects_bad_shape_and_json() {
+        assert!(parse_yeswehack_program("not json", "s")
+            .unwrap_err()
+            .contains("invalid JSON"));
+        assert!(parse_yeswehack_program("{}", "s")
+            .unwrap_err()
+            .contains("missing slug"));
+        assert!(parse_yeswehack_program(r#"{"slug":""}"#, "s")
+            .unwrap_err()
+            .contains("missing slug"));
+        let parsed = parse_yeswehack_program(r#"{"slug":"acme"}"#, "s").unwrap();
+        assert!(!parsed.offers_bounties);
+    }
+
+    #[test]
+    fn parse_yeswehack_list_and_versions_require_items_array() {
+        assert_eq!(
+            parse_yeswehack_list(r#"{"items":[{"slug":"acme"}]}"#).unwrap()["items"][0]["slug"],
+            "acme"
+        );
+        assert!(parse_yeswehack_list(r#"{"pagination":{}}"#)
+            .unwrap_err()
+            .contains("missing items array"));
+        assert!(parse_yeswehack_list("nope")
+            .unwrap_err()
+            .contains("invalid JSON"));
+        assert_eq!(
+            parse_yeswehack_versions(r#"{"items":[{"version":1}]}"#).unwrap()["items"][0]
+                ["version"],
+            1
+        );
+        assert!(parse_yeswehack_versions(r#"{"items":{}}"#)
+            .unwrap_err()
+            .contains("missing items array"));
+    }
+
+    #[test]
+    fn map_yeswehack_vdp_uses_default_language_and_page_order() {
+        let content = json!({
+            "languages": [
+                {"code": "en", "default": true},
+                {"code": "fr-fr"}
+            ],
+            "pageOrder": ["p1"],
+            "pages": {
+                "p1": {"blockOrder": ["b2", "b1"]},
+                "p2": {"blockOrder": ["b3"]}
+            },
+            "blocks": {
+                "b1": {"typename": "TEXT", "content": {"en": "<p>Second block.</p>", "fr-fr": "<p>Deuxieme.</p>"}},
+                "b2": {"typename": "TEXT", "content": {"en": "<h1>Disclosure Policy</h1>", "fr-fr": "<h1>Politique</h1>"}},
+                "b3": {"typename": "TEXT", "content": {"en": "<p>Unused page.</p>"}}
+            }
+        });
+        let (text, html) = map_yeswehack_vdp(&content);
+        assert_eq!(html, "<h1>Disclosure Policy</h1>\n<p>Second block.</p>");
+        assert!(text.contains("Disclosure Policy"));
+        assert!(text.contains("Second block."));
+        assert!(!text.contains("Politique"));
+        assert!(!text.contains("Unused page."));
+    }
+
+    #[test]
+    fn map_yeswehack_vdp_falls_back_to_english_and_all_blocks() {
+        let content = json!({
+            "languages": [{"code": "de"}, {"code": "en"}],
+            "pages": {"p1": {}},
+            "blocks": {
+                "b1": {"content": {"de": "<p>Deutsch</p>"}},
+                "b2": {"content": {"en": "<p>English</p>"}}
+            }
+        });
+        let (text, html) = map_yeswehack_vdp(&content);
+        assert!(text.contains("Deutsch"));
+        assert!(text.contains("English"));
+        assert!(html.contains("<p>Deutsch</p>"));
+    }
+
+    #[test]
+    fn parse_yeswehack_vdp_rejects_bad_shape_and_empty_text() {
+        assert!(parse_yeswehack_vdp("nope")
+            .unwrap_err()
+            .contains("invalid JSON"));
+        assert!(parse_yeswehack_vdp("{}")
+            .unwrap_err()
+            .contains("missing pages or blocks"));
+        let empty = json!({
+            "pages": {"p1": {"blockOrder": ["b1"]}},
+            "blocks": {"b1": {"content": {"en": "   "}}}
+        });
+        assert!(parse_yeswehack_vdp(&empty.to_string())
+            .unwrap_err()
+            .contains("no visible text"));
+        let ok = json!({
+            "pages": {"p1": {"blockOrder": ["b1"]}},
+            "blocks": {"b1": {"content": {"en": "<p>Policy text.</p>"}}}
+        });
+        let (text, html) = parse_yeswehack_vdp(&ok.to_string()).unwrap();
+        assert_eq!(text, "Policy text.");
+        assert_eq!(html, "<p>Policy text.</p>");
+    }
+
+    #[test]
+    fn platform_snapshot_url_routes_yeswehack_disclosure() {
+        let url = platform_snapshot_url("yeswehack", "disclosure").unwrap();
+        assert!(url.contains("content.json"), "{}", url);
+        assert!(platform_snapshot_url("yeswehack", "severity").is_none());
+        assert!(platform_snapshot_url("hackerone", "disclosure").is_none());
     }
 }

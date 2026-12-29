@@ -328,6 +328,7 @@ save_snapshot {program: "example", kind: "testing", name: "page", source: "https
 fetch_snapshot {program: "example", kind: "scope", name: "scope", url: "https://example.com/scope"}
 fetch_snapshot {program: "example", kind: "announcements", name: "page", url: "https://example.com/page", login: true}   # render in the server's login browser
 fetch_snapshot {platform: "hackerone", kind: "disclosure", name: "disclosure", url: "https://example.com/disclosure"}
+fetch_snapshot {platform: "yeswehack", kind: "disclosure", name: "disclosure"}   # public VDP content JSON; url optional
 list_snapshots {program: "example"}        # latest version, kept versions and sizes per kind and name
 list_records {kind: "snapshot_gaps"}       # programs missing required program snapshots or platform rules
 read_snapshot {program: "example", kind: "scope", name: "scope", version: 1, form: "text"}
@@ -359,7 +360,27 @@ delete_wiki_note {slug: "idor"}
 ### Policy fetch
 
 Without `url`, `fetch_policy` uses the platform route when one exists.
-HackerOne uses GraphQL. Bugcrowd tries, in order:
+HackerOne uses GraphQL. YesWeHack fetches the public program JSON from
+`https://api.yeswehack.com/programs/<handle>` unauthenticated; there is no
+token support and no private-program, report, hacktivity or export route.
+`ZB_YESWEHACK_API_BASE` overrides the API base (tests). It maps `scopes`
+(`scope`, `scope_type`, `asset_value`) and `out_of_scope` into `scope` rows
+(out-of-scope rows have `bounty` and `submission` false), the reward grids
+`very_low`, `low`, `medium`, `high`, `critical` and `default` into
+`payout.rows` (all-null grids are skipped; `bounty_low` through
+`bounty_critical` become `low` through `critical` with `use_range` false), a
+scope row's `payout_row` to its lowercased `asset_value` when a row has that
+name and otherwise to `default` when present, and `offers_bounties` from
+`bounty` (else false for `vdp` or a `vdp`-prefixed `type`, else true when a
+reward row exists). The rules snapshot text is `rules`, falling back to
+`html_to_text(rules_html)`, with `rules_html` stored as HTML. It also saves
+the mapped `scope`, `program`, `rewards`, `excluded` and `testing` snapshots
+named `yeswehack` from the same response; the API does not carry
+`safe_harbor`, so that required kind stays manual. The public list
+`GET https://api.yeswehack.com/programs?page=N` and versions
+`GET https://api.yeswehack.com/programs/<handle>/versions` endpoints are
+available to the fetcher helpers; neither is used by `fetch_policy`.
+Bugcrowd tries, in order:
 
 1. The official Hacker API, when a Bugcrowd credential resolves to a
    non-empty value. Resolution precedence is: (1) `ZB_BUGCROWD_API_TOKEN`,
@@ -396,7 +417,8 @@ HackerOne uses GraphQL. Bugcrowd tries, in order:
 
 Every route also saves the fetched policy as the program snapshot
 `kind=rules, name=policy` (text plus raw HTML; the HackerOne and Bugcrowd API
-routes store empty HTML). That snapshot counts as the program `rules` kind
+routes store empty HTML; the YesWeHack route stores `rules_html` when
+present). That snapshot counts as the program `rules` kind
 only; every program needs the full snapshot set and platform rules at the
 gate (see Snapshots), with no legacy policy-only exemption. When the derived
 policy text has no visible text (empty, whitespace-only or invisible-only, even
@@ -408,10 +430,10 @@ page yielded no visible text and to render it with `fetch_snapshot` and
 states nothing, save it as not stated with `save_snapshot` `notStated: true`.
 An automatic fetch never marks a snapshot not stated.
 
-Routes 1 and 2 both record canonical `payout{rows, source, fetched_at}`,
-`scope` rows, and a derived `offers_bounties` (any non-null reward band end
-— minimum or maximum — means `true`; a fetched brief with all reward ranges
-null means `false`), and
+Bugcrowd routes 1 and 2 both record canonical
+`payout{rows, source, fetched_at}`, `scope` rows, and a derived
+`offers_bounties` (any non-null reward band end — minimum or maximum — means
+`true`; a fetched brief with all reward ranges null means `false`), and
 take the policy text from the brief instead of the engagement-page shell.
 Bugcrowd priority 5 maps into `low` only when priority 4 is absent for that
 row/group; when priority 4 is present, priority 5 amounts are dropped.
@@ -430,6 +452,12 @@ subject must exist.
   Required kinds are program `scope`, `program`, `rules`, `rewards`,
   `excluded`, `safe_harbor`, `testing` and platform `code_of_conduct`,
   `disclosure`, `severity`, `excluded`.
+- A platform `disclosure` fetch for `yeswehack` has a built-in public route:
+  `fetch_snapshot` without `url` (or with the VDP URL) fetches
+  `https://vdp.yeswehack.com/api/v2/content.json` and saves the default
+  language's `TEXT` blocks in page/block order as HTML and its visible text.
+  `ZB_YESWEHACK_VDP_URL` overrides the URL (tests). An explicit other `url`
+  still uses the generic page fetch.
 - `text` is the visible page text and `html` is the page HTML. Each field is
   limited to 8 MiB. A snapshot that is not checked, not stated (below) must
   have a non-empty `text` (whitespace-only and zero-width/invisible-only text
@@ -551,7 +579,7 @@ requested URL did not. Substrings such as `/authors` or
 `/authorization-testing-rules` do not match. This URL check is a heuristic;
 plain fetch has no content heuristics, while login capture adds the
 rendered-page checks below.
-`fetch_policy`'s fixed HackerOne and Bugcrowd API routes are not
+`fetch_policy`'s fixed HackerOne, Bugcrowd and YesWeHack API routes are not
 user-supplied URLs and also restrict curl to http/https. A non-2xx response
 fails the fetch before any snapshot or policy file is written; `fetch_policy`
 records a `policy_fetch_failed` event, and `fetch_snapshot`
@@ -3609,8 +3637,9 @@ Fields (any field without data is omitted, never fabricated):
   A symlinked or oversized `FORM.md` is not read.
 - **Program** — `[platform/handle](url) (state)`; `url` is the program
   record's `url` when it is an `http(s)` URL, else
-  `https://hackerone.com/<handle>` or
-  `https://bugcrowd.com/engagements/<handle>` by platform, else unlinked
+  `https://hackerone.com/<handle>`,
+  `https://bugcrowd.com/engagements/<handle>` or
+  `https://yeswehack.com/programs/<handle>` by platform, else unlinked
   text. The state suffix is omitted when no state is recorded.
 - **Evidence** — the finding's store-relative path without the
   `findings/` prefix (for example `hackerone/acme/cache-poison`).

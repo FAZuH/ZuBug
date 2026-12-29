@@ -1726,14 +1726,14 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
                 spec,
                 leaf_help(
                     &cmd_path,
-                    "[--program REF | --platform ID] --kind KIND --name NAME --url URL [--login]",
-                    "fetches a public page over HTTP and saves its visible text and HTML snapshot; a page with no visible text (for example a script-only, title-only or noscript-only page) fails closed; --login renders the page in the server's login browser over CDP (allowlisted hosts only, refuses login walls: password input, username-first form or login redirect)\n",
+                    "[--program REF | --platform ID] --kind KIND --name NAME [--url URL] [--login]",
+                    "fetches a public page over HTTP and saves its visible text and HTML snapshot; a page with no visible text (for example a script-only, title-only or noscript-only page) fails closed; --url may be omitted for a platform route (yeswehack disclosure fetches the public VDP content JSON); --login renders the page in the server's login browser over CDP (allowlisted hosts only, refuses login walls: password input, username-first form or login redirect)\n",
                 ),
             )?;
             check_pos_count(&parsed, 0, Some(0), &[])?;
             let kind = req_opt(&parsed, "kind")?;
             let name = req_opt(&parsed, "name")?;
-            let url = req_opt(&parsed, "url")?;
+            let url = parsed.get("url");
             zb(cmd_snapshot_fetch(
                 store,
                 parsed.get("program"),

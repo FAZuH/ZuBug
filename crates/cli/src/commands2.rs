@@ -2975,6 +2975,7 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
     let result: Res<()> = (|| {
         let mut team: Option<Value> = None;
         let mut bugcrowd: Option<BugcrowdFetch> = None;
+        let mut yeswehack: Option<YesWeHackFetch> = None;
         let mut password_field = false;
         let mut raw_html: Option<String> = None;
         let mut fetch_page = |source: &str| -> Res<String> {
@@ -3020,6 +3021,14 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                     policy_text = fetch_page(&source)?;
                 }
             }
+        } else if platform == "yeswehack" && url.is_none() {
+            let f = fetch_yeswehack_program(&handle)?;
+            source = f.source.clone();
+            policy_text = f.policy_text.clone();
+            if !f.policy_html.is_empty() {
+                raw_html = Some(f.policy_html.clone());
+            }
+            yeswehack = Some(f);
         } else {
             if source.is_empty() {
                 return zb_err("no policy URL: pass --url or set policy_url");
@@ -3046,6 +3055,25 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                 keep_versions: crate::misc::snapshot_versions(store)?,
             },
         )?;
+        if let Some(y) = &yeswehack {
+            for snap in &y.snapshots {
+                crate::snapshots::save_snapshot(
+                    store,
+                    &crate::snapshots::SnapshotSave {
+                        subject_kind: crate::snapshots::SubjectKind::Program,
+                        subject: &reference,
+                        kind: snap.kind,
+                        name: "yeswehack",
+                        source: &y.source,
+                        text: &snap.text,
+                        html: &snap.html,
+                        not_stated: false,
+                        login_wall: false,
+                        keep_versions: crate::misc::snapshot_versions(store)?,
+                    },
+                )?;
+            }
+        }
         let front_matter = format!(
             "---\nsource: {}\nfetched_at: {}\nsha256: {}\n---\n\n{}\n",
             source, fetched_at, sha, policy_text
@@ -3072,6 +3100,9 @@ fn fetch_policy(store: &Store, path: &Path, mut record: Value, url: Option<Strin
                 &b.source,
                 &fetched_at,
             );
+        }
+        if let Some(y) = &yeswehack {
+            apply_yeswehack_result(&mut record, y, &fetched_at);
         }
         validate_record("program", &record)?;
         store.write_record(path, &record)?;
@@ -3735,24 +3766,51 @@ pub fn cmd_snapshot_fetch(
     platform: Option<String>,
     kind: String,
     name: String,
-    url: String,
+    url: Option<String>,
     login: bool,
 ) -> Res<i32> {
     let (subject_kind, subject) = snapshot_subject(store, program.as_deref(), platform.as_deref())?;
-    let (html, text) = if login {
-        let capture = crate::cdp::capture(store, &url)?;
-        (capture.html, capture.text)
+    let supplied_url = url.filter(|u| !u.trim().is_empty());
+    let vdp_url = yeswehack_vdp_url();
+    let vdp_requested = supplied_url
+        .as_deref()
+        .map(|u| {
+            let trimmed = u.trim();
+            trimmed == vdp_url || trimmed == YESWEHACK_VDP_URL_DEFAULT
+        })
+        .unwrap_or(true);
+    let use_vdp = !login
+        && subject_kind == crate::snapshots::SubjectKind::Platform
+        && subject == "yeswehack"
+        && kind == "disclosure"
+        && vdp_requested;
+    let (html, text, source) = if use_vdp {
+        let (text, html, source) = fetch_yeswehack_vdp()?;
+        (html, text, source)
     } else {
-        let (html, final_url) = http_get_final(&url)?;
-        if redirected_to_login_wall(&url, &final_url) {
-            return zb_err(format!(
-                "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot (loginWall: true)",
-                url_text(&url),
-                url_text(&final_url)
-            ));
-        }
-        let text = html_to_text(&html);
-        (html, text)
+        let url = match supplied_url {
+            Some(u) => u,
+            None => match platform_snapshot_url(&subject, &kind) {
+                Some(u) if subject_kind == crate::snapshots::SubjectKind::Platform => u,
+                _ => return zb_err("no snapshot URL: pass --url"),
+            },
+        };
+        let (html, text) = if login {
+            let capture = crate::cdp::capture(store, &url)?;
+            (capture.html, capture.text)
+        } else {
+            let (html, final_url) = http_get_final(&url)?;
+            if redirected_to_login_wall(&url, &final_url) {
+                return zb_err(format!(
+                    "snapshot fetch refused: {} redirected to a login wall ({}); file a needs-you request, or mark the saved version with save_snapshot (loginWall: true)",
+                    url_text(&url),
+                    url_text(&final_url)
+                ));
+            }
+            let text = html_to_text(&html);
+            (html, text)
+        };
+        (html, text, url)
     };
     let outcome = crate::snapshots::save_snapshot(
         store,
@@ -3761,7 +3819,7 @@ pub fn cmd_snapshot_fetch(
             subject: &subject,
             kind: &kind,
             name: &name,
-            source: &url,
+            source: &source,
             text: &text,
             html: &html,
             not_stated: false,
