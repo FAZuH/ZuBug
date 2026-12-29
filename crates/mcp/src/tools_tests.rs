@@ -802,6 +802,40 @@ fn missing_required_arguments_are_a_tool_error() {
 }
 
 #[test]
+fn fetch_snapshot_yeswehack_disclosure_omits_url() {
+    let tools = tools_json(&all());
+    let tool = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == json!("fetch_snapshot"))
+        .unwrap();
+    let required = tool["inputSchema"]["required"].as_array().unwrap();
+    assert!(
+        !required.iter().any(|v| v == "url"),
+        "url must be optional: {}",
+        tool["inputSchema"]
+    );
+    let executor = Recorder::new();
+    let out = invoke(
+        &executor,
+        &all(),
+        "fetch_snapshot",
+        json!({
+            "platform": "yeswehack",
+            "kind": "disclosure",
+            "name": "disclosure",
+        }),
+    )
+    .unwrap();
+    assert_eq!(out["isError"], json!(false), "{}", out);
+    assert_eq!(
+        executor.argv(),
+        vec!["snapshot fetch --platform yeswehack --kind disclosure --name disclosure"]
+    );
+}
+
+#[test]
 fn the_default_set_is_small_and_toolsets_are_exact() {
     let default = listed(&Scope::default());
     assert_eq!(default.len(), 21, "{:?}", default);
