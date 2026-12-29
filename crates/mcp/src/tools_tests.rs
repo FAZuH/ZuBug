@@ -1465,6 +1465,53 @@ fn fetch_snapshot_description_names_all_login_wall_refusals() {
 }
 
 #[test]
+fn list_records_scopes_filters_to_their_kinds() {
+    assert_eq!(
+        property("list_records", "program")["description"],
+        json!("kind=hunt only")
+    );
+    assert_eq!(
+        property("list_records", "platform")["description"],
+        json!("kind=program only")
+    );
+    assert_eq!(
+        property("list_records", "state")["description"],
+        json!("kind=program or kind=hunt only")
+    );
+    assert_eq!(
+        property("list_records", "batch")["description"],
+        json!("kind=hunt only")
+    );
+    let tools = tools_json(&all());
+    let description = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == json!("list_records"))
+        .unwrap()["description"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(description.contains("others=none"), "{}", description);
+
+    let executor = Recorder::new();
+    let (code, message) = invoke(
+        &executor,
+        &all(),
+        "list_records",
+        json!({"kind": "snapshot_gaps", "program": "a/b"}),
+    )
+    .unwrap_err();
+    assert_eq!(code, -32602);
+    assert!(
+        message.contains("`program` does not apply to kind=snapshot_gaps"),
+        "{}",
+        message
+    );
+    assert!(executor.argv().is_empty());
+}
+
+#[test]
 fn set_poc_describes_the_two_record_files() {
     assert_eq!(
         property("set_poc", "sectionsFile")["description"],
