@@ -6,6 +6,7 @@ import { cleanupAll, flush } from "../harness.ts"
 import {
   boardTimeout,
   HUNT,
+  onBoard,
   setLabels,
   startBoard,
   startPlugin,
@@ -80,6 +81,13 @@ const machineCap = (limit: number, machine = "box-a") => ({
   limit,
   used: 0,
 })
+
+const PROGRAM_POSTS = "programs/example/acme"
+
+const programPosts = async (board: Awaited<ReturnType<typeof startBoard>>): Promise<string[]> =>
+  ((await onBoard(board, `/messages?channel=${encodeURIComponent(PROGRAM_POSTS)}&limit=100`)).messages ?? []).map(
+    (message: { text: string }) => message.text,
+  )
 
 /** Waits until the plugin has finished `count` more polls of this session. */
 async function rounds(plugin: Plugin, proxy: Proxy, sessionID: string, count = 3) {
@@ -193,6 +201,17 @@ describe("a stop", () => {
     expect(released.message.labels["claimed-by"]).toBeUndefined()
     expect(released.replies.at(-1).text).toContain("Stopped by the campaign")
     expect((await taskOf(board, own)).message.task.state).toBe("claimed")
+  })
+
+  test("a stop posts the released automatic post to the task's program channel", async () => {
+    const { board, plugin, server, tick, taskFor } = await campaign()
+    const mine = await taskFor("c-3", "Labelled")
+    await plugin.startChild("ses_orc", "ses_hunter", mine)
+    server.stop({ mode: "force", interrupt: true })
+
+    await tick()
+
+    expect(await programPosts(board)).toContain(`Automatic: task #${mine} (poc-video) released.`)
   })
 
   test.each(["model", "quota"])("a %s stop keeps the claims of the stopped session", async (cause) => {
