@@ -66,10 +66,11 @@ import {
   PAGE_TITLE_CLASS,
   RefreshButton,
   SeverityBadge,
+  TITLE_LINK,
   ViewTitle,
-  findingHref,
   findingStateClass,
   huntDate,
+  normalizedOf,
   huntSlug,
   huntStateClass,
   huntStateDot,
@@ -117,6 +118,7 @@ import { FINDING_UNASSIGNED_MESSAGE, isFindingUnavailableError } from "@/lib/rev
 import { BoardTimesSection } from "@/views/settings/board-times";
 import { AccountsSection } from "@/views/settings/accounts-section";
 import { YourPasswordSection } from "@/views/settings/your-password";
+import { FindingsTable } from "@/views/findings/findings-table";
 import { ReviewersSection } from "@/views/findings/reviewers-section";
 import { drafts } from "@/lib/drafts";
 
@@ -267,9 +269,6 @@ function linkify(text: string): ReactNode {
   );
 }
 
-/** A name that opens its page: a finger can hit it. */
-const TITLE_LINK =
-  "[overflow-wrap:anywhere] underline-offset-2 hover:text-primary hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center";
 const REF_LINK =
   "font-mono text-xs break-all text-primary underline-offset-2 hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center";
 
@@ -721,11 +720,6 @@ const FINDING_STATES = ["reportable", "provisional", "verified", "poc_verified",
 const SEVERITY_BUCKETS = ["critical", "high", "medium", "low", "info", "unknown"];
 const ALL = ALL_FILTER;
 
-function normalizedOf(f: AnyObj): AnyObj {
-  const n = f.severity_normalized;
-  return n && typeof n === "object" ? (n as AnyObj) : {};
-}
-
 /** The way into the review page: it opens the most severe finding waiting for one. */
 function ReviewQueueButton({ reloadTick }: { reloadTick: number }) {
   const [queue, setQueue] = useState<{ total: number; to: string } | null>(null);
@@ -833,66 +827,20 @@ function FindingsView({ search, role }: { search: string; role: Role }) {
         <LoadingRows />
       ) : (
         <>
-          <Card className="gap-0 overflow-hidden py-0 shadow-none" role="region" aria-label="Findings table">
-            <Table className="stack-table">
-              <TableHeader>
-                <TableRow>
-                  <SortableHead column="severity" defaultDir="desc" sort={sort}>Severity</SortableHead>
-                  <SortableHead column="state" sort={sort}>State</SortableHead>
-                  <SortableHead column="title" sort={sort}>Title</SortableHead>
-                  <SortableHead column="program" sort={sort}>Program</SortableHead>
-                  <TableHead className="hidden sm:table-cell">CWE</TableHead>
-                  <SortableHead column="submitted" defaultDir="desc" sort={sort} className="hidden md:table-cell">Submitted</SortableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((f, i) => {
-                  const norm = normalizedOf(f);
-                  const label = s(norm.label) || s(f.severity_raw) || "-";
-                  const bucket = s(norm.bucket) || "unknown";
-                  const score = typeof norm.score === "number" ? norm.score.toFixed(1) : undefined;
-                  const vector = s(norm.vector) || undefined;
-                  const href = findingHref(f);
-                  const canLink = showsFindingById(role) || !!s(f.slug);
-                  return (
-                    <TableRow key={i}>
-                      <TableCell>
-                        <SeverityBadge label={label} bucket={bucket} score={score} vector={vector} />
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", findingStateClass(s(f.state)))}>
-                          {s(f.state)}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="max-w-[420px] font-medium whitespace-normal max-sm:order-first max-sm:basis-full sm:min-w-[24ch]">
-                        {canLink ? (
-                          <Link to={href.to} state={href.state} className={TITLE_LINK}>
-                            {s(f.title ?? f.id)}
-                          </Link>
-                        ) : (
-                          <span className={TITLE_LINK}>{s(f.title ?? f.id)}</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs whitespace-normal [overflow-wrap:anywhere] text-muted-foreground" title={s(f.program) || undefined}>{s(f.program)}</TableCell>
-                      <TableCell className="hidden text-xs whitespace-nowrap text-muted-foreground sm:table-cell" title={s(f.cwe) || undefined}>{s(f.cwe) || "—"}</TableCell>
-                      <TableCell className="hidden font-mono text-xs whitespace-nowrap text-muted-foreground md:table-cell" title={s(f.submitted) || undefined}>
-                        {s(f.submitted) ? s(f.submitted).slice(0, 16).replace("T", " ") : "—"}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-                {items.length === 0 && (
-                  <EmptyFiltersRow
-                    colSpan={6}
-                    filtered={filtersActive}
-                    filteredText="No findings match those filters."
-                    emptyText={findingsEmptyText(role)}
-                    onClear={() => clearParams(["state", "severity", "program"])}
-                  />
-                )}
-              </TableBody>
-            </Table>
-          </Card>
+          <FindingsTable
+            items={items}
+            role={role}
+            sort={sort}
+            emptyRow={
+              <EmptyFiltersRow
+                colSpan={7}
+                filtered={filtersActive}
+                filteredText="No findings match those filters."
+                emptyText={findingsEmptyText(role)}
+                onClear={() => clearParams(["state", "severity", "program"])}
+              />
+            }
+          />
           <Pager page={page} totalPages={totalPages} onPage={setPage} />
         </>
       )}
