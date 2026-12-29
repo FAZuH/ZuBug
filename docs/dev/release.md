@@ -18,26 +18,13 @@ declare `on: workflow_call`) first; a failure stops the release. It then:
    `chore(release): vX.Y.Z`, tags the commit and checks the tag does not
    exist yet;
 4. builds the web frontend and the release `zb` binary from that commit;
-5. runs the pre-publish hook (`.github/actions/pre-publish`) from the same
-   checkout: checks the tag matches the Cargo version, builds and tests
-   `ghcr.io/fazuh/zubug-serve:<version>`, `ghcr.io/fazuh/zubug-board:<version>`,
-   `ghcr.io/fazuh/zubug-proxy:<version>`,
-   `ghcr.io/fazuh/zubug-huntbrowser:<version>`,
-   `ghcr.io/fazuh/zubug-huntbrowser-relay:<version>`,
-   `ghcr.io/fazuh/zubug-egress-proxy:<version>` and
-   `ghcr.io/fazuh/zubug-login-browser:<version>`, then pushes all seven. Nothing
-   of the release is on GitHub yet, so a failure stops the run with no commit,
-   tag or GitHub Release published. A new package on GHCR starts private: make
-   it public once, by hand, after its first release;
-6. pushes only the tag, then publishes the GitHub Release with the
-   `zb-linux-x86_64` asset;
-7. pushes a `chore/release-vX.Y.Z` branch and opens a PR back to `main` as
+5. pushes only the tag, publishes the GitHub Release with the
+   `zb-linux-x86_64` asset, and builds and pushes the gated Docker image
+   `ghcr.io/fazuh/zubug-serve:<version>` after checking the tag matches the
+   Cargo version at the tagged commit;
+6. pushes a `chore/release-vX.Y.Z` branch and opens a PR back to `main` as
    `github-actions[bot]`;
-8. posts to Discord when `DISCORD_RELEASE_WEBHOOK_URL` is set.
-
-Steps 7 and 8 are best-effort: a failure there fails the step but not the
-release, because the release is already public. The PR step prints a warning
-with the manual recovery.
+7. posts to Discord when `DISCORD_RELEASE_WEBHOOK_URL` is set.
 
 The ruleset rejects direct pushes to `main`, so the release commit reaches
 `main` through that PR. Merge it with a merge commit: a squash or rebase
@@ -45,28 +32,17 @@ leaves the tagged commit out of `main`'s history, and the next release refuses
 to start while the latest tag is not reachable from `main`. The same guard
 blocks a second dispatch while the release PR is still open.
 
-When the computed changelog is empty, the publish job is skipped: no image is
-built or pushed and nothing is published. There is no dry-run input.
-
-### Recovering a failed run
-
-A failure before the tag is pushed (binary build, image build or test, image
-push) publishes no commit, tag or GitHub Release. Re-run the failed job after
-a transient error; after a fix on `main`, dispatch again. A failed image or tag
-push can leave `<version>` images in GHCR without a release (pullable if the
-package is public). The next run for that version builds again and overwrites
-those tags.
-
-If publishing the GitHub Release fails after the tag is pushed, the tag and
-the images exist and `main` is unchanged. Re-running does not recover,
-because the guard sees the unreleased tag and stops before any image is
-pushed: delete the tag and the `chore/release-vX.Y.Z` branch if it was
-pushed, then dispatch again.
+If publishing the GitHub Release fails after the tag is pushed, the tag
+exists and `main` is unchanged. Re-running does not recover, because the
+guard sees the unreleased tag: delete the tag and the
+`chore/release-vX.Y.Z` branch if it was pushed, then dispatch again.
 
 If opening the release PR or posting to Discord fails, the step shows failed
 and the run still succeeds, because the release is already public. The PR
 step prints a warning with the manual recovery. Open the release PR by hand
-from `chore/release-vX.Y.Z`, or from the tag if the branch was not pushed.
+from `chore/release-vX.Y.Z`, or from the tag if the branch was not pushed. A
+failure while building the binary happens before the tag is pushed; fix the
+cause and dispatch again.
 
 ## Running a release
 
@@ -78,9 +54,23 @@ Agents never dispatch this workflow from their own accounts: they use FAZuH's
 `gh` login, so the actor check cannot stop an agent acting as FAZuH.
 
 After the run, open the release PR. It is opened by `github-actions[bot]`, so
-its CI runs wait in an approval-required state: press **Approve workflows to
-run** on the PR, wait for the required checks, then approve the PR and merge
-it with a merge commit.
+GitHub holds its `pull_request` CI run in `action_required` (runs for PRs
+created with `GITHUB_TOKEN` wait for a write-access user to approve). Find
+the run and approve it:
+
+```sh
+gh run list --repo <owner>/<repo> --branch chore/release-vX.Y.Z --event pull_request --status action_required --json databaseId
+gh api --method POST repos/<owner>/<repo>/actions/runs/<run-id>/approve
+```
+
+`gh run approve` does not exist; pressing **Approve workflows to run** on the
+PR is the UI equivalent. Wait for the required checks, then approve the PR
+and merge it with a merge commit.
+
+The release PR gets no automatic Board review task (the sync only covers
+owner-authored commits). Create a `review` task by hand in channel `review`
+(`Review <owner/repo#n> at <sha>`), or add the `ready-for-agent` label where
+the repo has it, before merging through the normal review flow (`pr-land`).
 
 `release-preview.cjs` without `--bump` uses `.github/.config.cjs` `whatBump`
 instead: a `chore!(minor)` commit makes a minor release, `chore!(major)` a
@@ -245,9 +235,7 @@ missing list prints a notice and exits 0.
 
 The release uses the workflow `GITHUB_TOKEN` for the tag push, the release
 branch and the PR back to `main`. The caller grants `contents: write` and
-`pull-requests: write`; the publish job requests the same. Both also have
-`packages: write`, which the pre-publish hook uses to push the images to GHCR;
-the other jobs have `contents: read`. The repository
+`pull-requests: write`; the publish job requests the same. The repository
 must allow Actions to create pull requests: Settings -> Actions -> General ->
 Workflow permissions -> **Allow GitHub Actions to create and approve pull
 requests** on (`can_approve_pull_request_reviews: true`), with the default
@@ -259,10 +247,11 @@ printf '%s' '{"default_workflow_permissions":"read","can_approve_pull_request_re
   | gh api --method PUT repos/<owner>/<repo>/actions/permissions/workflow --input -
 ```
 
-The PR is opened by `github-actions[bot]`. Events caused by the workflow token
-do not start workflows normally; the PR's `pull_request` runs wait as
-approval-required until a maintainer presses **Approve workflows to run**. The
-ruleset keeps its approval and required checks; the release PR is reviewed and
-merged with a merge commit without using the ruleset bypass. The old `APP_ID`
-and `APP_PRIVATE_KEY` secrets are not used by this workflow and stay in the
-repository.
+The PR is opened by `github-actions[bot]`. Runs triggered by the workflow token
+do not start normally; the PR's `pull_request` run waits in `action_required`
+until a write-access user approves it (`POST /repos/{owner}/{repo}/actions/runs/{run_id}/approve`;
+see Running a release).
+The ruleset keeps its approval and required checks; the release PR is reviewed
+and merged with a merge commit without using the ruleset bypass. The old
+`APP_ID` and `APP_PRIVATE_KEY` secrets are not used by this workflow and stay
+in the repository.
