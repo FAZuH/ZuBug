@@ -17,8 +17,9 @@ import { openFront, pausedNames, programState, type FrontSession } from "./front
 import { createClaimHooks } from "./late.js"
 import { releasedChange, writeLabels } from "./labels.js"
 import { startDoorbell, type Doorbell, type DoorbellSeams } from "./doorbell.js"
+import { explain } from "./errors.js"
 import { boardName } from "./names.js"
-import { createPrograms, programChannel } from "./program.js"
+import { createPrograms, involved, programChannel, validProgram } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
 import { isReviewAssistant, label, listTasks, readTask } from "./tasks.js"
 import { DEFAULT_TIMES, parseTimes, TIMES_REFRESH_MS, type BoardTimes } from "./times.js"
@@ -618,12 +619,13 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     stop,
     /** Blocks a task for a needs-you request, labelled as the session's; returns the blocker's board name. */
     async blockTask(sessionID: string, task: string, detail: string): Promise<string> {
-      const { entry } = await join(sessionID)
+      const { session, entry } = await join(sessionID)
       const tie = front.sessions[sessionID]?.claim
-      const parentEntry = tie && tie.task === task ? watcher.sessions[tie.parent] : undefined
-      if (parentEntry) {
+      const parentID = tie && tie.task === task ? tie.parent : undefined
+      const parentEntry = parentID === undefined ? undefined : watcher.sessions[parentID]
+      if (parentEntry && parentID !== undefined) {
         await watcher.tasks(parentEntry).block(task, detail)
-        await endTie(ties(), tie.parent, task)
+        await endTie(ties(), parentID, task)
       } else {
         await watcher.tasks(entry).block(task, detail)
         await endTie(ties(), sessionID, task)
@@ -633,6 +635,21 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
         unset: ["block-ended"],
       })
       if (warning) options.log(new Error(warning))
+      const holderSession = parentEntry && parentID !== undefined ? front.sessions[parentID] : session
+      const holderEntry = parentEntry && parentID !== undefined ? parentEntry : entry
+      if (involved(session) && holderSession && involved(holderSession)) {
+        try {
+          await programs.sync(holderSession, holderEntry).catch((error: unknown) => {
+            options.log(new Error(`program channel: ${explain(error)}`))
+          })
+          const blocked = await readTask(watcher.client, holderEntry.name, task)
+          const program = label(blocked, "program")
+          if (validProgram(program))
+            await programs.announce(holderEntry.name, programChannel(program), `${programs.taskName(blocked)} blocked.`)
+        } catch (error) {
+          options.log(new Error(`program channel: ${explain(error)}`))
+        }
+      }
       return entry.name
     },
     /** Extends or unblocks a task as whoever blocked it (or the given board name). */
