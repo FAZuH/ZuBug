@@ -81,10 +81,37 @@ new_task() { # <channel> <text>
   agent agent-a -d "{\"channel\":\"$1\",\"text\":\"$2\"}" "$BASE/board/api/tasks" | json 'd["task"]["id"]'
 }
 task_state() { agent agent-a "$BASE/board/api/messages/$1" | json 'd["message"]["task"]["state"]'; }
+# Runs compose quietly, showing its output when it fails.
+compose_quiet() {
+  local out
+  if ! out=$(compose "$@" 2>&1); then
+    echo "$out" >&2
+    return 1
+  fi
+}
+# After a stop or kill, `compose start` can fail while the container is still
+# transitioning. Retry until compose reports the board running.
+start_board() {
+  local out
+  for _ in $(seq 1 30); do
+    out=$(compose up -d board 2>&1) && return 0
+    sleep 0.5
+  done
+  echo "$out" >&2
+  expect "board start" 0 1
+}
 # After a restart. `up --wait` would sit out the first health check interval.
 wait_board() {
+  local state
   for _ in $(seq 1 60); do
     [ "$(agent_status agent-a "$BASE/board/api/me")" != 200 ] || return 0
+    state=$(docker inspect -f '{{.State.Status}}' "$(compose ps -a -q board)" 2>/dev/null || true)
+    case "$state" in
+      exited | dead)
+        compose logs --tail 20 board >&2 || true
+        expect "board back" 200 "container $state"
+        ;;
+    esac
     sleep 0.5
   done
   expect "board back" 200 "$(agent_status agent-a "$BASE/board/api/me")"
@@ -216,12 +243,12 @@ expect "socket in zb-serve" no "$(compose exec -T zb-serve sh -c '[ -e /run/boar
 # A task and a claim survive a restart and a kill -9.
 held=$(new_task hunts/x "$TASK_TEXT held")
 expect "claim" 200 "$(agent_status agent-a -d '{"lease":600}' "$BASE/board/api/tasks/$held/claim")"
-compose restart board >/dev/null 2>&1
+compose_quiet restart board
 wait_board
 expect "claim after restart" claimed "$(task_state "$held")"
-compose kill -s KILL board >/dev/null 2>&1
+compose_quiet kill -s KILL board
 expect "board down" 502 "$(agent_status agent-a "$BASE/board/api/tasks")"
-compose start board >/dev/null 2>&1
+start_board
 wait_board
 expect "claim after kill -9" claimed "$(task_state "$held")"
 
@@ -230,7 +257,7 @@ blocked_backup=$(new_task hunts/x "$TASK_TEXT blocked before backup")
 expect "block before backup" 200 "$(agent_status agent-b -d '{"reason":"waiting on account"}' "$BASE/board/api/tasks/$blocked_backup/block")"
 backup_until=$(agent agent-b -d '{"hours":30}' "$BASE/board/api/tasks/$blocked_backup/block-until" | json 'd["until"]')
 compose exec -T board rm -f /data/snapshot/local.db
-compose restart board >/dev/null 2>&1
+compose_quiet restart board
 wait_board
 compose exec -T board sh -c \
   'cd /data && mkdir -p local &&
@@ -260,7 +287,7 @@ restore() { # <backup file>
      if [ -f restore/zubug-settings.json ]; then mv restore/zubug-settings.json zubug-settings.json; fi
      if [ -f restore/zubug-blocks.json ]; then mv restore/zubug-blocks.json zubug-blocks.json; fi' <"$1" >/dev/null 2>&1
 }
-compose stop board >/dev/null 2>&1
+compose_quiet stop board
 # A broken backup changes nothing.
 head -c "$(($(wc -c <"$WORK/board-backup.tar") / 2))" "$WORK/board-backup.tar" >"$WORK/cut.tar"
 : >"$WORK/empty.tar"
@@ -269,13 +296,13 @@ head -c "$(python3 -c 'import sys, tarfile; print(tarfile.open(sys.argv[1]).getm
   "$WORK/board-backup.tar" >"$WORK/boundary.tar"
 for broken in cut empty boundary; do
   if restore "$WORK/$broken.tar"; then expect "restore of a $broken file" refused accepted; fi
-  compose start board >/dev/null 2>&1
+  start_board
   wait_board
   expect "old data after a $broken backup" 200 "$(agent_status agent-a "$BASE/board/api/messages/$later")"
-  compose stop board >/dev/null 2>&1
+  compose_quiet stop board
 done
 restore "$WORK/board-backup.tar"
-compose start board >/dev/null 2>&1
+start_board
 wait_board
 expect "restored task" claimed "$(task_state "$held")"
 expect "later task is gone" 404 "$(agent_status agent-a "$BASE/board/api/messages/$later")"
