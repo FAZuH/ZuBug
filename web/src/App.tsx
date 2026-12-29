@@ -69,11 +69,8 @@ import {
   TITLE_LINK,
   ViewTitle,
   findingStateClass,
-  huntDate,
-  normalizedOf,
-  huntSlug,
-  huntStateClass,
   huntStateDot,
+  normalizedOf,
 } from "@/components/shared";
 import { AGENT_STATES, ROSTER_ORDER } from "@/lib/agent-machine";
 import {
@@ -111,6 +108,7 @@ import { NewCampaignView } from "@/views/campaigns/new-campaign-view";
 import { CampaignDetailView } from "@/views/campaigns/campaign-detail-view";
 import { BudgetsView } from "@/views/campaigns/budgets-view";
 import { MachinesView } from "@/views/machines/machines-view";
+import { HuntsTable } from "@/views/hunts/hunts-table";
 import { useWaitingCount } from "@/views/permissions/data";
 import { PermissionsView } from "@/views/permissions/permissions-view";
 import { QUEUE_STATE, reviewPath } from "@/lib/review";
@@ -1349,58 +1347,19 @@ function HuntsView({ search }: { search: string }) {
         <LoadingRows />
       ) : (
         <>
-          <Card className="gap-0 overflow-hidden py-0 shadow-none" role="region" aria-label="Hunts table">
-            <Table className="stack-table">
-              <TableHeader>
-                <TableRow>
-                  <SortableHead column="date" defaultDir="desc" sort={sort}>Hunt</SortableHead>
-                  <TableHead>Program</TableHead>
-                  <TableHead className="hidden sm:table-cell">Asset</TableHead>
-                  <SortableHead column="state" sort={sort}>State</SortableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((h, i) => {
-                  const date = huntDate(h);
-                  return (
-                    <TableRow key={i}>
-                      <TableCell className="max-w-[340px] whitespace-normal max-sm:flex-1">
-                        <span className="font-medium break-words" title={s(h.name) || undefined}>
-                          {huntSlug(h)}
-                        </span>
-                        {date && (
-                          <span className="block font-mono text-[11px] text-muted-foreground tabular-nums">{date}</span>
-                        )}
-                        {s(h.asset) && (
-                          <span className="block font-mono text-xs break-words whitespace-normal text-muted-foreground sm:hidden">
-                            {s(h.asset)}
-                          </span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs whitespace-normal [overflow-wrap:anywhere] text-muted-foreground max-sm:order-last max-sm:basis-full max-sm:pt-0">{s(h.program)}</TableCell>
-                      <TableCell className="hidden max-w-[260px] font-mono text-xs whitespace-normal break-words text-muted-foreground sm:table-cell">
-                        {s(h.asset) || "—"}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className={cn("font-mono text-[11px] whitespace-normal", huntStateClass(s(h.state)))}>
-                          {s(h.state)}
-                        </Badge>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-                {items.length === 0 && (
-                  <EmptyFiltersRow
-                    colSpan={4}
-                    filtered={filtersActive}
-                    filteredText="No hunts match those filters."
-                    emptyText="No hunts yet."
-                    onClear={() => clearParams(["state", "program", "q"])}
-                  />
-                )}
-              </TableBody>
-            </Table>
-          </Card>
+          <HuntsTable
+            items={items}
+            search={search}
+            empty={
+              <EmptyFiltersRow
+                colSpan={5}
+                filtered={filtersActive}
+                filteredText="No hunts match those filters."
+                emptyText="No hunts yet."
+                onClear={() => clearParams(["state", "program", "q"])}
+              />
+            }
+          />
           <Pager page={page} totalPages={totalPages} onPage={setPage} />
         </>
       )}

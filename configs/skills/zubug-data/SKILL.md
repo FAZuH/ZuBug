@@ -14,7 +14,12 @@ description: >-
 
 Hunt data lives outside git in the store root (`--root` > `$ZUBUG_DATA` > nearest `.zubug` marker > `$XDG_DATA_HOME/zubug` > `~/.local/share/zubug`).
 Records, events and the ledger are rows in `store.db` (SQLite, WAL);
-finding and hunt directories hold artifacts (reports, `FORM.md`,
+the ledger is table `ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)`,
+one JSON object per row in `data` with required `ts`, `target`, `verdict` plus
+optional fields (field list in `docs/zb.md`). Read it with
+`sqlite3 <db> 'SELECT data FROM ledger ORDER BY seq'` or
+`search_records(scope: "ledger")`.
+Finding and hunt directories hold artifacts (reports, `FORM.md`,
 `NOTES.md`, evidence, git repos). `zb` is the only writer of record rows;
 agents read records through the zb MCP tools (or `sqlite3`), finding markdown
 artifacts through `read_artifact`, and
@@ -142,8 +147,11 @@ without the query when done.
   BLOCKED or RULED_OUT. With `live: true` (submission day, @zubug-scope) it
   also reads the live scope and may record `BY_HAND`, which is not a pass.
 - `search_records(query: "cache poisoning")`: prior work (ledger, finding
-  metadata, hunt summaries). Lists and searches return one page: follow
-  `next_offset`. A long record continues from `offset`.
+  metadata, hunt summaries). A `kind: "ledger"` hit is already the full entry:
+  `get_record` has no ledger kind, and its `ref` (`ledger.jsonl:N`) is an
+  identifier only — never pass it to `get_record` or `get_path`. Lists and
+  searches return one page: follow `next_offset`. A long record continues from
+  `offset`.
 - `list_records(kind: "hunt", state: "open", program: "example")`.
 - `list_findings(program: "example")`, `get_record(kind: "finding", ref: <slug>)`.
 - `read_artifact(ref: <slug>, kind: "all|form|notes|video-review|critic")`:
