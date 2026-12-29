@@ -290,6 +290,20 @@ describe("permissions", () => {
     expect(server.requestPuts).toEqual([])
   })
 
+  test("a repeated permission.asked for the same id auto-accepts only once", async () => {
+    const server = fakeCampaignServer()
+    server.mode.autoAccept = true
+    const { harness } = await hunting(server)
+
+    await askPermission(harness)
+    await harness.event("permission.asked", PERMISSION())
+
+    expect(harness.permissionReplies).toEqual([
+      { sessionID: "ses_hunter", requestID: "per_1", decision: "once" },
+    ])
+    expect(server.requestPuts).toEqual([])
+  })
+
   test("with the server unreachable auto accept is off and nothing is approved", async () => {
     const server = fakeCampaignServer()
     server.mode.autoAccept = true
@@ -397,6 +411,59 @@ describe("permissions", () => {
     expect(harness.permissionReplies).toEqual([])
 
     await harness.tick()
+    expect(harness.permissionReplies).toHaveLength(1)
+    expect(harness.permissionReplies[0]).toMatchObject({ requestID: "per_1", decision: "once" })
+  })
+
+  test("a not-found permission reply is treated as done, quiet and not retried", async () => {
+    const { harness, server } = await hunting()
+    await askPermission(harness)
+    server.mode.decisions = [{ id: "r-hunt-box-1-per_1", outcome: "approved_once" }]
+    harness.failPermissionReplyNotFound(1)
+
+    await harness.tick()
+
+    expect(harness.permissionReplies).toEqual([])
+    expect(harness.errors.filter((error) => error.includes("campaign permission reply"))).toEqual([])
+    expect(storedPending(harness, "r-hunt-box-1-per_1")).toBeUndefined()
+
+    await harness.tick()
+    expect(server.last().applied).toEqual(["r-hunt-box-1-per_1"])
+    expect(harness.permissionReplies).toEqual([])
+    expect(harness.errors.filter((error) => error.includes("campaign permission reply"))).toEqual([])
+  })
+
+  test("concurrent replies to the same permission send one reply", async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let entered = 0
+    let enteredTwo: (() => void) | undefined
+    const two = new Promise<void>((resolve) => {
+      enteredTwo = resolve
+    })
+    const server = fakeCampaignServer()
+    server.mode.autoAccept = true
+    const { harness } = await hunting(server, {
+      onPermissionReply: async () => {
+        entered += 1
+        if (entered === 2) enteredTwo?.()
+        await gate
+      },
+    })
+    harness.permissions.set("ses_hunter", [PERMISSION()])
+    harness.emitData("permission.asked", PERMISSION())
+    await waitFor(() => entered >= 1)
+    server.mode.decisions = [{ id: "r-hunt-box-1-per_1", outcome: "approved_once" }]
+
+    const ticking = harness.tick()
+    await Promise.race([two, Bun.sleep(100)])
+    release()
+    await ticking
+    await waitFor(() => harness.permissionReplies.length >= 1)
+    await Bun.sleep(20)
+
     expect(harness.permissionReplies).toHaveLength(1)
     expect(harness.permissionReplies[0]).toMatchObject({ requestID: "per_1", decision: "once" })
   })

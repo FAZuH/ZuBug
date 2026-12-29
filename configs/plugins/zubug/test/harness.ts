@@ -158,6 +158,8 @@ export interface HarnessOptions {
   onPrompt?: (sessionID: string) => Promise<void> | void
   // Runs inside session.get, to see or delay a lookup.
   onSessionGet?: (sessionID: string) => Promise<void> | void
+  // Runs inside permission.reply, to see or delay a reply.
+  onPermissionReply?: (input: Record<string, unknown>) => Promise<void> | void
 }
 
 export async function setupPlugin(options: HarnessOptions = {}) {
@@ -219,6 +221,7 @@ export async function setupPlugin(options: HarnessOptions = {}) {
   const formReplies: Array<Record<string, unknown>> = []
   const formCancels: Array<Record<string, unknown>> = []
   let permissionReplyFailures = 0
+  let permissionReplyNotFoundFailures = 0
   let formReplyFailures = 0
   let formCancelFailures = 0
   let permissionListFailures = 0
@@ -369,10 +372,22 @@ export async function setupPlugin(options: HarnessOptions = {}) {
       },
       reply: async (input: Record<string, unknown>) => {
         sessionCalls.push("permission.reply")
+        if (permissionReplyNotFoundFailures > 0) {
+          permissionReplyNotFoundFailures -= 1
+          const requestID = String(input.requestID ?? "")
+          throw Object.assign(new Error("PermissionNotFoundError: permission not found"), {
+            name: "PermissionNotFoundError",
+            _tag: "PermissionNotFoundError",
+            code: 404,
+            status: 404,
+            data: { _tag: "PermissionNotFoundError", requestID, message: "Permission not found" },
+          })
+        }
         if (permissionReplyFailures > 0) {
           permissionReplyFailures -= 1
           throw new Error("permission reply rejected")
         }
+        await options.onPermissionReply?.(input)
         permissionReplies.push(input)
         const sessionID = String(input.sessionID ?? "")
         const requestID = String(input.requestID ?? "")
@@ -452,6 +467,9 @@ export async function setupPlugin(options: HarnessOptions = {}) {
     formCancels,
     failPermissionReply: (times = 1) => {
       permissionReplyFailures = times
+    },
+    failPermissionReplyNotFound: (times = 1) => {
+      permissionReplyNotFoundFailures = times
     },
     failFormReply: (times = 1) => {
       formReplyFailures = times

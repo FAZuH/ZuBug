@@ -270,6 +270,7 @@ export interface PluginOptions {
   forms?: Record<string, Array<Record<string, unknown>>>
   onInterrupt?: (sessionID: string) => Promise<void>
   onPrompt?: (sessionID: string) => Promise<void> | void
+  onPermissionReply?: (input: Record<string, unknown>) => Promise<void> | void
   sessionNotFound?: ReadonlySet<string>
   createdSessionPrefix?: string
   sessionGetFails?: boolean
@@ -300,6 +301,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
     ...(options.forms ? { forms: options.forms } : {}),
     ...(options.onInterrupt ? { onInterrupt: options.onInterrupt } : {}),
     ...(options.onPrompt ? { onPrompt: options.onPrompt } : {}),
+    ...(options.onPermissionReply ? { onPermissionReply: options.onPermissionReply } : {}),
     env: { HOSTNAME: "hunt-box-1", ZUBUG_CAMPAIGNS: undefined, ...options.env },
     context: {
       agent: {
