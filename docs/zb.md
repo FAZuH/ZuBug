@@ -31,7 +31,7 @@ separate.
 │   ├── platforms / vendors      id, data (JSON)
 │   ├── programs                 platform, handle, data
 │   ├── hunts                    name (<date>-<slug>), data
-│   ├── findings                 platform, handle, slug, data
+│   ├── findings                 platform, handle, slug, data, updated_at (last write time)
 │   ├── events                   seq, program, data (one row per event)
 │   ├── finding_reach            program, finding, state, seq, ts (earliest reach per state)
 │   ├── ledger                   seq, data (one row per ledger entry)
@@ -418,7 +418,7 @@ row/group; when priority 4 is present, priority 5 amounts are dropped.
 
 ### Snapshots (program and platform pages)
 
-Full page snapshots are stored in the `snapshots` table (schema v9) for a
+Full page snapshots are stored in the `snapshots` table (schema v10) for a
 program (`subject` is `platform/handle`) or a platform (`subject` is the
 platform id). Each row keeps `kind`, `name`, `version`, `source`, `fetched_at`,
 `sha256`, `text`, `html`, `text_bytes`, `html_bytes` and `login_wall`; the
@@ -1609,7 +1609,9 @@ comma-joined token filters (`state`, `severity`, `event`, `actor`) with
 single values unchanged, plus a whitelisted `sort`/`dir` ordering per
 endpoint; `/api/values?field=platforms|tags|events|actors|programs&q=&limit=`
 returns distinct stored spellings (`programs` as `platform/handle`) for
-filter autocomplete. `/api/agents` lists the agent
+filter autocomplete. Finding list rows and detail objects carry `updated_at`
+(UTC ISO 8601, the row's last write time; triggers set it on insert and update,
+and v10 backfills it from `submitted`). `/api/agents` lists the agent
 presence registry (`agent`, `machine`, `session`, `project`,
 `state`, `first_seen`, `last_seen`) and projects `state` as `offline`
 when `last_seen` is older than `PRESENCE_OFFLINE_SECONDS` (120 s); a read
@@ -1859,7 +1861,7 @@ Limits:
 
 #### Campaigns, budgets, machines and plugin routes
 
-Campaigns, budgets and machine state are durable in `store.db` (schema v9).
+Campaigns, budgets and machine state are durable in `store.db` (schema v10).
 The `/api/campaigns`, `/api/budgets`, `/api/machines` and `/api/requests` routes are admin-only:
 they need the admin web session cookie (a reviewer gets `403` and no cookie is
 `401`), and a present `Origin` on a mutation (`POST`, `PUT` or `DELETE`) must
