@@ -105,7 +105,7 @@ wait_board() {
   local state
   for _ in $(seq 1 60); do
     [ "$(agent_status agent-a "$BASE/board/api/me")" != 200 ] || return 0
-    state=$(docker inspect -f '{{.State.Status}}' "$(compose ps -q board)" 2>/dev/null || true)
+    state=$(docker inspect -f '{{.State.Status}}' "$(compose ps -a -q board)" 2>/dev/null || true)
     case "$state" in
       exited | dead)
         compose logs --tail 20 board >&2 || true
