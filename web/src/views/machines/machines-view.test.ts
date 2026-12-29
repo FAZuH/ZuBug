@@ -14,7 +14,7 @@ const machine: Machine = {
   healthy: false,
   problems: ["no_check_in", "version", "workspace", "model", "context_watch"],
   last_check_in: "2026-01-05T11:30:05Z",
-  zb_version: "0.7.0",
+  zb_version: "9.9.9",
   auto_accept: false,
   excluded: false,
   assignment: { coordinator: true, orchestrator: true },
@@ -87,7 +87,7 @@ describe("MachineRow", () => {
     const html = renderToStaticMarkup(createElement(MachineRow, { ...rowProps, machine }));
     expect(html).toContain("hunt-box-1");
     expect(html).toContain('<time title="2026-01-05T11:30:05Z">5 min ago</time>');
-    expect(html).toContain("0.7.0");
+    expect(html).toContain("9.9.9");
     expect(html).toContain("coordinator, foreman");
     expect(html).not.toContain("<a ");
   });
