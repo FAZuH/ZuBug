@@ -300,8 +300,8 @@ The board holds ZuBug's tasks, shared by all agents and machines: use the
 `zboard_*` tools; people read it at `/board/`. Hunt work never goes on
 `board_*`: where a machine has it, that is another board, for the chief and
 other projects. A task has one holder; the claim, not a list snapshot, is the
-truth. Of the subagents, only hunter, environment and poc-video have the tools:
-the brief carries what the others need.
+truth. Of the subagents, only hunter and poc-video have the tools: the brief
+carries what the others need. `scout` and `environment` run setup without a task.
 
 With no server configured there are no `zboard_*` tools; with a server that has
 no board, each tool answers that there is none. Neither blocks anybody: skip
@@ -315,7 +315,7 @@ Creating:
   that program that has not ended (ready, waiting, claimed, blocked); nothing
   warns about a duplicate.
 - The foreman creates the task (hunt, kind, focus, text), claims it, and names
-  its number in the brief before starting the subagent.
+  its number in the brief before starting the hunter or video subagent.
 - Work that needs files on one machine: set `machine`. Work for one agent: set
   `for`.
 - At most 20 parts. Complete a part nobody needs any more with the result
@@ -326,8 +326,8 @@ Creating:
 
 Working:
 
-- The parent claims the number in the brief before starting the subagent; the
-  subagent works under that claim and never sees its token.
+- The parent claims the number in the brief before starting a hunter or video
+  subagent; the subagent works under that claim and never sees its token.
 - A subagent may only renew its task with a progress note, release it early
   with a handoff note, or let it expire. It cannot claim, create, complete,
   fail, block, assign, cancel, reopen or unblock: it reports the result to its
