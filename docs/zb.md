@@ -2086,7 +2086,7 @@ like `/files/`, not the web session, and refuse any `Origin` header with `403`.
   "api": 1,
   "machine": "hunt-box-1",
   "boot_id": "b-7f3a",
-  "zb_version": "0.7.0",
+  "zb_version": "9.9.9",
   "ready": {"workspace": true, "model": true, "context_watch": true},
   "campaign": "c-3",
   "sessions": [
