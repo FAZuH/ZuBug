@@ -221,6 +221,7 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
 
   return {
     taskLabel: controller.taskLabel,
+    campaignPrograms: controller.campaignPrograms,
     hasSlot: controller.hasSlot,
     mayWake: controller.mayWake,
     admitChild: controller.admitChild,

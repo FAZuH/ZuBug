@@ -307,7 +307,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
       ? { re: messageID(replyTo) }
       : { channel: program ? programChannel(program) : channelOf((await lookup(optional(input.hunt)!)).id) }
     const channel = target.channel ?? (await readTask(client, me, target.re!)).channel
-    if (channel.startsWith(PROGRAMS)) await given.programs.require(session, entry, channel)
+    if (channel.startsWith(PROGRAMS)) await given.programs.require(sessionID, session, entry, channel)
     const { message, unknown } = await postMessage(client, me, target, body, to)
     await given.worked(sessionID)
     const where = replyTo ? `thread #${message.re}` : message.channel
@@ -444,7 +444,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
           text: { type: "string", description: "Markdown. The first line is the title of a new thread" },
           reply_to: ID,
           hunt: { type: "string", description: "Start a thread in this hunt's channel" },
-          program: { type: "string", description: "<platform>/<handle>: tell the others holding a task of this program. Only for one you hold a task of" },
+          program: { type: "string", description: "<platform>/<handle>: tell the others holding a task of this program. Only for one you hold a task of, or your campaign's program" },
           to: { ...texts, description: "Agent names to wake" },
         },
         ["text"],

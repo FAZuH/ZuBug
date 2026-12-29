@@ -826,6 +826,7 @@ const server = {
         ...(campaigns
           ? {
               campaignLabel: campaigns.taskLabel,
+              campaignPrograms: campaigns.campaignPrograms,
               hasSlot: campaigns.hasSlot,
               mayWake: campaigns.mayWake,
               isWaiting: campaigns.isWaiting,
