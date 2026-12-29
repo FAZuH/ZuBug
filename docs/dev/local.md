@@ -61,10 +61,10 @@ server; run it rather than exporting these by hand:
 | `ZUBUG_CACHE` | `target/local-dev/cache/zubug` |
 | `HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` | `target/local-dev/{home,config,cache}` |
 
-`zb serve` also reads `ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_SNAPSHOT` and
-`ZUBUG_FORCE_SNAPSHOT`; the full resolution order for every root is in
-[`docs/zb.md`](../zb.md#runtime-directories). The token is passed with
-`--token-file`, which wins over the environment.
+`zb serve` also reads `ZUBUG_SERVE_TOKEN_FILE`, `ZUBUG_ADMIN_TOKEN_FILE`,
+`ZUBUG_SNAPSHOT` and `ZUBUG_FORCE_SNAPSHOT`; the full resolution order for every
+root is in [`docs/zb.md`](../zb.md#runtime-directories). The tokens are passed
+with `--token-file` and `--admin-token-file`, which win over the environment.
 
 ## Seeding
 

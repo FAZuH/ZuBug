@@ -95,6 +95,11 @@ pub fn cmd_serve(
 ) -> Res<i32> {
     let token = auth::load_server_token(&config.token_path)?;
     let admin_token = auth::load_server_token(&config.admin_token_path)?;
+    if token == admin_token {
+        return zb_err(
+            "zb serve: the admin token must differ from the serve token; use a separate admin token file",
+        );
+    }
     let discord =
         crate::discord::load_notifier(config.webhook_file.as_deref(), config.public_url.as_deref());
     run(

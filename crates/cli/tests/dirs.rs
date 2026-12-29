@@ -374,6 +374,7 @@ fn verify_zb_ws_env_pins_and_unsets_overrides() {
         "ZUBUG_WEB_DATA_DIR",
         "ZUBUG_SNAPSHOT",
         "ZUBUG_SERVE_TOKEN_FILE",
+        "ZUBUG_ADMIN_TOKEN_FILE",
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME",
         "XDG_BIN_HOME",

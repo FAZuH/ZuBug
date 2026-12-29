@@ -720,6 +720,43 @@ fn serve_tokens_are_separated_between_mcp_and_admin_mcp() {
 }
 
 #[test]
+fn serve_refuses_equal_serve_and_admin_tokens() {
+    let t = T::new();
+    t.init();
+    let serve_path = write_token(&t.tmp, 0o600);
+    let admin_path = write_admin_token(&t.tmp, 0o600);
+    let serve_s = serve_path.display().to_string();
+    let admin_s = admin_path.display().to_string();
+
+    // Same value in separate files is refused.
+    fs::write(&admin_path, format!("{TOKEN}\n")).unwrap();
+    let (code, _out, err) = t.run(&[
+        "serve",
+        "--token-file",
+        &serve_s,
+        "--admin-token-file",
+        &admin_s,
+        "--port",
+        "0",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("must differ"), "{}", err);
+
+    // The same file for both is refused too.
+    let (code, _out, err) = t.run(&[
+        "serve",
+        "--token-file",
+        &serve_s,
+        "--admin-token-file",
+        &serve_s,
+        "--port",
+        "0",
+    ]);
+    assert_eq!(code, 1);
+    assert!(err.contains("must differ"), "{}", err);
+}
+
+#[test]
 fn serve_requires_an_admin_token_file_with_the_same_precedence() {
     let t = T::new();
     t.init();

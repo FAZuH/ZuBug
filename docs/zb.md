@@ -136,6 +136,7 @@ the plugins mirror the same chains where they resolve paths in TypeScript.
 | Web state dir (`auth.db`: accounts, sessions, assignments, token resets) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
 | Web snapshot file (read-only fallback) | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `<store>/web-snapshot.db` |
 | Server token file | `zb serve --token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `config.json` `server.token_file` | required (no implicit path) |
+| Admin token file | `zb serve --admin-token-file` > `ZUBUG_ADMIN_TOKEN_FILE` > `config.json` `server.admin_token_file` | required (no implicit path) |
 | Server Discord webhook file | `config.json` `server.webhook_file` > `ZUBUG_SERVE_WEBHOOK_FILE` > `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` when present | none (no Discord message) |
 | Install bin dir (`zb` symlink) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | `~/.local/bin` |
 | Plugin project config dir (`plugin.json`, `config.env`, `token`) | `ZUBUG_PROJECT_CONFIG_DIR` > `<project>/.opencode/zubug` | `<project>/.opencode/zubug` |
@@ -1592,9 +1593,10 @@ empty or whitespace-only `ZUBUG_SERVE_TOKEN_FILE` falls back to
 Rust resolver overrides. The admin token file path is `--admin-token-file`,
 then `ZUBUG_ADMIN_TOKEN_FILE`, then `server.admin_token_file` in
 `config.json`, with the same empty/whitespace fallback and untrimmed
-handling. Both are required at startup (neither is generated), the token
-values themselves are never argv or config, and each file must be mode
-`0600` (group/other bits are refused) and is never logged.
+handling. Both are required at startup (neither is generated) and their
+values must differ, the token values themselves are never argv or config, and
+each file must be mode `0600` (group/other bits are refused) and is never
+logged.
 A missing or wrong token is a `401`, with an empty body on `/mcp` and git
 routes and a JSON error on `/files/` and `/plugin/*`. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:

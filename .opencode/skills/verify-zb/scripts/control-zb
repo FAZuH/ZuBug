@@ -669,7 +669,7 @@ serve_http() {
 }
 
 cmd_serve_probe() {
-  local run store home token auth_header base port pid rc status reason sid
+  local run store home token admin_token auth_header base port pid rc status reason sid
   local noauth badtoken init list call sse shutdown
   local assertions log sse_log out api init_body
   noauth=fail
@@ -704,9 +704,12 @@ cmd_serve_probe() {
   store="$run/instance/store"
   home="$run/instance/home"
   token="$run/instance/server-token"
+  admin_token="$run/instance/admin-token"
   auth_header="$run/instance/auth-header"
   printf 'verify-serve-token-%s\n' "$$" >"$token"
   chmod 600 "$token" || return 1
+  printf 'verify-admin-token-%s\n' "$$" >"$admin_token"
+  chmod 600 "$admin_token" || return 1
   printf 'Authorization: Bearer %s\n' "$(cat "$token")" >"$auth_header"
   chmod 600 "$auth_header" || return 1
   if [ ! -f "$store/.zubug" ]; then
@@ -727,7 +730,7 @@ cmd_serve_probe() {
       USER=tester \
       GIT_CONFIG_GLOBAL=/dev/null \
       GIT_CONFIG_SYSTEM=/dev/null \
-      "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token"
+      "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token" --admin-token-file "$admin_token"
   ) >"$run/evidence/serve.out" 2>"$log" &
   pid=$!
   port=""
@@ -1049,6 +1052,9 @@ campaigns_schema_gate() { # <run> <store> <assertions> <detail> <seed> <doctor-j
 
 campaigns_start_serve() { # <run> <store> <home> <token> <serve-log> <serve-out>
   local run=$1 store=$2 home=$3 token=$4 serve_log=$5 serve_out=$6 pid port
+  local admin_token="$run/instance/admin-token"
+  printf 'verify-admin-token-%s\n' "$$" >"$admin_token"
+  chmod 600 "$admin_token" || return 1
   : >"$serve_log"
   (
     CDPATH= cd -- "$run" || exit 127
@@ -1061,7 +1067,7 @@ campaigns_start_serve() { # <run> <store> <home> <token> <serve-log> <serve-out>
       USER=tester \
       GIT_CONFIG_GLOBAL=/dev/null \
       GIT_CONFIG_SYSTEM=/dev/null \
-      "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token"
+      "$BIN" --root "$store" serve --bind 127.0.0.1 --port 0 --token-file "$token" --admin-token-file "$admin_token"
   ) >"$serve_out" 2>"$serve_log" &
   pid=$!
   CAMPAIGNS_SERVER_PID=$pid
@@ -3326,7 +3332,7 @@ cmd_ws_env() {
   fi
   ws=$(require_ws "$name") || return 1
   home="$ws/instance/home"
-  printf '%s\n' 'unset DISCORD_NOTIFY_SECRETS_FILE ZB_BUGCROWD_TOKEN_FILE ZB_BUGCROWD_API_TOKEN ZUBUG_INSTALL_REEXEC ZUBUG_PROJECT_CONFIG_DIR ZUBUG_CONFIG_DIR ZUBUG_BIN_DIR ZUBUG_WEB_DATA_DIR ZUBUG_SNAPSHOT ZUBUG_SERVE_TOKEN_FILE XDG_CACHE_HOME XDG_DATA_HOME XDG_BIN_HOME'
+  printf '%s\n' 'unset DISCORD_NOTIFY_SECRETS_FILE ZB_BUGCROWD_TOKEN_FILE ZB_BUGCROWD_API_TOKEN ZUBUG_INSTALL_REEXEC ZUBUG_PROJECT_CONFIG_DIR ZUBUG_CONFIG_DIR ZUBUG_BIN_DIR ZUBUG_WEB_DATA_DIR ZUBUG_SNAPSHOT ZUBUG_SERVE_TOKEN_FILE ZUBUG_ADMIN_TOKEN_FILE XDG_CACHE_HOME XDG_DATA_HOME XDG_BIN_HOME'
   printf 'export HOME=%q\n' "$home"
   printf 'export XDG_CONFIG_HOME=%q\n' "$home/.config"
   printf 'export XDG_STATE_HOME=%q\n' "$home/.local/state"

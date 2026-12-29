@@ -886,8 +886,8 @@ frees the port. The `board-data` volume stays; `huntbrowser`,
 `huntbrowser-relay` and `egress-proxy` keep no data.
 
 Stop the container (`docker compose down`, keep the volume) and restart
-the previous `zb serve` with the same root and token file (and any
-relocated `ZUBUG_WEB_DATA_DIR`/`ZUBUG_SNAPSHOT`/config/cache env). The
+the previous `zb serve` with the same root and serve/admin token files (and any
+relocated `ZUBUG_WEB_DATA_DIR`/`ZUBUG_SNAPSHOT`/`ZUBUG_ADMIN_TOKEN_FILE`/config/cache env). The
 previous binary reads the same store. The newer binary migrates `auth.db` to
 accounts: the old password moves to `admin`, old sessions are deleted, and the
 legacy `credential` row keeps a copy of the admin password, so the previous
