@@ -66,6 +66,34 @@ export interface RequestFlowDeps {
 
 const words = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
+const notFoundText = (text: string): boolean => /PermissionNotFoundError|permission not found|not found|\b404\b/i.test(text)
+
+/** Whether a host error says the permission request is already gone. */
+const permissionNotFound = (error: unknown): boolean => {
+  const seen = new Set<unknown>()
+  const visit = (value: unknown, depth: number): boolean => {
+    if (value === null || value === undefined || depth > 3) return false
+    if (typeof value === "string") return notFoundText(value)
+    if (typeof value !== "object" || seen.has(value)) return false
+    seen.add(value)
+    const record = value as Record<string, unknown>
+    for (const key of ["status", "statusCode", "code"]) {
+      const field = record[key]
+      if (field === 404 || field === "404") return true
+    }
+    for (const key of ["name", "_tag", "type"]) {
+      const field = record[key]
+      if (typeof field === "string" && /PermissionNotFound|NotFound/i.test(field)) return true
+    }
+    if (typeof record.message === "string" && notFoundText(record.message)) return true
+    for (const key of ["cause", "data", "body", "error", "response"]) {
+      if (key in record && visit(record[key], depth + 1)) return true
+    }
+    return false
+  }
+  return visit(error, 0)
+}
+
 const listOf = (value: unknown): Record<string, unknown>[] => {
   const data = asRecord(value)?.data ?? value
   return Array.isArray(data) ? data.flatMap((one) => asRecord(one) ?? []) : []
@@ -103,6 +131,16 @@ export function createRequestFlow(deps: RequestFlowDeps) {
   const puts = new Map<string, Promise<void>>()
   /** Single-flight withdrawal per request id. */
   const withdraws = new Map<string, Promise<void>>()
+  /** Single-flight permission reply per session and request id. */
+  const permissionReplyFlights = new Map<string, Promise<boolean>>()
+  /** Permission asks already answered, or already gone, so never replied again. */
+  const permissionSettled = new Set<string>()
+  const rememberSettledPermission = (key: string): void => {
+    permissionSettled.add(key)
+    if (permissionSettled.size <= 4096) return
+    const oldest = permissionSettled.values().next().value
+    if (oldest !== undefined) permissionSettled.delete(oldest)
+  }
 
   const permissionDetailsOf = (permission: PermissionLike) => {
     const source = asRecord(permission.source)
@@ -158,26 +196,43 @@ export function createRequestFlow(deps: RequestFlowDeps) {
   }
 
   /** Applies a permission reply; `true` when applied or the ask is already gone. */
-  const replyPermission = async (
+  const replyPermission = (
     sessionID: string,
     requestID: string,
     decision: "once" | "reject",
     message?: string,
   ): Promise<boolean> => {
-    try {
-      if (!deps.permission?.reply) throw new Error("the host has no permission replies")
-      await deps.permission.reply({
-        sessionID,
-        requestID,
-        decision,
-        ...(decision === "reject" ? { message: message && message.trim() !== "" ? message : "The request was refused." } : {}),
-      })
-      return true
-    } catch (error) {
-      sayFailure(requestID, "campaign permission reply", error)
-      const open = await openPermission(sessionID, requestID)
-      return open === false
-    }
+    const key = `${sessionID}\u0000${requestID}`
+    if (permissionSettled.has(key)) return Promise.resolve(true)
+    const active = permissionReplyFlights.get(key)
+    if (active) return active
+    const task = (async (): Promise<boolean> => {
+      try {
+        if (!deps.permission?.reply) throw new Error("the host has no permission replies")
+        await deps.permission.reply({
+          sessionID,
+          requestID,
+          decision,
+          ...(decision === "reject" ? { message: message && message.trim() !== "" ? message : "The request was refused." } : {}),
+        })
+        rememberSettledPermission(key)
+        return true
+      } catch (error) {
+        if (permissionNotFound(error)) {
+          rememberSettledPermission(key)
+          return true
+        }
+        sayFailure(requestID, "campaign permission reply", error)
+        const open = await openPermission(sessionID, requestID)
+        if (open === false) rememberSettledPermission(key)
+        return open === false
+      }
+    })()
+    permissionReplyFlights.set(key, task)
+    void task.then(() => {
+      if (permissionReplyFlights.get(key) === task) permissionReplyFlights.delete(key)
+    })
+    return task
   }
 
   const replyForm = async (
