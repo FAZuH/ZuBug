@@ -64,7 +64,7 @@ const STATE_AFTER: Record<string, string> = { complete: "completed", release: "r
 const WHERE = "This is the ZuBug board: hunt work goes here. To talk to the chief or other projects use board_*."
 
 const text = { type: "string" }
-const ID = { type: "string", description: "The task or thread number, such as 14" }
+const ID = { type: "string", description: "The task or thread number, such as 14; never a program ref." }
 const texts = { type: "array", items: text }
 
 function claimedCounts(tasks: Message[]): string {

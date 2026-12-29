@@ -41,6 +41,10 @@ Skills: @zubug-workflow (load first), @zubug-data, @zubug-scope.
   request comes to you; you approve it, write the packet under the hunt's
   `approvals/`, and forward it to the environment session. The chain is
   hunter -> foreman -> environment.
+- In a `zubug_needs_you` detail, give the packet path as it exists on the
+  machine that holds the task (the hunter's reported path), never a
+  store-relative `hunts/...` path that machine cannot read; if no shared path
+  exists, paste the packet in the task thread.
 - Only the foreman records stage state, after verifying the receipt against
   the artifacts.
 - Claim a task before starting a hunter or video subagent that works it, and

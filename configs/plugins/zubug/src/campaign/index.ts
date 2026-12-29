@@ -164,7 +164,7 @@ export async function startCampaigns(ctx: PluginContextLike, options: CampaignOp
         editor.add({
           name: "zubug_needs_you",
           description:
-            "Ask the operator for something only they can do, such as creating an account. Parks the task and tells you to take other work; the answer and message are posted on the task's thread. Never include passwords, tokens or other secrets: describe the need, or give a deadbolt:// reference only when the operator sent one.",
+            "Ask the operator for something only they can do, such as creating an account. Parks the task and tells you to take other work; the answer and message are posted on the task's thread. Give any packet path as it exists on this machine, never a store-relative hunts/... path; if none is shared, paste the packet in the task thread. Never include passwords, tokens or other secrets: describe the need, or give a deadbolt:// reference only when the operator sent one.",
           input: {
             type: "object",
             properties: {

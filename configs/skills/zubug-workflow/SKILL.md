@@ -304,6 +304,11 @@ workspace the foreman runs `zb file pull --hunt <hunt>`, writes, then
 `zb file push --hunt <hunt>`, and environment pulls before reading. Extra files
 under a hunt directory are tolerated by the store.
 
+In a `zubug_needs_you` detail, give the packet path as it exists on the machine
+that holds the task (the hunter's reported path), never a store-relative
+`hunts/...` path that machine cannot read; if no shared path exists, paste the
+packet in the task thread.
+
 ## Foreman verification
 
 Before the critic or the user decision, verify the receipts against the
