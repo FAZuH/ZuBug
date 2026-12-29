@@ -1881,7 +1881,13 @@ fn program_detail(st: &WebState, platform: &str, handle: &str) -> ApiResult<http
     Ok(ok_json(200, v))
 }
 
-fn project_finding(platform: &str, handle: &str, slug: &str, data: &str) -> Value {
+fn project_finding(
+    platform: &str,
+    handle: &str,
+    slug: &str,
+    data: &str,
+    updated_at: Option<&str>,
+) -> Value {
     let v = parse_data(data);
     let raw = v.get("severity").cloned().unwrap_or(Value::Null);
     let stored_raw = v
@@ -1899,6 +1905,7 @@ fn project_finding(platform: &str, handle: &str, slug: &str, data: &str) -> Valu
         "program": get("program"),
         "cwe": get("cwe"),
         "submitted": get("submitted"),
+        "updated_at": updated_at,
         "severity_raw": stored_raw,
         "severity_normalized": normalize_record_severity(&v),
     })
@@ -1910,11 +1917,18 @@ struct FindingRow {
     handle: String,
     slug: String,
     data: String,
+    updated_at: Option<String>,
     program: String,
 }
 
 impl FindingRow {
-    fn new(platform: String, handle: String, slug: String, data: String) -> Self {
+    fn new(
+        platform: String,
+        handle: String,
+        slug: String,
+        data: String,
+        updated_at: Option<String>,
+    ) -> Self {
         let program = match parse_data(&data).get("program") {
             Some(Value::String(s)) => s.clone(),
             Some(other) => other.to_string(),
@@ -1925,6 +1939,7 @@ impl FindingRow {
             handle,
             slug,
             data,
+            updated_at,
             program,
         }
     }
@@ -2006,7 +2021,7 @@ fn list_findings(
             .map(|(l, o)| format!(" LIMIT {l} OFFSET {o}"))
             .unwrap_or_default();
         let sql = format!(
-            "SELECT platform, handle, slug, data FROM findings WHERE {where_sql} ORDER BY {order_sql}{limit_sql}"
+            "SELECT platform, handle, slug, data, updated_at FROM findings WHERE {where_sql} ORDER BY {order_sql}{limit_sql}"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(param_list.iter()), |r| {
@@ -2015,12 +2030,13 @@ fn list_findings(
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (p, h, s, d) = row?;
-            out.push(FindingRow::new(p, h, s, d));
+            let (p, h, s, d, updated_at) = row?;
+            out.push(FindingRow::new(p, h, s, d, updated_at));
         }
         Ok(out)
     };
@@ -2056,7 +2072,15 @@ fn list_findings(
         total = count(&where_sql).map_err(db_err)?;
         items = rows
             .iter()
-            .map(|row| project_finding(&row.platform, &row.handle, &row.slug, &row.data))
+            .map(|row| {
+                project_finding(
+                    &row.platform,
+                    &row.handle,
+                    &row.slug,
+                    &row.data,
+                    row.updated_at.as_deref(),
+                )
+            })
             .collect();
     } else {
         // Severity normalizes in Rust, so fetch candidates, filter, sort and
@@ -2126,7 +2150,15 @@ fn list_findings(
             .into_iter()
             .skip(offset)
             .take(limit)
-            .map(|(row, _, _)| project_finding(&row.platform, &row.handle, &row.slug, &row.data))
+            .map(|(row, _, _)| {
+                project_finding(
+                    &row.platform,
+                    &row.handle,
+                    &row.slug,
+                    &row.data,
+                    row.updated_at.as_deref(),
+                )
+            })
             .collect();
     }
     Ok(ok_json(
@@ -2143,7 +2175,13 @@ fn list_findings(
 // severity_raw could supply the bucket.
 const SEVERITY_CANDIDATE_SQL: &str = "(json_type(data, '$.severity') IN ('object', 'number', 'true', 'false', 'array') OR (json_type(data, '$.severity') = 'text' AND (trim(json_extract(data, '$.severity')) = '' OR trim(json_extract(data, '$.severity')) GLOB '[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '-[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '+[0-9]*' OR trim(json_extract(data, '$.severity')) GLOB '.[0-9]*' OR lower(json_extract(data, '$.severity')) LIKE '%critical%' OR lower(json_extract(data, '$.severity')) LIKE '%crit%' OR lower(json_extract(data, '$.severity')) LIKE '%high%' OR lower(json_extract(data, '$.severity')) LIKE '%medium%' OR lower(json_extract(data, '$.severity')) LIKE '%moderate%' OR lower(json_extract(data, '$.severity')) LIKE '%low%' OR lower(json_extract(data, '$.severity')) LIKE '%informational%' OR lower(json_extract(data, '$.severity')) LIKE '%info%' OR lower(json_extract(data, '$.severity')) LIKE '%information%' OR lower(json_extract(data, '$.severity')) LIKE '%none%' OR lower(json_extract(data, '$.severity')) LIKE '%negligible%' OR lower(json_extract(data, '$.severity')) LIKE '%unknown%')) OR (json_extract(data, '$.severity') IS NULL AND (json_extract(data, '$.severity_type') IS NOT NULL OR json_extract(data, '$.severity_raw') IS NOT NULL)))";
 
-fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) -> Value {
+fn finding_detail_value(
+    platform: &str,
+    handle: &str,
+    slug: &str,
+    data: &str,
+    updated_at: Option<&str>,
+) -> Value {
     let mut v = parse_data(data);
     let raw = v.get("severity").cloned().unwrap_or(Value::Null);
     let stored_raw = v
@@ -2155,6 +2193,7 @@ fn finding_detail_value(platform: &str, handle: &str, slug: &str, data: &str) ->
         m.insert("platform".into(), json!(platform));
         m.insert("handle".into(), json!(handle));
         m.insert("slug".into(), json!(slug));
+        m.insert("updated_at".into(), json!(updated_at));
         m.insert("severity_normalized".into(), norm);
         m.insert("severity_raw".into(), stored_raw);
     }
@@ -2208,18 +2247,26 @@ fn finding_detail(
     if !auth.may_see(account, &format!("{platform}/{handle}/{slug}")) {
         return Err(api_err(404, "finding not found"));
     }
-    let data = finding_data(st, platform, handle, slug)?;
+    let conn = open_conn(st)?;
+    let (data, updated_at): (String, Option<String>) = detail_query(
+        conn.query_row(
+            "SELECT data, updated_at FROM findings WHERE platform = ?1 AND handle = ?2 AND slug = ?3",
+            params![platform, handle, slug],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ),
+        "finding not found",
+    )?;
     Ok(ok_json(
         200,
-        finding_detail_value(&platform, &handle, &slug, &data),
+        finding_detail_value(&platform, &handle, &slug, &data, updated_at.as_deref()),
     ))
 }
 
 fn finding_by_id(st: &WebState, id: &str) -> ApiResult<httpd::Response> {
     let conn = open_conn(st)?;
-    let (p, h, s, d): (String, String, String, String) = detail_query(
+    let (p, h, s, d, updated_at): (String, String, String, String, Option<String>) = detail_query(
         conn.query_row(
-            "SELECT platform, handle, slug, data FROM findings WHERE json_extract(data, '$.id') = ?1 LIMIT 1",
+            "SELECT platform, handle, slug, data, updated_at FROM findings WHERE json_extract(data, '$.id') = ?1 LIMIT 1",
             params![id],
             |r| {
                 Ok((
@@ -2227,12 +2274,16 @@ fn finding_by_id(st: &WebState, id: &str) -> ApiResult<httpd::Response> {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
                 ))
             },
         ),
         "finding not found",
     )?;
-    Ok(ok_json(200, finding_detail_value(&p, &h, &s, &d)))
+    Ok(ok_json(
+        200,
+        finding_detail_value(&p, &h, &s, &d, updated_at.as_deref()),
+    ))
 }
 
 fn hunts_search_clause(filter: &str, clauses: &mut Vec<String>, params: &mut Vec<String>) {
