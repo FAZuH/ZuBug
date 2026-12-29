@@ -1575,7 +1575,7 @@ async function probe({ base, tokenFile, runDir, browserPath }) {
         "fleet subagents limit present",
       );
       const fleetSubagents = await phonePage.eval(() => {
-        const list = document.querySelector('ul[aria-label="Limits"]');
+        const list = document.querySelector('ul[aria-label="Limits"], ul[aria-label="Limits and usage"]');
         if (!list) return false;
         const fleet = [...list.children].find((li) => __text(li).startsWith("Fleet"));
         return Boolean(fleet && __text(fleet).includes("subagents"));
