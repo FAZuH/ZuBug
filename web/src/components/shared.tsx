@@ -20,6 +20,15 @@ export function Eyebrow({ children, className }: { children: ReactNode; classNam
 /** A page's `<h1>`. A word breaks only when it alone is wider than the line. */
 export const PAGE_TITLE_CLASS = "min-w-0 font-pixel text-[22px] leading-[28px] break-words outline-none";
 
+/** A name that opens its page: a finger can hit it. */
+export const TITLE_LINK =
+  "[overflow-wrap:anywhere] underline-offset-2 hover:text-primary hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center";
+
+export function normalizedOf(f: AnyObj): AnyObj {
+  const n = f.severity_normalized;
+  return n && typeof n === "object" ? (n as AnyObj) : {};
+}
+
 export function ViewTitle({ children }: { children: ReactNode }) {
   return (
     <h1 tabIndex={-1} data-view-title className={cn("mt-1", PAGE_TITLE_CLASS)}>

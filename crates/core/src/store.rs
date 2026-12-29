@@ -30,7 +30,7 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 const EVENT_REACH_VIEW: &str = "CREATE VIEW IF NOT EXISTS event_reach AS
 SELECT program,
@@ -99,6 +99,24 @@ const FINDING_REACH_BACKFILL: &str = "INSERT INTO finding_reach (program, findin
 SELECT program, finding, state, seq, ts FROM event_reach WHERE true
 ON CONFLICT(program, finding, state) DO UPDATE SET seq = excluded.seq, ts = excluded.ts
 WHERE excluded.seq < finding_reach.seq";
+
+const FINDINGS_UPDATED_AT_INSERT_TRIGGER: &str =
+    "CREATE TRIGGER IF NOT EXISTS findings_updated_at_insert AFTER INSERT ON findings
+WHEN NEW.updated_at IS NULL OR NEW.updated_at = ''
+BEGIN
+  UPDATE findings SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  WHERE platform = NEW.platform AND handle = NEW.handle AND slug = NEW.slug
+    AND (updated_at IS NULL OR updated_at <> strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+END";
+
+const FINDINGS_UPDATED_AT_UPDATE_TRIGGER: &str =
+    "CREATE TRIGGER IF NOT EXISTS findings_updated_at_update AFTER UPDATE ON findings
+WHEN NEW.updated_at IS OLD.updated_at
+BEGIN
+  UPDATE findings SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+  WHERE platform = NEW.platform AND handle = NEW.handle AND slug = NEW.slug
+    AND updated_at IS NOT strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+END";
 
 /// Ordered schema upgrades: (target version, SQL). `bootstrap_schema` runs
 /// the step for `current + 1` until the store reaches SCHEMA_VERSION, and
@@ -216,6 +234,37 @@ const MIGRATIONS: &[(i64, &str)] = &[
          CREATE INDEX IF NOT EXISTS snapshots_subject ON snapshots (subject_kind, subject, kind, name);",
     ),
     (9, FINDING_REACH_BACKFILL),
+    (
+        10,
+        "DROP TRIGGER IF EXISTS findings_updated_at_insert;
+         DROP TRIGGER IF EXISTS findings_updated_at_update;
+         CREATE TABLE findings_v10 (
+           platform TEXT NOT NULL,
+           handle TEXT NOT NULL,
+           slug TEXT NOT NULL,
+           data TEXT NOT NULL,
+           updated_at TEXT,
+           PRIMARY KEY (platform, handle, slug)
+         );
+         INSERT INTO findings_v10 (platform, handle, slug, data, updated_at)
+           SELECT platform, handle, slug, data, json_extract(data, '$.submitted') FROM findings;
+         DROP TABLE findings;
+         ALTER TABLE findings_v10 RENAME TO findings;
+         CREATE TRIGGER IF NOT EXISTS findings_updated_at_insert AFTER INSERT ON findings
+         WHEN NEW.updated_at IS NULL OR NEW.updated_at = ''
+         BEGIN
+           UPDATE findings SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE platform = NEW.platform AND handle = NEW.handle AND slug = NEW.slug
+             AND (updated_at IS NULL OR updated_at <> strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+         END;
+         CREATE TRIGGER IF NOT EXISTS findings_updated_at_update AFTER UPDATE ON findings
+         WHEN NEW.updated_at IS OLD.updated_at
+         BEGIN
+           UPDATE findings SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE platform = NEW.platform AND handle = NEW.handle AND slug = NEW.slug
+             AND updated_at IS NOT strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
+         END;",
+    ),
 ];
 
 const SCHEMA: &[&str] = &[
@@ -224,7 +273,9 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS vendors (id TEXT PRIMARY KEY, data TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS programs (platform TEXT NOT NULL, handle TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (platform, handle))",
     "CREATE TABLE IF NOT EXISTS hunts (name TEXT PRIMARY KEY, data TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS findings (platform TEXT NOT NULL, handle TEXT NOT NULL, slug TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (platform, handle, slug))",
+    "CREATE TABLE IF NOT EXISTS findings (platform TEXT NOT NULL, handle TEXT NOT NULL, slug TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT, PRIMARY KEY (platform, handle, slug))",
+    FINDINGS_UPDATED_AT_INSERT_TRIGGER,
+    FINDINGS_UPDATED_AT_UPDATE_TRIGGER,
     "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, program TEXT NOT NULL, data TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS events_program_seq ON events (program, seq)",
     "CREATE TABLE IF NOT EXISTS finding_reach (program TEXT NOT NULL, finding TEXT NOT NULL, state TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT, PRIMARY KEY (program, finding, state))",
@@ -4256,5 +4307,131 @@ mod tests {
             .agent_event_append("hunter-a", "control", &Value::String("x".to_string()), None)
             .unwrap_err();
         assert!(err.contains("payload"), "{}", err);
+    }
+
+    #[test]
+    fn migration_to_v10_adds_finding_updated_at_and_backfills_submitted() {
+        let store = test_store();
+        let conn = store.open_db().unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS findings_updated_at_insert;
+             DROP TRIGGER IF EXISTS findings_updated_at_update;
+             CREATE TABLE findings_v9 (
+               platform TEXT NOT NULL,
+               handle TEXT NOT NULL,
+               slug TEXT NOT NULL,
+               data TEXT NOT NULL,
+               PRIMARY KEY (platform, handle, slug)
+             );
+             INSERT INTO findings_v9 (platform, handle, slug, data) VALUES
+               ('hackerone', 'acme', 'with-submitted', '{\"id\":\"with-submitted\",\"submitted\":\"2026-01-02T03:04:05Z\"}'),
+               ('hackerone', 'acme', 'without-submitted', '{\"id\":\"without-submitted\"}');
+             DROP TABLE findings;
+             ALTER TABLE findings_v9 RENAME TO findings;
+             UPDATE schema_version SET version = 9;",
+        )
+        .unwrap();
+        drop(conn);
+
+        store.bootstrap_schema().unwrap();
+
+        let conn = store.open_db().unwrap();
+        let version: i64 = conn
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let backfilled: Option<String> = conn
+            .query_row(
+                "SELECT updated_at FROM findings WHERE slug = 'with-submitted'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(backfilled.as_deref(), Some("2026-01-02T03:04:05Z"));
+        let absent: Option<String> = conn
+            .query_row(
+                "SELECT updated_at FROM findings WHERE slug = 'without-submitted'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(absent, None);
+    }
+
+    #[test]
+    fn finding_updated_at_triggers_follow_insert_and_update() {
+        let store = test_store();
+        let conn = store.open_db().unwrap();
+        conn.execute(
+            "INSERT INTO findings (platform, handle, slug, data) VALUES ('hackerone', 'acme', 's', '{\"id\":\"s\"}')",
+            [],
+        )
+        .unwrap();
+        let inserted: Option<String> = conn
+            .query_row(
+                "SELECT updated_at FROM findings WHERE slug = 's'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let inserted = inserted.expect("insert sets updated_at");
+        assert_eq!(
+            inserted.len(),
+            24,
+            "UTC ISO 8601 with milliseconds: {inserted}"
+        );
+        assert_eq!(&inserted[10..11], "T", "{inserted}");
+        assert!(inserted.ends_with('Z'), "{inserted}");
+
+        // An explicit updated_at is kept on insert and on update.
+        conn.execute(
+            "INSERT INTO findings (platform, handle, slug, data, updated_at) VALUES ('hackerone', 'acme', 'explicit', '{\"id\":\"explicit\"}', '2025-05-05T05:05:05Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE findings SET updated_at = '2000-01-01T00:00:00Z' WHERE slug = 's'",
+            [],
+        )
+        .unwrap();
+        let pinned: String = conn
+            .query_row(
+                "SELECT updated_at FROM findings WHERE slug = 's'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pinned, "2000-01-01T00:00:00Z");
+
+        // Updating the record data moves updated_at to now.
+        conn.execute(
+            "UPDATE findings SET data = '{\"id\":\"s\",\"title\":\"changed\"}' WHERE slug = 's'",
+            [],
+        )
+        .unwrap();
+        let changed: String = conn
+            .query_row(
+                "SELECT updated_at FROM findings WHERE slug = 's'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_ne!(changed, "2000-01-01T00:00:00Z");
+        assert!(changed.ends_with('Z'), "{changed}");
+
+        // A self-update of updated_at alone must not loop or drop the row.
+        conn.execute(
+            "UPDATE findings SET updated_at = updated_at WHERE slug = 's'",
+            [],
+        )
+        .unwrap();
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM findings WHERE slug = 's'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1);
     }
 }

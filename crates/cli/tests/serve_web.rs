@@ -2168,6 +2168,14 @@ fn api_findings_multi_filters_unknown_and_sorts() {
         json!("2026-01-03T00:00:00Z"),
         "projection carries submitted"
     );
+    let updated_at = by_submitted["findings"][0]["updated_at"]
+        .as_str()
+        .unwrap_or("");
+    assert!(!updated_at.is_empty(), "projection carries updated_at");
+    assert!(
+        updated_at.ends_with('Z'),
+        "updated_at is UTC ISO 8601: {updated_at}"
+    );
     assert_eq!(get_json("/api/findings?sort=bogus").status, 400);
     assert_eq!(get_json("/api/findings?sort=title&dir=bogus").status, 400);
 
