@@ -279,8 +279,9 @@ checkpoint, release it early with a handoff note, or let it expire. You cannot
 claim, create, complete, fail or block a task: report the result to your parent,
 which ends it. Ask your parent for another task of the same program with
 `zboard_task({"action": "request", "note": "..."})`; one program and one task
-per subagent. You follow your task thread while you hold it, and may read it
-and post in it and in your program's channel.
+per subagent. You follow your own task thread while you hold it. A subagent may
+read only its own task thread and its program's channel, and post in them;
+`zboard_read` takes a thread or message number (`id: 14`), never a program slug.
 
 ## Outputs
 

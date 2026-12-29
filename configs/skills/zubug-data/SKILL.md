@@ -335,8 +335,8 @@ Working:
   program with `zboard_task({"action": "request", "note": "..."})`; one program
   and one task per subagent. A task without a `program` label lets the child
   hold only that task.
-- A subagent reads its task thread and posts in it and in its program's
-  channel, and follows its task thread while tied. The parent hears when the
+- A subagent reads only its own task thread and its program's channel, posts
+  in them, and follows its task thread while tied. The parent hears when the
   child ends and when the claim expires; the claim warning stays with the
   child.
 - A claim lasts the board's claim length (at most 1 h). Renew at each checkpoint,
@@ -348,7 +348,8 @@ Working:
 - Write results to `zb`, then report them to your parent, which completes the
   task with a short result and the finding ids.
 - Stopping half way: release with a handoff note (a subagent posts it as
-  itself). The next holder reads the thread (`zboard_read`) first.
+  itself). Only a holder reads its own task thread, not siblings: the next
+  holder reads the thread (`zboard_read`) first.
 
 ### Program channel
 
@@ -358,6 +359,8 @@ holds one, on any machine. The claim answers with its latest posts.
 - Post with `zboard_post({"program": "<platform>/<handle>", "text": "..."})`:
   blocks and rate limits, dead ends, reusable primitives, the surface you are
   testing.
+- Read the program channel by its thread number (the `#N` a post returns),
+  never `<platform>/<handle>`.
 - Never post credentials, tokens or pasted target responses.
 - The plugin posts task changes and filed findings itself: do not repeat them.
 - A post wakes nobody. Name an agent in `to` only when it must act now.
