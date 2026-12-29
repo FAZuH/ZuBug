@@ -158,7 +158,8 @@ endpoint), and no exported record mirror exists.
   For another machine, post that content in the task thread. In a server
   workspace push it: the next agent pulls the finding.
 - A hunter or video job starts from a task (@zubug-data "Work board"): claim
-  it before starting the subagent and name its number in the brief. The
+  it before starting the subagent and name its number in the brief. Setup
+  (`scout`, `environment`) and the other stages start without a task. The
   subagent renews or releases it and asks for another; only the parent
   completes, fails or blocks it.
 - Every return is a receipt: `STATE`, one line, evidence paths, and what only
