@@ -78,9 +78,22 @@ Agents never dispatch this workflow from their own accounts: they use FAZuH's
 `gh` login, so the actor check cannot stop an agent acting as FAZuH.
 
 After the run, open the release PR. It is opened by `github-actions[bot]`, so
-its CI runs wait in an approval-required state: press **Approve workflows to
-run** on the PR, wait for the required checks, then approve the PR and merge
-it with a merge commit.
+GitHub holds its `pull_request` CI run in `action_required` (runs for PRs
+created with `GITHUB_TOKEN` wait for a write-access user to approve). Find
+the run and approve it:
+
+```sh
+gh run list --repo <owner>/<repo> --branch chore/release-vX.Y.Z --event pull_request --status action_required --json databaseId
+gh api --method POST repos/<owner>/<repo>/actions/runs/<run-id>/approve
+```
+
+`gh run approve` does not exist; pressing **Approve workflows to run** on the
+PR is the UI equivalent. Wait for the required checks, then approve the PR
+and merge it with a merge commit.
+
+Agent Board creates one review task per PR commit; if the release PR (opened
+by `github-actions[bot]`) has no `review` task, create one by hand in channel
+`review` before merging with a merge commit.
 
 `release-preview.cjs` without `--bump` uses `.github/.config.cjs` `whatBump`
 instead: a `chore!(minor)` commit makes a minor release, `chore!(major)` a
@@ -260,9 +273,11 @@ printf '%s' '{"default_workflow_permissions":"read","can_approve_pull_request_re
 ```
 
 The PR is opened by `github-actions[bot]`. Events caused by the workflow token
-do not start workflows normally; the PR's `pull_request` runs wait as
-approval-required until a maintainer presses **Approve workflows to run**. The
-ruleset keeps its approval and required checks; the release PR is reviewed and
-merged with a merge commit without using the ruleset bypass. The old `APP_ID`
-and `APP_PRIVATE_KEY` secrets are not used by this workflow and stay in the
-repository.
+do not start workflows normally; GitHub holds the PR's `pull_request` run in
+`action_required` (runs for PRs created with `GITHUB_TOKEN` wait for a
+write-access user to approve) until a write-access user approves it
+(`gh api --method POST repos/<owner>/<repo>/actions/runs/<run-id>/approve`;
+see Running a release). The ruleset keeps its approval and required checks;
+the release PR is reviewed and merged with a merge commit without using the
+ruleset bypass. The old `APP_ID` and `APP_PRIVATE_KEY` secrets are not used by
+this workflow and stay in the repository.
