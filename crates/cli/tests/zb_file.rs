@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -483,6 +483,86 @@ fn answer(headers: &str, body: &str) -> String {
         "HTTP/1.1 200 OK\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+}
+
+/// A fake file server that answers the listing with an empty one and each PUT
+/// with `interim` heads before reading the body and sending `final_response`.
+fn fake_upload_server(interim: String, final_response: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut length = 0usize;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() <= 2 {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            if request_line.starts_with("PUT ") {
+                stream.write_all(interim.as_bytes()).unwrap();
+                let mut body = vec![0u8; length];
+                reader.read_exact(&mut body).unwrap();
+                stream.write_all(final_response.as_bytes()).unwrap();
+            } else {
+                let listing = answer("X-Record-Dir: findings/hackerone/acme/leak\r\n", "[]");
+                stream.write_all(listing.as_bytes()).unwrap();
+            }
+            stream.flush().unwrap();
+        }
+    });
+    url
+}
+
+fn push_from_fake(interim: &str, final_response: &str) -> (T, Machine, String) {
+    let t = T::new();
+    t.init();
+    let url = fake_upload_server(interim.to_string(), final_response.to_string());
+    let token = write_token(&t.tmp, 0o600);
+    login(&t, &url, &token);
+    let client = machine(&t, "client", Some(server_entry(&url)));
+    let old = t.tmp.join("old/findings/hackerone/acme/leak");
+    write(&old.join("NOTES.md"), "old notes\n");
+    (t, client, old.display().to_string())
+}
+
+#[test]
+fn an_upload_after_two_continue_heads_is_stored() {
+    let interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n";
+    let stored = "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (t, client, from) = push_from_fake(interim, stored);
+
+    let out = client.ok(&t, &["file", "push", LEAK[0], LEAK[1], "--from", &from]);
+
+    assert!(out.contains("sent: NOTES.md\n"), "{out}");
+    assert!(out.ends_with("1 sent, 0 not sent\n"), "{out}");
+}
+
+#[test]
+fn a_refusal_after_two_continue_heads_is_shown() {
+    let interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n";
+    let body = json!({"error": "file not found"}).to_string();
+    let refusal = format!(
+        "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (t, client, from) = push_from_fake(interim, &refusal);
+
+    let out = client.fails(&t, &["file", "push", LEAK[0], LEAK[1], "--from", &from]);
+
+    assert!(
+        out.contains("failed: NOTES.md: server: file not found (HTTP 404)\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("0 sent, 1 not sent\n"), "{out}");
 }
 
 /// A machine connected to a server that answers everything with `response`.
