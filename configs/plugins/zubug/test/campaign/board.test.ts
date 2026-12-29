@@ -54,7 +54,7 @@ async function campaign(
     ...(options.skew ? { skew: options.skew } : {}),
     ...(options.permissions ? { permissions: options.permissions } : {}),
     ...(options.context ? { context: options.context } : {}),
-    campaign: { manual: true, zbVersion: async () => "0.7.0", onStart: (started: CampaignApi) => (api = started) },
+    campaign: { manual: true, zbVersion: async () => "9.9.9", onStart: (started: CampaignApi) => (api = started) },
   })
   const tick = async (): Promise<void> => {
     await flush()

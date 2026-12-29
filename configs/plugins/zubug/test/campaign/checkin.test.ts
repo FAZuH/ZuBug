@@ -72,7 +72,7 @@ describe("check-in", () => {
       api: 1,
       machine: "hunt-box-1",
       boot_id: expect.stringMatching(/^b-[0-9a-f]+$/),
-      zb_version: "0.7.0",
+      zb_version: "9.9.9",
       ready: { workspace: true, model: true, context_watch: true },
       campaign: null,
       sessions: [],

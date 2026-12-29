@@ -337,7 +337,7 @@ export async function startCampaign(server: CampaignServer = fakeCampaignServer(
       _campaign: {
         manual: true,
         now: () => clock.now,
-        zbVersion: async () => "0.7.0",
+        zbVersion: async () => "9.9.9",
         onStart: (started: CampaignApi) => (api = started),
         ...(options.seams ?? {}),
       },
