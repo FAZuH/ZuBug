@@ -66,6 +66,7 @@ pub(crate) enum Verb {
     Agent,
     Gc,
     File,
+    Fleet,
 }
 
 /// What a command does with the records of the local store.
@@ -80,7 +81,7 @@ enum Access {
 }
 
 impl Verb {
-    const ALL: [Verb; 34] = [
+    const ALL: [Verb; 35] = [
         Verb::Init,
         Verb::Path,
         Verb::Platform,
@@ -115,6 +116,7 @@ impl Verb {
         Verb::Agent,
         Verb::Gc,
         Verb::File,
+        Verb::Fleet,
     ];
 
     fn name(self) -> &'static str {
@@ -153,6 +155,7 @@ impl Verb {
             Verb::Agent => "agent",
             Verb::Gc => "gc",
             Verb::File => "file",
+            Verb::Fleet => "fleet",
         }
     }
 
@@ -277,6 +280,21 @@ impl Verb {
                 "events" => Some("poll_events"),
                 _ => None,
             }),
+            Verb::Fleet => Records(match sub {
+                "list-machines" => Some("list_machines"),
+                "update-machine" => Some("update_machine"),
+                "get-budgets" => Some("get_budgets"),
+                "set-budgets" => Some("set_budgets"),
+                "list-campaigns" => Some("list_campaigns"),
+                "get-campaign" => Some("get_campaign"),
+                "create-campaign" => Some("create_campaign"),
+                "start-campaign" => Some("start_campaign"),
+                "stop-campaign" => Some("stop_campaign"),
+                "resume-campaign" => Some("resume_campaign"),
+                "list-requests" => Some("list_requests"),
+                "decide-request" => Some("decide_request"),
+                _ => None,
+            }),
         }
     }
 }
@@ -397,9 +415,15 @@ pub(crate) fn tool_for(leaf: &[&str]) -> &'static str {
     }
 }
 
+fn is_fleet(tool: &str) -> bool {
+    zb_mcp::Scope::fleet().has(tool)
+}
+
 fn tool_advice(tool: &str) -> String {
     if is_registered(tool) {
         format!("Use the MCP tool {tool}.")
+    } else if is_fleet(tool) {
+        format!("Use the MCP tool {tool} on the admin endpoint (/admin/mcp).")
     } else {
         format!("Use the MCP tool {tool} (admin toolset).")
     }
@@ -411,6 +435,8 @@ fn tools_advice(tools: &[&str]) -> String {
         .map(|tool| {
             if is_registered(tool) {
                 tool.to_string()
+            } else if is_fleet(tool) {
+                format!("{tool} (admin endpoint /admin/mcp)")
             } else {
                 format!("{tool} (admin toolset)")
             }
@@ -509,6 +535,7 @@ mod tests {
     #[test]
     fn every_advised_tool_exists() {
         let all = zb_mcp::Scope::new(Some("all"), false).unwrap();
+        let fleet = zb_mcp::Scope::fleet();
         let unknown: Vec<&str> = CLI_LEAVES
             .iter()
             .filter_map(|leaf| {
@@ -521,7 +548,7 @@ mod tests {
                     _ => None,
                 }
             })
-            .filter(|tool| !all.has(tool))
+            .filter(|tool| !all.has(tool) && !fleet.has(tool))
             .collect();
         assert_eq!(unknown, Vec::<&str>::new());
     }

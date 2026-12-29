@@ -22,6 +22,7 @@ HOSTILE_ENV=(
   "ZUBUG_SNAPSHOT=/host/snapshot.db"
   "ZUBUG_WEB_SECURE_COOKIE=1"
   "ZUBUG_SERVE_TOKEN_FILE=/host/serve-token"
+  "ZUBUG_ADMIN_TOKEN_FILE=/host/admin-token"
   "ZUBUG_SERVE_PORT=9999"
   "ZUBUG_SERVE_BIND=10.9.9.9"
   "ZUBUG_PROJECT_CONFIG_DIR=/host/project-config"
@@ -49,6 +50,7 @@ RELOCATED_ENV=(
   "ZB_SERVE_SNAPSHOT=/srv/snapshot.db"
   "ZB_SERVE_SECURE_COOKIE=1"
   "ZB_SERVE_TOKEN_FILE=/srv/serve-token"
+  "ZB_SERVE_ADMIN_TOKEN_FILE=/srv/admin-token"
   "ZB_SERVE_PORT=7800"
   "ZB_SERVE_BIND=10.1.2.3"
   "ZB_SERVE_CONTAINER_BIND=127.0.0.1"
@@ -88,6 +90,7 @@ if mode == "default":
         "ZUBUG_SNAPSHOT": "",
         "ZUBUG_WEB_SECURE_COOKIE": "",
         "ZUBUG_SERVE_TOKEN_FILE": "",
+        "ZUBUG_ADMIN_TOKEN_FILE": "",
         "ZUBUG_SERVE_BIND": "0.0.0.0",
         "ZUBUG_SERVE_PORT": "7700",
         "ZB_LOGIN_BROWSER_CDP_URL": "http://login-browser:9223",
@@ -124,6 +127,7 @@ elif mode == "relocated":
         "ZUBUG_SNAPSHOT": "/srv/snapshot.db",
         "ZUBUG_WEB_SECURE_COOKIE": "1",
         "ZUBUG_SERVE_TOKEN_FILE": "/srv/serve-token",
+        "ZUBUG_ADMIN_TOKEN_FILE": "/srv/admin-token",
         "ZUBUG_SERVE_BIND": "127.0.0.1",
         "ZUBUG_SERVE_PORT": "7800",
         "ZB_LOGIN_BROWSER_CDP_URL": "http://login-browser:9999",

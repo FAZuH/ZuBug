@@ -1,14 +1,21 @@
 mod common;
-use common::*;
-use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Write;
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use std::time::Instant;
+
+use common::*;
+use serde_json::json;
+use serde_json::Value;
 
 const TOKEN: &str = SERVE_TOKEN;
 
@@ -19,14 +26,21 @@ fn rpc_body(id: Value, method: &str, params: Value) -> Vec<u8> {
 }
 
 fn mcp_session_cache() -> &'static Mutex<std::collections::HashMap<(u16, String), String>> {
-    static CACHE: std::sync::OnceLock<
-        Mutex<std::collections::HashMap<(u16, String), String>>,
-    > = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<(u16, String), String>>> =
+        std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 fn mcp_request(port: u16, token: Option<&str>, body: &[u8]) -> HttpResponse {
-    let token_key = token.unwrap_or("").to_string();
+    mcp_request_path(port, "/mcp", token, body)
+}
+
+fn mcp_request_path(port: u16, path: &str, token: Option<&str>, body: &[u8]) -> HttpResponse {
+    let token_key = if path == "/mcp" {
+        token.unwrap_or("").to_string()
+    } else {
+        format!("{path}\0{}", token.unwrap_or(""))
+    };
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     let method = parsed
         .as_ref()
@@ -34,7 +48,10 @@ fn mcp_request(port: u16, token: Option<&str>, body: &[u8]) -> HttpResponse {
         .and_then(|m| m.as_str())
         .unwrap_or("")
         .to_string();
-    let is_request = parsed.as_ref().map(|v| v.get("id").is_some()).unwrap_or(false);
+    let is_request = parsed
+        .as_ref()
+        .map(|v| v.get("id").is_some())
+        .unwrap_or(false);
     let cached = mcp_session_cache()
         .lock()
         .unwrap()
@@ -46,7 +63,7 @@ fn mcp_request(port: u16, token: Option<&str>, body: &[u8]) -> HttpResponse {
             "initialize",
             json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
         );
-        let init = mcp_request(port, token, &init_body);
+        let init = mcp_request_path(port, path, token, &init_body);
         if let Some(sid) = init.header("mcp-session-id") {
             mcp_session_cache()
                 .lock()
@@ -67,7 +84,7 @@ fn mcp_request(port: u16, token: Option<&str>, body: &[u8]) -> HttpResponse {
     if let Some(sid) = cached.as_deref() {
         headers.push(("Mcp-Session-Id", sid));
     }
-    let resp = http_request(port, "POST", "/mcp", &headers, Some(body));
+    let resp = http_request(port, "POST", path, &headers, Some(body));
     if let Some(sid) = resp.header("mcp-session-id") {
         mcp_session_cache()
             .lock()
@@ -203,10 +220,13 @@ fn serve_requires_a_private_token_file() {
     assert!(err.contains("token file"), "{}", err);
 
     let loose = write_token(&t.tmp, 0o644);
+    let admin = write_admin_token(&t.tmp, 0o600);
     let (code, _out, err) = t.run(&[
         "serve",
         "--token-file",
         &loose.display().to_string(),
+        "--admin-token-file",
+        &admin.display().to_string(),
         "--port",
         "0",
     ]);
@@ -238,6 +258,12 @@ fn serve_token_file_env_precedes_config_and_cli_precedes_env() {
     let env_s = env_token.display().to_string();
     let cli_s = cli_token.display().to_string();
     t.zb_ok(&["config", "set", &format!("server.token_file={}", config_s)]);
+    let admin = write_admin_token(&t.tmp, 0o600);
+    t.zb_ok(&[
+        "config",
+        "set",
+        &format!("server.admin_token_file={}", admin.display()),
+    ]);
 
     let (code, _out, err) = t.run(&["serve", "--port", "0"]);
     assert_eq!(code, 1);
@@ -270,13 +296,23 @@ fn serve_token_file_env_empty_or_whitespace_falls_back_to_config() {
     fs::set_permissions(&config_token, fs::Permissions::from_mode(0o600)).unwrap();
     let config_s = config_token.display().to_string();
     t.zb_ok(&["config", "set", &format!("server.token_file={}", config_s)]);
+    let admin = write_admin_token(&t.tmp, 0o600);
+    t.zb_ok(&[
+        "config",
+        "set",
+        &format!("server.admin_token_file={}", admin.display()),
+    ]);
 
     for value in ["", " ", "   ", " \t "] {
         let (code, _out, err) = t.run_env(
             &["serve", "--port", "0"],
             &[("ZUBUG_SERVE_TOKEN_FILE", value)],
         );
-        assert_eq!(code, 1, "value {:?} should fail on the config token file", value);
+        assert_eq!(
+            code, 1,
+            "value {:?} should fail on the config token file",
+            value
+        );
         assert!(
             err.contains(&config_s),
             "value {:?} must fall back to the config token file: {}",
@@ -296,7 +332,11 @@ fn serve_http_mcp_initialize_list_and_call() {
     let init = mcp_request(
         port,
         Some(TOKEN),
-        &rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}})),
+        &rpc_body(
+            json!(1),
+            "initialize",
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
+        ),
     );
     assert_eq!(init.status, 200);
     assert_eq!(
@@ -424,23 +464,14 @@ fn serve_http_mcp_initialize_list_and_call() {
         .expect("resources array")
         .clone();
     assert_eq!(resources.len(), 1, "{:?}", resources);
-    assert_eq!(
-        resources[0]["uri"],
-        json!("ui://zubug/finding-review.html")
-    );
-    assert_eq!(
-        resources[0]["mimeType"],
-        json!("text/html;profile=mcp-app")
-    );
+    assert_eq!(resources[0]["uri"], json!("ui://zubug/finding-review.html"));
+    assert_eq!(resources[0]["mimeType"], json!("text/html;profile=mcp-app"));
     let templates = mcp_request(
         port,
         Some(TOKEN),
         &rpc_body(json!(21), "resources/templates/list", json!({})),
     );
-    assert_eq!(
-        templates.json()["result"],
-        json!({"resourceTemplates": []})
-    );
+    assert_eq!(templates.json()["result"], json!({"resourceTemplates": []}));
     let read = scoped_request(
         port,
         "toolsets=default,ops",
@@ -455,10 +486,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         .expect("contents array")
         .clone();
     assert_eq!(contents[0]["uri"], json!("ui://zubug/finding-review.html"));
-    assert_eq!(
-        contents[0]["mimeType"],
-        json!("text/html;profile=mcp-app")
-    );
+    assert_eq!(contents[0]["mimeType"], json!("text/html;profile=mcp-app"));
     let view = contents[0]["text"].as_str().expect("view text");
     assert!(view.contains("ui/initialize"), "bridge inlined");
     assert!(view.contains("zubug-finding-review-view"));
@@ -508,12 +536,7 @@ fn serve_http_mcp_initialize_list_and_call() {
         ),
     );
     let review = review.json();
-    assert_eq!(
-        review["result"]["isError"],
-        json!(false),
-        "{}",
-        review
-    );
+    assert_eq!(review["result"]["isError"], json!(false), "{}", review);
     let structured = &review["result"]["structuredContent"];
     assert_eq!(structured["query"], json!("cache"));
     assert_eq!(structured["total"], json!(1));
@@ -552,12 +575,266 @@ fn serve_http_mcp_initialize_list_and_call() {
 }
 
 #[test]
+fn serve_admin_mcp_lists_fleet_and_calls_a_fleet_tool() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let port = server.port;
+    let init = mcp_request_path(
+        port,
+        "/admin/mcp",
+        Some(ADMIN_TOKEN),
+        &rpc_body(
+            json!(1),
+            "initialize",
+            json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
+        ),
+    );
+    assert_eq!(init.status, 200, "{}", init.text());
+    let list = mcp_request_path(
+        port,
+        "/admin/mcp",
+        Some(ADMIN_TOKEN),
+        &rpc_body(json!(2), "tools/list", json!({})),
+    );
+    assert_eq!(list.status, 200, "{}", list.text());
+    let listed = list.json();
+    let names: Vec<String> = listed["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(names.len(), 12, "{names:?}");
+    for name in [
+        "list_machines",
+        "update_machine",
+        "get_budgets",
+        "set_budgets",
+        "list_campaigns",
+        "get_campaign",
+        "create_campaign",
+        "start_campaign",
+        "stop_campaign",
+        "resume_campaign",
+        "list_requests",
+        "decide_request",
+    ] {
+        assert!(
+            names.iter().any(|n| n == name),
+            "admin tools missing {name}: {names:?}"
+        );
+    }
+    assert!(!names.iter().any(|n| n == "get_record"), "{names:?}");
+    let called = mcp_request_path(
+        port,
+        "/admin/mcp",
+        Some(ADMIN_TOKEN),
+        &rpc_body(
+            json!(3),
+            "tools/call",
+            json!({"name": "get_budgets", "arguments": {}}),
+        ),
+    );
+    assert_eq!(called.status, 200, "{}", called.text());
+    let called = called.json();
+    assert_eq!(called["result"]["isError"], json!(false), "{called}");
+    let text = called["result"]["content"][0]["text"]
+        .as_str()
+        .expect("tool text");
+    let budgets: Value = serde_json::from_str(text).expect("budgets JSON");
+    assert!(budgets.get("fleet").is_some(), "{budgets}");
+
+    // The query is ignored on the admin endpoint.
+    let scoped = mcp_request_path(
+        port,
+        "/admin/mcp?toolsets=default",
+        Some(ADMIN_TOKEN),
+        &rpc_body(json!(4), "tools/list", json!({})),
+    );
+    assert_eq!(scoped.status, 200, "{}", scoped.text());
+    assert_eq!(
+        scoped.json()["result"]["tools"].as_array().unwrap().len(),
+        12
+    );
+}
+
+#[test]
+fn serve_tokens_are_separated_between_mcp_and_admin_mcp() {
+    let t = T::new();
+    t.init();
+    let server = Serve::start(&t);
+    let port = server.port;
+    let initialize = rpc_body(
+        json!(1),
+        "initialize",
+        json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
+    );
+    let serve_on_admin = mcp_request_path(port, "/admin/mcp", Some(SERVE_TOKEN), &initialize);
+    assert_eq!(serve_on_admin.status, 401);
+    let admin_on_mcp = mcp_request_path(port, "/mcp", Some(ADMIN_TOKEN), &initialize);
+    assert_eq!(admin_on_mcp.status, 401);
+    let serve_on_mcp = mcp_request(port, Some(SERVE_TOKEN), &initialize);
+    assert_eq!(serve_on_mcp.status, 200);
+    let admin_on_admin = mcp_request_path(port, "/admin/mcp", Some(ADMIN_TOKEN), &initialize);
+    assert_eq!(admin_on_admin.status, 200);
+
+    let all = scoped_request(
+        port,
+        "toolsets=all",
+        &rpc_body(json!(2), "tools/list", json!({})),
+    );
+    assert_eq!(all.status, 200, "{}", all.text());
+    let tools = all.json()["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .clone();
+    assert_eq!(tools.len(), 51);
+    for tool in &tools {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            ![
+                "list_machines",
+                "update_machine",
+                "get_budgets",
+                "set_budgets",
+                "list_campaigns",
+                "get_campaign",
+                "create_campaign",
+                "start_campaign",
+                "stop_campaign",
+                "resume_campaign",
+                "list_requests",
+                "decide_request"
+            ]
+            .contains(&name),
+            "/mcp exposed fleet tool {name}"
+        );
+    }
+    let unknown = scoped_request(
+        port,
+        "toolsets=fleet",
+        &rpc_body(json!(3), "tools/list", json!({})),
+    );
+    assert_eq!(unknown.status, 400, "{}", unknown.text());
+}
+
+#[test]
+fn serve_requires_an_admin_token_file_with_the_same_precedence() {
+    let t = T::new();
+    t.init();
+    let serve_token = write_token(&t.tmp, 0o600);
+    let serve_s = serve_token.display().to_string();
+    let (code, _out, err) = t.run(&["serve", "--token-file", &serve_s, "--port", "0"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("admin token file"), "{}", err);
+
+    let config_admin = t.tmp.join("config-admin-token");
+    let env_admin = t.tmp.join("env-admin-token");
+    let cli_admin = t.tmp.join("cli-admin-token");
+    for path in [&config_admin, &env_admin, &cli_admin] {
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let config_s = config_admin.display().to_string();
+    let env_s = env_admin.display().to_string();
+    let cli_s = cli_admin.display().to_string();
+    t.zb_ok(&[
+        "config",
+        "set",
+        &format!("server.admin_token_file={}", config_s),
+    ]);
+
+    let (code, _out, err) = t.run(&["serve", "--token-file", &serve_s, "--port", "0"]);
+    assert_eq!(code, 1);
+    assert!(err.contains(&config_s), "{}", err);
+
+    let (code, _out, err) = t.run_env(
+        &["serve", "--token-file", &serve_s, "--port", "0"],
+        &[("ZUBUG_ADMIN_TOKEN_FILE", &env_s)],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains(&env_s), "{}", err);
+    assert!(!err.contains(&config_s), "{}", err);
+
+    let (code, _out, err) = t.run_env(
+        &[
+            "serve",
+            "--token-file",
+            &serve_s,
+            "--admin-token-file",
+            &cli_s,
+            "--port",
+            "0",
+        ],
+        &[("ZUBUG_ADMIN_TOKEN_FILE", &env_s)],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains(&cli_s), "{}", err);
+    assert!(!err.contains(&env_s), "{}", err);
+}
+
+#[test]
+fn fleet_cli_leaves_print_json_and_call_the_campaign_core() {
+    let t = T::new();
+    t.init();
+    let budgets_text = t.zb_ok(&["fleet", "get-budgets"]);
+    let budgets: Value = serde_json::from_str(&budgets_text).unwrap();
+    assert!(budgets.get("fleet").is_some(), "{budgets}");
+    let saved: Value =
+        serde_json::from_str(&t.zb_ok(&["fleet", "set-budgets", "--budgets", &budgets_text]))
+            .unwrap();
+    assert_eq!(saved, budgets);
+
+    let machine: Value = serde_json::from_str(&t.zb_ok(&[
+        "fleet",
+        "update-machine",
+        "hunt-box-1",
+        "--auto-accept",
+        "true",
+    ]))
+    .unwrap();
+    assert_eq!(machine["auto_accept"], json!(true));
+    let machines: Value = serde_json::from_str(&t.zb_ok(&["fleet", "list-machines"])).unwrap();
+    assert_eq!(machines["total"], json!(1));
+    assert_eq!(machines["machines"][0]["name"], json!("hunt-box-1"));
+
+    let created: Value = serde_json::from_str(&t.zb_ok(&[
+        "fleet",
+        "create-campaign",
+        "--instruction",
+        "Look at exports",
+        "--programs",
+        "example-platform/example-program",
+        "--targets",
+        "app.example.com",
+        "--coordinator-machine",
+        "hunt-box-1",
+        "--permission-timeout-minutes",
+        "30",
+    ]))
+    .unwrap();
+    let id = created["id"].as_str().expect("campaign id").to_string();
+    assert_eq!(created["status"], json!("prepared"));
+    let detail: Value = serde_json::from_str(&t.zb_ok(&["fleet", "get-campaign", &id])).unwrap();
+    assert_eq!(detail["campaign"]["id"], json!(id));
+    let list: Value = serde_json::from_str(&t.zb_ok(&["fleet", "list-campaigns"])).unwrap();
+    assert_eq!(list["total"], json!(1));
+    let requests: Value = serde_json::from_str(&t.zb_ok(&["fleet", "list-requests"])).unwrap();
+    assert_eq!(requests["total"], json!(0));
+}
+
+#[test]
 fn serve_requires_auth_on_mcp_and_git_routes() {
     let t = T::new();
     t.init();
     let server = Serve::start(&t);
     let port = server.port;
-    let body = rpc_body(json!(1), "initialize", json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}));
+    let body = rpc_body(
+        json!(1),
+        "initialize",
+        json!({"capabilities": {"zb_api": {"protocol": 1, "api": zb_core::API_VERSION, "min_protocol": 1, "max_protocol": 1}}}),
+    );
 
     for token in [None, Some("wrong-token")] {
         let response = mcp_request(port, token, &body);
@@ -688,7 +965,8 @@ fn serve_streams_program_events_over_sse() {
     let mut stream = open_event_stream(server.port, TOKEN, None);
 
     t.zb_ok(&["program", "set", "acme", "name=Acme Renamed"]);
-    let (id, data) = read_sse_event(&mut stream, Duration::from_secs(5)).expect("one program event");
+    let (id, data) =
+        read_sse_event(&mut stream, Duration::from_secs(5)).expect("one program event");
     let payload: Value = serde_json::from_str(&data).expect("event JSON");
     assert_eq!(payload["method"], json!("notifications/zb_event"));
     assert_eq!(payload["params"]["program"], json!("hackerone/acme"));
@@ -1466,4 +1744,3 @@ fn finding_remote_prints_the_stable_url() {
     assert_eq!(code, 1);
     assert!(err.contains("commit_finding"), "{}", err);
 }
-

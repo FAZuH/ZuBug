@@ -1,11 +1,19 @@
 mod common;
-use common::*;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant};
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::mpsc::channel;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+use std::time::Instant;
+
+use common::*;
 use serde_json::json;
 
 const STUB_PY: &str = r##"
@@ -102,7 +110,11 @@ fn run_proxy_mode(mode: &str) -> (bool, String, String, Vec<String>) {
     let t = T::new();
     t.init();
     let stub_path = t.tmp.join("stub.py");
-    fs::write(&stub_path, STUB_PY.replace("__ZB_API_VERSION__", zb_core::API_VERSION)).unwrap();
+    fs::write(
+        &stub_path,
+        STUB_PY.replace("__ZB_API_VERSION__", zb_core::API_VERSION),
+    )
+    .unwrap();
     let port_file = t.tmp.join("port.txt");
     let count_file = t.tmp.join("count.txt");
     let _stub = Stub {
@@ -138,7 +150,14 @@ fn run_proxy_mode(mode: &str) -> (bool, String, String, Vec<String>) {
     let tok = t.tmp.join("tok");
     fs::write(&tok, "proxy-stub-token\n").unwrap();
     fs::set_permissions(&tok, fs::Permissions::from_mode(0o600)).unwrap();
-    t.zb_ok(&["auth", "login", "--url", &url, "--token-file", tok.to_str().unwrap()]);
+    t.zb_ok(&[
+        "auth",
+        "login",
+        "--url",
+        &url,
+        "--token-file",
+        tok.to_str().unwrap(),
+    ]);
 
     let mut cmd = Command::new(zb_bin());
     cmd.args(["mcp", "proxy", "--url", &url]);
@@ -153,7 +172,11 @@ fn run_proxy_mode(mode: &str) -> (bool, String, String, Vec<String>) {
     {
         let stdin = proxy.stdin.as_mut().expect("proxy stdin");
         writeln!(stdin, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"api-version-test\",\"version\":\"0\"}}}}}}").unwrap();
-        writeln!(stdin, "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{{}}}}").unwrap();
+        writeln!(
+            stdin,
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{{}}}}"
+        )
+        .unwrap();
     }
     drop(proxy.stdin.take());
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -186,31 +209,67 @@ fn run_proxy_mode(mode: &str) -> (bool, String, String, Vec<String>) {
 #[test]
 fn proxy_rejects_server_with_absent_zb_api_and_never_lists_tools() {
     let (success, _stdout, stderr, counts) = run_proxy_mode("absent");
-    assert!(!success, "absent zb_api must exit nonzero; stderr: {stderr}");
-    assert!(stderr.contains("server api version mismatch"), "stderr: {stderr}");
+    assert!(
+        !success,
+        "absent zb_api must exit nonzero; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("server api version mismatch"),
+        "stderr: {stderr}"
+    );
     assert!(stderr.contains("server protocol 0"), "stderr: {stderr}");
-    assert!(stderr.contains("required protocol range [1, 1]"), "stderr: {stderr}");
-    assert_eq!(counts, vec!["initialize".to_string()], "zero tools/list after rejection");
+    assert!(
+        stderr.contains("required protocol range [1, 1]"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        counts,
+        vec!["initialize".to_string()],
+        "zero tools/list after rejection"
+    );
 }
 
 #[test]
 fn proxy_rejects_server_with_protocol_99_and_never_lists_tools() {
     let (success, _stdout, stderr, counts) = run_proxy_mode("p99");
     assert!(!success, "protocol 99 must exit nonzero; stderr: {stderr}");
-    assert!(stderr.contains("server api version mismatch"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("server api version mismatch"),
+        "stderr: {stderr}"
+    );
     assert!(stderr.contains("server protocol 99"), "stderr: {stderr}");
     assert!(stderr.contains("api 9.9.9"), "stderr: {stderr}");
-    assert!(stderr.contains("required protocol range [1, 1]"), "stderr: {stderr}");
-    assert_eq!(counts, vec!["initialize".to_string()], "zero tools/list after rejection");
+    assert!(
+        stderr.contains("required protocol range [1, 1]"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        counts,
+        vec!["initialize".to_string()],
+        "zero tools/list after rejection"
+    );
 }
 
 #[test]
 fn proxy_rejects_malformed_initialize_response_and_never_lists_tools() {
     let (success, stdout, stderr, counts) = run_proxy_mode("garbage");
-    assert!(!success, "malformed initialize must exit nonzero; stderr: {stderr}");
-    assert!(stderr.contains("malformed initialize response"), "stderr: {stderr}");
-    assert!(!stdout.contains("not json"), "malformed body must not be forwarded: {stdout}");
-    assert_eq!(counts, vec!["initialize".to_string()], "zero tools/list after rejection");
+    assert!(
+        !success,
+        "malformed initialize must exit nonzero; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("malformed initialize response"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains("not json"),
+        "malformed body must not be forwarded: {stdout}"
+    );
+    assert_eq!(
+        counts,
+        vec!["initialize".to_string()],
+        "zero tools/list after rejection"
+    );
 }
 
 #[test]
@@ -227,7 +286,10 @@ fn proxy_accepts_matching_server_and_forwards_tools_list() {
     let (success, stdout, stderr, counts) = run_proxy_mode("match");
     assert!(success, "matching server must exit 0; stderr: {stderr}");
     assert!(stdout.contains("\"tools\""), "stdout: {stdout}");
-    assert_eq!(counts, vec!["initialize".to_string(), "tools/list".to_string()]);
+    assert_eq!(
+        counts,
+        vec!["initialize".to_string(), "tools/list".to_string()]
+    );
 }
 
 fn proxy_stdout_lines(stdout: &str) -> Vec<serde_json::Value> {
@@ -296,7 +358,14 @@ fn proxy_connect_failure_echoes_request_ids_and_skips_notifications() {
     let tok = t.tmp.join("tok");
     fs::write(&tok, "proxy-stub-token\n").unwrap();
     fs::set_permissions(&tok, fs::Permissions::from_mode(0o600)).unwrap();
-    t.zb_ok(&["auth", "login", "--url", &url, "--token-file", tok.to_str().unwrap()]);
+    t.zb_ok(&[
+        "auth",
+        "login",
+        "--url",
+        &url,
+        "--token-file",
+        tok.to_str().unwrap(),
+    ]);
 
     let mut cmd = Command::new(zb_bin());
     cmd.args(["mcp", "proxy", "--url", &url]);
@@ -342,13 +411,26 @@ fn proxy_connect_failure_echoes_request_ids_and_skips_notifications() {
         "one error per request and none for the notification: {stdout}"
     );
     assert_eq!(lines[0]["jsonrpc"], json!("2.0"));
-    assert_eq!(lines[0]["id"], json!(7), "numeric id preserved: {}", lines[0]);
-    assert_eq!(lines[1]["id"], json!("req-abc"), "string id preserved: {}", lines[1]);
+    assert_eq!(
+        lines[0]["id"],
+        json!(7),
+        "numeric id preserved: {}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[1]["id"],
+        json!("req-abc"),
+        "string id preserved: {}",
+        lines[1]
+    );
     for line in &lines {
         assert_ne!(line["id"], serde_json::Value::Null, "{}", line);
         assert_eq!(line["error"]["code"], json!(-32000), "{}", line);
         assert!(
-            line["error"]["message"].as_str().unwrap_or("").contains("cannot connect"),
+            line["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("cannot connect"),
             "{}",
             line
         );
@@ -358,9 +440,16 @@ fn proxy_connect_failure_echoes_request_ids_and_skips_notifications() {
 fn proxy_replays_a_rejected_request_only_once() {
     let (success, stdout, stderr, counts) = run_proxy_mode("lost_always");
     assert!(success, "stderr: {stderr}");
-    assert_eq!(counts, ["initialize", "tools/list", "initialize", "tools/list"]);
+    assert_eq!(
+        counts,
+        ["initialize", "tools/list", "initialize", "tools/list"]
+    );
     let lines = proxy_stdout_lines(&stdout);
-    assert_eq!(lines.len(), 2, "the replayed initialize stays internal: {stdout}");
+    assert_eq!(
+        lines.len(),
+        2,
+        "the replayed initialize stays internal: {stdout}"
+    );
     assert_eq!(lines[1]["id"], json!(2));
     assert_eq!(lines[1]["error"]["code"], json!(-32602));
 }
@@ -386,7 +475,10 @@ fn proxy_fails_closed_when_the_restarted_server_is_incompatible() {
 fn proxy_passes_on_why_the_restarted_server_refused_it() {
     let (success, stdout, stderr, counts) = run_proxy_mode("lost_refused");
     assert!(!success, "stderr: {stderr}");
-    assert!(stderr.contains("stub: upgrade the client"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("stub: upgrade the client"),
+        "stderr: {stderr}"
+    );
     assert_eq!(counts, ["initialize", "tools/list", "initialize"]);
     let lines = proxy_stdout_lines(&stdout);
     assert_eq!(lines[1]["id"], json!(2), "stdout: {stdout}");
@@ -420,9 +512,17 @@ fn lines_of(source: impl Read + Send + 'static) -> Receiver<String> {
 
 /// Starts `zb serve` and returns the port it listens on; 0 lets it pick one.
 fn spawn_serve(t: &T, port: u16, token_file: &str) -> (Stub, u16) {
+    let admin_token_file = write_admin_token(&t.tmp, 0o600);
     let mut cmd = Command::new(zb_bin());
     cmd.args(["--root", t.root.to_str().unwrap(), "serve"]);
-    cmd.args(["--port", &port.to_string(), "--token-file", token_file]);
+    cmd.args([
+        "--port",
+        &port.to_string(),
+        "--token-file",
+        token_file,
+        "--admin-token-file",
+        admin_token_file.to_str().unwrap(),
+    ]);
     isolate_zb_env(&mut cmd, &t.home);
     let mut server = Stub {
         child: cmd
@@ -479,11 +579,15 @@ fn proxy_runs_a_write_call_once_after_a_server_restart() {
             .expect("proxy did not answer");
         serde_json::from_str(&line).expect("proxy line JSON")
     };
-    call(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "restart-test", "version": "0"}}}));
+    call(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "restart-test", "version": "0"}}}),
+    );
 
     drop(server);
     let _server = spawn_serve(&t, port, tok);
-    let reply = call(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "add_ledger_entry", "arguments": {"target": "acme/api", "verdict": "rejected", "reason": "token review", "program": "hackerone/acme"}}}));
+    let reply = call(
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "add_ledger_entry", "arguments": {"target": "acme/api", "verdict": "rejected", "reason": "token review", "program": "hackerone/acme"}}}),
+    );
 
     assert_eq!(reply["id"], json!(2), "{reply}");
     assert_eq!(reply["result"]["isError"], json!(false), "{reply}");

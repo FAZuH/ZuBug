@@ -3,12 +3,19 @@
 
 use std::sync::OnceLock;
 
-use serde_json::{json, Map, Value};
+use serde_json::json;
+use serde_json::Map;
+use serde_json::Value;
 use zb_core::stages::POC_SECTIONS;
 use zb_core::store::HUNT_STATES;
 
-use crate::ops::{self, Op};
-use crate::{shape, ToolExecutor, ToolOutcome, Transport, UI_RESOURCE_URI};
+use crate::ops::Op;
+use crate::ops::{self};
+use crate::shape;
+use crate::ToolExecutor;
+use crate::ToolOutcome;
+use crate::Transport;
+use crate::UI_RESOURCE_URI;
 
 type Args = Map<String, Value>;
 
@@ -35,6 +42,7 @@ pub enum Toolset {
     Admin,
     Programs,
     Presence,
+    Fleet,
 }
 
 impl Toolset {
@@ -57,6 +65,7 @@ impl Toolset {
             Toolset::Admin => "admin",
             Toolset::Programs => "programs",
             Toolset::Presence => "presence",
+            Toolset::Fleet => "fleet",
         }
     }
 }
@@ -122,6 +131,14 @@ impl Scope {
         }
         scope.sets = sets;
         Ok(scope)
+    }
+
+    /// The admin fleet toolset, served only on `/admin/mcp`.
+    pub fn fleet() -> Scope {
+        Scope {
+            sets: vec![Toolset::Fleet],
+            ..Scope::default()
+        }
     }
 
     /// Read `toolsets` and `read_only` from a URL query. Anything else is
@@ -250,6 +267,7 @@ const fn e(name: &'static str, values: &'static [&'static str]) -> Param {
 
 const LIMIT: Param = i("limit").or(Dflt::I(LIST_LIMIT));
 const OFFSET: Param = i("offset");
+const FLEET_LIMIT: Param = i("limit").or(Dflt::I(500));
 
 /// One CLI operation to run. A quiet call's output is left out of the result.
 struct Call {
@@ -852,6 +870,7 @@ const OPS: &[Toolset] = &[Toolset::Ops];
 const ADMIN: &[Toolset] = &[Toolset::Admin];
 const PROGRAMS: &[Toolset] = &[Toolset::Programs];
 const PRESENCE: &[Toolset] = &[Toolset::Presence];
+const FLEET: &[Toolset] = &[Toolset::Fleet];
 const ADMIN_PROGRAMS: &[Toolset] = &[Toolset::Admin, Toolset::Programs];
 
 #[rustfmt::skip]
@@ -979,6 +998,38 @@ static TOOLS: &[Tool] = &[
         &[], pull_wiki),
     tool("delete_wiki_note", ADMIN, DESTROY, "Delete one own wiki note file.",
         &[s("slug").req()], |a| Ok(run("wiki_note_remove", a.clone()))),
+
+    // Fleet administration (admin endpoint only).
+    tool("list_machines", FLEET, READ, "List campaign machines with presence, budgets, auto-accept, exclusion and reported models. Returns one page.",
+        &[FLEET_LIMIT, OFFSET], |a| Ok(run("list_machines", take(a, &["limit", "offset"])))),
+    tool("update_machine", FLEET, WRITE_SAME, "Set a machine's auto-accept, exclusion, chosen model or resume flag. Model is a JSON object with providerID and id.",
+        &[s("name").req(), s("model").about("JSON object {providerID, id, variant?}"), b("auto_accept"), b("excluded"), b("resume")],
+        |a| Ok(run("update_machine", take(a, &["name", "model", "auto_accept", "excluded", "resume"])))),
+    tool("get_budgets", FLEET, READ, "Read fleet and per-machine campaign budget settings.",
+        &[], |_| Ok(run("get_budgets", Args::new()))),
+    tool("set_budgets", FLEET, WRITE_SAME, "Replace campaign budget settings from a JSON object. Fleet budgets: time_seconds, tokens, findings; machines add subagents.",
+        &[s("budgets").req().about("JSON object of budget settings")],
+        |a| Ok(run("set_budgets", take(a, &["budgets"])))),
+    tool("list_campaigns", FLEET, READ, "List campaigns newest first, with status and budgets. Returns one page.",
+        &[FLEET_LIMIT, OFFSET], |a| Ok(run("list_campaigns", take(a, &["limit", "offset"])))),
+    tool("get_campaign", FLEET, READ, "Read one campaign by id: status, budget state, stops, machines and coordinator.",
+        &[s("id").req()], |a| Ok(run("get_campaign", take(a, &["id"])))),
+    tool("create_campaign", FLEET, WRITE, "Create a prepared campaign with an instruction and optional programs, targets, coordinator machine and permission timeout minutes.",
+        &[s("instruction").req(), l("programs"), l("targets"), s("coordinator_machine"), i("permission_timeout_minutes")],
+        |a| Ok(run("create_campaign", take(a, &["instruction", "programs", "targets", "coordinator_machine", "permission_timeout_minutes"])))),
+    tool("start_campaign", FLEET, WRITE, "Start a prepared campaign by id.",
+        &[s("id").req()], |a| Ok(run("start_campaign", take(a, &["id"])))),
+    tool("stop_campaign", FLEET, WRITE, "Stop a running or stopped campaign by id. mode=warn, soft or force (default force).",
+        &[s("id").req(), e("mode", &["warn", "soft", "force"]).or(Dflt::S("force"))],
+        |a| Ok(run("stop_campaign", take(a, &["id", "mode"])))),
+    tool("resume_campaign", FLEET, WRITE, "Resume a stopped campaign by id.",
+        &[s("id").req()], |a| Ok(run("resume_campaign", take(a, &["id"])))),
+    tool("list_requests", FLEET, READ, "List campaign requests by status: pending, decided, expired, withdrawn or stale (default pending). Returns one page.",
+        &[e("status", &["pending", "decided", "expired", "withdrawn", "stale"]).or(Dflt::S("pending")), FLEET_LIMIT, OFFSET],
+        |a| Ok(run("list_requests", take(a, &["status", "limit", "offset"])))),
+    tool("decide_request", FLEET, WRITE, "Decide a pending request: approve_once, approve_campaign, refuse, done or answer; optional message and answers JSON array.",
+        &[s("id").req(), e("decision", &["approve_once", "approve_campaign", "refuse", "done", "answer"]).req(), s("message"), s("answers").about("JSON array of answer arrays, for decision=answer")],
+        |a| Ok(run("decide_request", take(a, &["id", "decision", "message", "answers"])))),
 
     // Called by the ZuBug plugin, not by a model.
     tool("report_presence", PRESENCE, WRITE_SAME, "Plugin use: report one agent's presence. Omitted fields keep their stored value.",
@@ -1452,17 +1503,14 @@ pub(crate) fn handle_call(
             if payload_bytes.is_some() {
                 args.insert(PAYLOAD_READY.to_string(), json!(true));
             }
-        } else if let Some(file) = args.get("file").and_then(Value::as_str).map(str::to_string)
-        {
+        } else if let Some(file) = args.get("file").and_then(Value::as_str).map(str::to_string) {
             if args.get("notStated").and_then(Value::as_bool) == Some(true) {
                 return Err(invalid("pass `file` or `notStated`, not both"));
             }
             if args.get("loginWall").and_then(Value::as_bool) == Some(true) {
                 return Err(invalid("pass `file` or `loginWall`, not both"));
             }
-            let roots = zb_core::snapshots::snapshot_payload_roots(
-                root.map(std::path::Path::new),
-            );
+            let roots = zb_core::snapshots::snapshot_payload_roots(root.map(std::path::Path::new));
             let payload = match zb_core::snapshots::read_snapshot_payload_file(&file, &roots) {
                 Ok(payload) => payload,
                 Err(e) => return Ok(error_result(format!("save_snapshot: {}", e))),

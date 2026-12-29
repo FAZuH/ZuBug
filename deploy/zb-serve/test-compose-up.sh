@@ -113,12 +113,14 @@ mcp() { # <tool> <json args>
 (
   umask 077
   openssl rand -hex 32 >"$WORK/serve-token"
+  openssl rand -hex 32 >"$WORK/admin-token"
   printf 'Authorization: Bearer %s\n' "$(cat "$WORK/serve-token")" >"$WORK/bearer"
 )
 
 [ "${#BUILD[@]}" = 0 ] || compose --profile login-browser build
 compose run --rm --no-deps -T --entrypoint zb zb-serve init >/dev/null
 compose run --rm --no-deps -T --entrypoint sh zb-serve -c 'umask 077; cat >/data/serve-token' <"$WORK/serve-token"
+compose run --rm --no-deps -T --entrypoint sh zb-serve -c 'umask 077; cat >/data/admin-token' <"$WORK/admin-token"
 compose up -d --wait --wait-timeout 120
 printf '{"password":"%s"}' "$PASSWORD" |
   expect "login setup" 200 "$(status -c "$WORK/cookies" -H 'Content-Type: application/json' --data-binary @- "$BASE/api/auth/setup")"

@@ -255,6 +255,15 @@ pub fn config_problems(config: &Value) -> Vec<String> {
                     );
                 }
             }
+            if let Some(token) = server_obj.get("admin_token_file") {
+                let ok = token.as_str().map(|s| !s.is_empty()).unwrap_or(false);
+                if !ok {
+                    problems.push(
+                        "config.json: server.admin_token_file must be a non-empty string"
+                            .to_string(),
+                    );
+                }
+            }
             if let Some(origin) = server_obj.get("origin") {
                 let ok = origin
                     .as_str()
@@ -292,6 +301,7 @@ const CONFIG_KEYS: &[&str] = &[
     "server.bind",
     "server.port",
     "server.token_file",
+    "server.admin_token_file",
     "server.origin",
     "server.webhook_file",
     TRACK_KEY,
@@ -493,6 +503,16 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
                         return zb_err("server.token_file must not be empty");
                     }
                     server_obj.insert("token_file".to_string(), Value::String(value.to_string()));
+                }
+                "server.admin_token_file" => {
+                    let value = raw.trim();
+                    if value.is_empty() {
+                        return zb_err("server.admin_token_file must not be empty");
+                    }
+                    server_obj.insert(
+                        "admin_token_file".to_string(),
+                        Value::String(value.to_string()),
+                    );
                 }
                 "server.origin" => {
                     let value = raw.trim();

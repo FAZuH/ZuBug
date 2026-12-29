@@ -10,7 +10,7 @@
 #   home/    isolated HOME for the serve process
 #   config/  isolated XDG config
 #   cache/   isolated XDG cache
-#   serve-token, serve.pid, serve.log
+#   serve-token, admin-token, serve.pid, serve.log
 #
 # --stop only signals the PID recorded in serve.pid; --clean removes
 # target/local-dev/ and nothing else.
@@ -24,6 +24,7 @@ HOME_DIR="$BASE/home"
 CONFIG_DIR="$BASE/config"
 CACHE_DIR="$BASE/cache"
 TOKEN="$BASE/serve-token"
+ADMIN_TOKEN="$BASE/admin-token"
 PIDFILE="$BASE/serve.pid"
 LOG="$BASE/serve.log"
 ZB="$REPO_ROOT/target/debug/zb"
@@ -234,6 +235,13 @@ if [ ! -s "$TOKEN" ]; then
   )
 fi
 chmod 600 "$TOKEN"
+if [ ! -s "$ADMIN_TOKEN" ]; then
+  (
+    umask 077
+    python3 -c 'import secrets; print(secrets.token_hex(32))' >"$ADMIN_TOKEN"
+  )
+fi
+chmod 600 "$ADMIN_TOKEN"
 
 URL="http://127.0.0.1:$PORT"
 
@@ -244,7 +252,7 @@ fi
 
 if [ "$DETACH" = 1 ]; then
   port_is_free
-  nohup "$ZB" serve --bind 127.0.0.1 --port "$PORT" --token-file "$TOKEN" >>"$LOG" 2>&1 &
+  nohup "$ZB" serve --bind 127.0.0.1 --port "$PORT" --token-file "$TOKEN" --admin-token-file "$ADMIN_TOKEN" >>"$LOG" 2>&1 &
   echo $! >"$PIDFILE"
   if ! wait_health "$URL/api/health"; then
     tail -n 20 "$LOG" >&2 || true
@@ -253,7 +261,7 @@ if [ "$DETACH" = 1 ]; then
   echo "zb serve detached (PID $(cat "$PIDFILE")); log: $LOG"
 else
   port_is_free
-  "$ZB" serve --bind 127.0.0.1 --port "$PORT" --token-file "$TOKEN" &
+  "$ZB" serve --bind 127.0.0.1 --port "$PORT" --token-file "$TOKEN" --admin-token-file "$ADMIN_TOKEN" &
   serve_pid=$!
   echo "$serve_pid" >"$PIDFILE"
   cleanup_fg() {
@@ -269,10 +277,12 @@ else
 fi
 
 cat <<EOF
-web UI:        $URL
-MCP endpoint:  $URL/mcp
-store:         $STORE
-token file:    $TOKEN (0600)
+web UI:             $URL
+MCP endpoint:       $URL/mcp
+Admin MCP endpoint: $URL/admin/mcp
+store:              $STORE
+token file:         $TOKEN (0600)
+admin token file:   $ADMIN_TOKEN (0600)
 EOF
 if [ "$DETACH" = 1 ]; then
   cat <<EOF

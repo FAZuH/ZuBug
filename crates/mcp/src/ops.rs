@@ -1,7 +1,8 @@
 //! The CLI operations behind the public tools: argv shape and argument guards
 //! for one `zb` leaf each. Nothing here is advertised to a client.
 
-use serde_json::{Map, Value};
+use serde_json::Map;
+use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -17,6 +18,7 @@ pub(crate) enum Mode {
     PositionalMulti,
     Option(&'static str),
     Flag(&'static str),
+    BoolValue(&'static str),
     Multi(&'static str),
     Kv,
 }
@@ -61,6 +63,15 @@ const fn bool_flag(name: &'static str, flag: &'static str) -> Field {
         kind: Kind::Bool,
         required: false,
         mode: Mode::Flag(flag),
+    }
+}
+
+const fn bool_value(name: &'static str, flag: &'static str) -> Field {
+    Field {
+        name,
+        kind: Kind::Bool,
+        required: false,
+        mode: Mode::BoolValue(flag),
     }
 }
 
@@ -785,6 +796,94 @@ pub(crate) static OPS: &[Op] = &[
         &[str_opt("url", "--url", false)],
         true,
     ),
+    op(
+        "list_machines",
+        &["fleet", "list-machines"],
+        &[int_opt("limit", "--limit"), int_opt("offset", "--offset")],
+        false,
+    ),
+    op(
+        "update_machine",
+        &["fleet", "update-machine"],
+        &[
+            str_pos("name", true),
+            str_opt("model", "--model", false),
+            bool_value("auto_accept", "--auto-accept"),
+            bool_value("excluded", "--excluded"),
+            bool_value("resume", "--resume"),
+        ],
+        false,
+    ),
+    op("get_budgets", &["fleet", "get-budgets"], &[], false),
+    op(
+        "set_budgets",
+        &["fleet", "set-budgets"],
+        &[str_opt("budgets", "--budgets", true)],
+        false,
+    ),
+    op(
+        "list_campaigns",
+        &["fleet", "list-campaigns"],
+        &[int_opt("limit", "--limit"), int_opt("offset", "--offset")],
+        false,
+    ),
+    op(
+        "get_campaign",
+        &["fleet", "get-campaign"],
+        &[str_pos("id", true)],
+        false,
+    ),
+    op(
+        "create_campaign",
+        &["fleet", "create-campaign"],
+        &[
+            str_multi("programs", "--programs"),
+            str_opt("instruction", "--instruction", true),
+            str_multi("targets", "--targets"),
+            str_opt("coordinator_machine", "--coordinator-machine", false),
+            int_opt("permission_timeout_minutes", "--permission-timeout-minutes"),
+        ],
+        false,
+    ),
+    op(
+        "start_campaign",
+        &["fleet", "start-campaign"],
+        &[str_pos("id", true)],
+        false,
+    ),
+    op(
+        "stop_campaign",
+        &["fleet", "stop-campaign"],
+        &[str_pos("id", true), str_opt("mode", "--mode", false)],
+        false,
+    ),
+    op(
+        "resume_campaign",
+        &["fleet", "resume-campaign"],
+        &[str_pos("id", true)],
+        false,
+    ),
+    op(
+        "list_requests",
+        &["fleet", "list-requests"],
+        &[
+            str_opt("status", "--status", false),
+            int_opt("limit", "--limit"),
+            int_opt("offset", "--offset"),
+        ],
+        false,
+    ),
+    op(
+        "decide_request",
+        &["fleet", "decide-request"],
+        &[
+            str_pos("id", true),
+            str_opt("decision", "--decision", true),
+            str_opt("message", "--message", false),
+            str_opt("answers", "--answers", false),
+        ],
+        false,
+    ),
 ];
 
 pub(crate) fn int_value(v: &Value) -> Option<i64> {
@@ -854,7 +953,9 @@ pub(crate) fn validate_args(op: &Op, args: &Map<String, Value>) -> Result<(), ()
 /// positional name.
 fn field_label(field: &Field) -> String {
     match field.mode {
-        Mode::Option(flag) | Mode::Flag(flag) | Mode::Multi(flag) => flag.to_string(),
+        Mode::Option(flag) | Mode::Flag(flag) | Mode::BoolValue(flag) | Mode::Multi(flag) => {
+            flag.to_string()
+        }
         Mode::Positional | Mode::PositionalMulti | Mode::Kv => field.name.to_string(),
     }
 }
@@ -916,6 +1017,10 @@ pub(crate) fn build_argv(op: &Op, args: &Map<String, Value>, root: Option<&str>)
                 if value.as_bool().unwrap_or(false) {
                     argv.push(flag.to_string());
                 }
+            }
+            Mode::BoolValue(flag) => {
+                argv.push(flag.to_string());
+                argv.push(value.as_bool().unwrap_or(false).to_string());
             }
             Mode::Multi(flag) => {
                 if let Some(items) = value.as_array() {

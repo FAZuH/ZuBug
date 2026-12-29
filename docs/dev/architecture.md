@@ -103,7 +103,10 @@ Behaviour:
   id-less requests get `-32600` from request validation), and a
   rejected initialize issues no session. Sessions live in memory for
   the life of the server process (restart invalidates them) unless
-  ended early by `DELETE /mcp` presenting the session id.
+  ended early by `DELETE /mcp` (or `DELETE /admin/mcp`) presenting the
+  session id. `/admin/mcp` has the same session and SSE behavior as
+  `/mcp`, but authenticates with its own admin bearer token and serves
+  only the `fleet` toolset.
 - Client (`zb mcp proxy`): injects its own `zb_api` into the initialize
   request, then checks the server's `zb_api` in the initialize result.
   Absent/out-of-range refuses with an explicit stderr error naming the

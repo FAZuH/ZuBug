@@ -80,6 +80,8 @@ pub struct ServeConfig {
     pub bind_addr: IpAddr,
     pub port: u16,
     pub token_path: PathBuf,
+    /// 0600 file holding the admin bearer token for `/admin/mcp`.
+    pub admin_token_path: PathBuf,
     /// Optional 0600 file holding the Discord webhook URL.
     pub webhook_file: Option<PathBuf>,
     /// Optional public origin (`server.origin`) for the request link.
@@ -92,6 +94,7 @@ pub fn cmd_serve(
     executor: Arc<dyn crate::mcp::ToolExecutor>,
 ) -> Res<i32> {
     let token = auth::load_server_token(&config.token_path)?;
+    let admin_token = auth::load_server_token(&config.admin_token_path)?;
     let discord =
         crate::discord::load_notifier(config.webhook_file.as_deref(), config.public_url.as_deref());
     run(
@@ -99,6 +102,7 @@ pub fn cmd_serve(
         config.bind_addr,
         config.port,
         token,
+        admin_token,
         config.token_path,
         executor,
         discord,
@@ -154,6 +158,7 @@ struct ServerState {
     written: Written,
     executor: Arc<dyn crate::mcp::ToolExecutor>,
     token_hash: Arc<RwLock<[u8; 32]>>,
+    admin_token_hash: [u8; 32],
     /// Serializes token resets so the token-file write and the in-memory
     /// hash swap are atomic with respect to other resets (validators only
     /// ever read the RwLock; they never take this lock).
@@ -330,6 +335,7 @@ fn run(
     bind: IpAddr,
     port: u16,
     token: String,
+    admin_token: String,
     token_path: PathBuf,
     executor: Arc<dyn crate::mcp::ToolExecutor>,
     discord: Option<Arc<crate::discord::DiscordNotifier>>,
@@ -371,6 +377,10 @@ fn run(
         authority(&local)
     );
     eprintln!(
+        "zb serve: admin MCP endpoint http://{}/admin/mcp (admin bearer token required)",
+        authority(&local)
+    );
+    eprintln!(
         "zb serve: web UI http://{}/ (login required)",
         authority(&local)
     );
@@ -384,6 +394,7 @@ fn run(
         written: written.clone(),
         executor,
         token_hash: Arc::new(RwLock::new(auth::hash_token(&token))),
+        admin_token_hash: auth::hash_token(&admin_token),
         token_reset_lock: Mutex::new(()),
         token_path,
         root: Some(store.root.display().to_string()),
@@ -553,14 +564,22 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
     let git_route = parse_git_route(&request);
     let path = request.path();
     let realm = route_realm(path, git_route.is_some());
-    if matches!(realm, RouteRealm::GatedMcp | RouteRealm::GatedGit) {
+    if matches!(
+        realm,
+        RouteRealm::GatedMcp | RouteRealm::GatedGit | RouteRealm::GatedAdminMcp
+    ) {
         let presented: Option<String> = match request.bearer_token() {
             Some(token) => Some(token.to_string()),
             // Git clients speak Basic auth; the password is the same token.
             None if git_route.is_some() => request.basic_password(),
             None => None,
         };
-        if !token_ok(&state, presented.as_deref()) {
+        let authorized = if realm == RouteRealm::GatedAdminMcp {
+            admin_token_ok(&state, presented.as_deref())
+        } else {
+            token_ok(&state, presented.as_deref())
+        };
+        if !authorized {
             let response = if git_route.is_some() {
                 httpd::Response::empty(401).with_header("WWW-Authenticate", "Basic realm=\"zb\"")
             } else {
@@ -574,20 +593,22 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
             return;
         }
         match (request.method.as_str(), request.path()) {
-            ("POST", "/mcp") => handle_post(&mut writer, &request, &state),
-            ("GET", "/mcp") => match Slot::acquire(state.streams.clone(), MAX_STREAMS) {
-                Some(_stream_slot) => {
-                    // The stream lives on the stream budget from here, so
-                    // give the request slot back: open streams must not
-                    // starve the web app, the API, or MCP posts.
-                    drop(slot);
-                    handle_sse(&mut writer, &request, &state);
+            ("POST", "/mcp" | "/admin/mcp") => handle_post(&mut writer, &request, &state),
+            ("GET", "/mcp" | "/admin/mcp") => {
+                match Slot::acquire(state.streams.clone(), MAX_STREAMS) {
+                    Some(_stream_slot) => {
+                        // The stream lives on the stream budget from here, so
+                        // give the request slot back: open streams must not
+                        // starve the web app, the API, or MCP posts.
+                        drop(slot);
+                        handle_sse(&mut writer, &request, &state);
+                    }
+                    None => {
+                        let _ = httpd::write_response(&mut writer, &httpd::Response::empty(503));
+                    }
                 }
-                None => {
-                    let _ = httpd::write_response(&mut writer, &httpd::Response::empty(503));
-                }
-            },
-            ("DELETE", "/mcp") => {
+            }
+            ("DELETE", "/mcp" | "/admin/mcp") => {
                 let terminated = valid_mcp_session(&state, &request).map(|session| {
                     state
                         .mcp_sessions
@@ -660,6 +681,10 @@ fn token_ok(state: &ServerState, presented: Option<&str>) -> bool {
     auth::token_matches(&token_hash, presented)
 }
 
+fn admin_token_ok(state: &ServerState, presented: Option<&str>) -> bool {
+    auth::token_matches(&state.admin_token_hash, presented)
+}
+
 pub(crate) fn read_error_status(e: &httpd::ReadError) -> u16 {
     match e {
         httpd::ReadError::HeadersTooLarge => 431,
@@ -681,6 +706,7 @@ fn read_failed(writer: &mut TcpStream, e: &httpd::ReadError) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RouteRealm {
     GatedMcp,
+    GatedAdminMcp,
     GatedGit,
     GatedFiles,
     GatedPlugin,
@@ -706,6 +732,9 @@ fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
     if path == "/mcp" {
         return RouteRealm::GatedMcp;
     }
+    if path == "/admin/mcp" {
+        return RouteRealm::GatedAdminMcp;
+    }
     if path
         .strip_prefix(zb_core::files::FILES_PREFIX)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -721,7 +750,11 @@ fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
     if path == "/api" || path.starts_with("/api/") {
         return RouteRealm::Api;
     }
-    if path.starts_with("/mcp/") || path == "/git" || path.starts_with("/git/") {
+    if path.starts_with("/mcp/")
+        || path.starts_with("/admin/mcp/")
+        || path == "/git"
+        || path.starts_with("/git/")
+    {
         return RouteRealm::Reserved;
     }
     RouteRealm::Static
@@ -1308,18 +1341,23 @@ fn handle_post(stream: &mut TcpStream, request: &httpd::Request, state: &ServerS
         let _ = httpd::write_response(stream, &response);
         return;
     }
-    // `?toolsets=` and `?read_only=` pick the tools of this request. A query
-    // that cannot be read is refused rather than answered with more tools.
-    let query = request.target.split_once('?').map(|(_, query)| query);
-    let scope = match crate::mcp::Scope::from_query(query.unwrap_or("")) {
-        Ok(scope) => scope,
-        Err(message) => {
-            let response = httpd::Response::json(
-                400,
-                &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32602, "message": message}}),
-            );
-            let _ = httpd::write_response(stream, &response);
-            return;
+    // `/admin/mcp` always serves the fleet toolset and ignores the query.
+    // `?toolsets=` and `?read_only=` pick the tools of `/mcp`; a query that
+    // cannot be read is refused rather than answered with more tools.
+    let scope = if request.path() == "/admin/mcp" {
+        crate::mcp::Scope::fleet()
+    } else {
+        let query = request.target.split_once('?').map(|(_, query)| query);
+        match crate::mcp::Scope::from_query(query.unwrap_or("")) {
+            Ok(scope) => scope,
+            Err(message) => {
+                let response = httpd::Response::json(
+                    400,
+                    &json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32602, "message": message}}),
+                );
+                let _ = httpd::write_response(stream, &response);
+                return;
+            }
         }
     };
     let writes = method_name.as_deref() == Some("tools/call")
@@ -1923,6 +1961,8 @@ mod tests {
         let prefixes = gens::constant_from([
             "/mcp",
             "/mcp/",
+            "/admin/mcp",
+            "/admin/mcp/",
             "/git",
             "/git/",
             "/api",
@@ -1961,6 +2001,7 @@ mod tests {
                 let reserved = files
                     || plugin
                     || path.starts_with("/mcp/")
+                    || path.starts_with("/admin/mcp/")
                     || path == "/git"
                     || path.starts_with("/git/")
                     || path == "/api"
@@ -1970,6 +2011,9 @@ mod tests {
                 }
                 if path == "/mcp" && !has_git {
                     prop_assert_eq!(realm, RouteRealm::GatedMcp, "mcp-exact-gated");
+                }
+                if path == "/admin/mcp" && !has_git {
+                    prop_assert_eq!(realm, RouteRealm::GatedAdminMcp, "admin-mcp-exact-gated");
                 }
                 if reserved && !has_git {
                     prop_assert!(
@@ -1984,7 +2028,7 @@ mod tests {
                 if (path == "/api" || path.starts_with("/api/")) && !session_files && !has_git {
                     prop_assert_eq!(realm, RouteRealm::Api, "api-prefix-classifies-api");
                 }
-                if !reserved && path != "/mcp" && !has_git {
+                if !reserved && path != "/mcp" && path != "/admin/mcp" && !has_git {
                     prop_assert!(realm != RouteRealm::GatedFiles, "files-gate-only-for-files");
                     prop_assert!(
                         realm != RouteRealm::GatedPlugin,
@@ -2009,6 +2053,8 @@ mod tests {
         .example(("/plugin/", "check-in".to_string(), false, false))
         .example(("/plugin", "".to_string(), false, false))
         .example(("/mcp", "".to_string(), false, false))
+        .example(("/admin/mcp", "".to_string(), false, false))
+        .example(("/admin/mcp/", "x".to_string(), false, false))
         .example(("/git", "anything".to_string(), true, true))
         .check();
     }
@@ -2033,6 +2079,7 @@ mod tests {
             written: Written::channel().0,
             executor: Arc::new(NoopExecutor),
             token_hash: Arc::new(RwLock::new(auth::hash_token("initial-token"))),
+            admin_token_hash: auth::hash_token("initial-admin-token"),
             token_reset_lock: Mutex::new(()),
             token_path: token_path.clone(),
             root: Some(root.display().to_string()),
@@ -2127,6 +2174,7 @@ mod tests {
             written: Written::channel().0,
             executor: Arc::new(NoopExecutor),
             token_hash: Arc::new(RwLock::new(auth::hash_token("stream-token"))),
+            admin_token_hash: auth::hash_token("stream-admin-token"),
             token_reset_lock: Mutex::new(()),
             token_path: root.join("serve-token"),
             root: Some(root.display().to_string()),
