@@ -15,7 +15,7 @@ const machine = (over: Partial<Machine> = {}): Machine => ({
   healthy: true,
   problems: [],
   last_check_in: "2026-01-05T11:30:05Z",
-  zb_version: "0.7.0",
+  zb_version: "9.9.9",
   auto_accept: false,
   excluded: false,
   assignment: { coordinator: false, orchestrator: false },
