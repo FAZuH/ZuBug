@@ -52,6 +52,7 @@ fn scope_page(platform: &str, handle: &str) -> Option<String> {
     match platform {
         "hackerone" => Some(format!("https://hackerone.com/{handle}/policy_scopes")),
         "bugcrowd" => Some(format!("https://bugcrowd.com/engagements/{handle}")),
+        "yeswehack" => Some(format!("https://yeswehack.com/programs/{handle}")),
         _ => None,
     }
 }
@@ -88,6 +89,16 @@ fn read_scope(platform: &str, handle: &str) -> Result<LiveScope, String> {
                 rows: fetched.scope_rows,
                 program_blockers: vec![],
                 from_brief,
+                incomplete: None,
+            })
+        }
+        "yeswehack" => {
+            let fetched = fetch_yeswehack_program(handle)?;
+            Ok(LiveScope {
+                source: fetched.source,
+                rows: fetched.scope_rows,
+                program_blockers: fetched.program_blockers,
+                from_brief: false,
                 incomplete: None,
             })
         }

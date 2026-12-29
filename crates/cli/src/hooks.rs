@@ -766,6 +766,7 @@ fn program_url(program: Option<&Value>, platform: &str, handle: &str) -> Option<
     match platform.to_lowercase().as_str() {
         "hackerone" => Some(format!("https://hackerone.com/{}", handle)),
         "bugcrowd" => Some(format!("https://bugcrowd.com/engagements/{}", handle)),
+        "yeswehack" => Some(format!("https://yeswehack.com/programs/{}", handle)),
         _ => None,
     }
 }
@@ -1374,6 +1375,13 @@ mod tests {
         assert_eq!(
             field(&payload, "Program").unwrap(),
             "[bugcrowd/acme-bounty](https://bugcrowd.com/engagements/acme-bounty) (open)"
+        );
+
+        let p_yes = json!({"platform": "yeswehack", "handle": "acme", "url": null, "state": "open", "offers_bounties": false, "scope": [], "payout": {"rows": []}, "gate": {}});
+        let payload = render_discord_payload(&finding(), Some(&p_yes), "", None, None, TS);
+        assert_eq!(
+            field(&payload, "Program").unwrap(),
+            "[yeswehack/acme](https://yeswehack.com/programs/acme) (open)"
         );
 
         let p3 = json!({"platform": "custom", "handle": "thing", "url": null, "state": "paused", "offers_bounties": false, "scope": [], "payout": {"rows": []}, "gate": {}});
