@@ -682,6 +682,21 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     async releaseClaims(sessionID: string, note: string): Promise<void> {
       const entry = watcher.sessions[sessionID]
       if (!entry) return
+      const session = front.sessions[sessionID]
+      const announceRelease = async (holderSession: FrontSession | undefined, holderEntry: SessionState, task: string): Promise<void> => {
+        if (!session || !involved(session) || !holderSession || !involved(holderSession)) return
+        try {
+          await programs.sync(holderSession, holderEntry).catch((error: unknown) => {
+            options.log(new Error(`program channel: ${explain(error)}`))
+          })
+          const released = await readTask(watcher.client, holderEntry.name, task)
+          const program = label(released, "program")
+          if (validProgram(program))
+            await programs.announce(holderEntry.name, programChannel(program), `${programs.taskName(released)} released.`)
+        } catch (error) {
+          options.log(new Error(`program channel: ${explain(error)}`))
+        }
+      }
       for (const { task, lapsed } of [...entry.claims]) {
         if (lapsed) continue
         try {
@@ -693,22 +708,26 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
         await endTie(ties(), sessionID, task)
         const warning = await writeLabels(watcher.client, entry.name, task, releasedChange(entry.name))
         if (warning) options.log(new Error(warning))
+        await announceRelease(session, entry, task)
       }
       // A stopped subagent's claim is held by its parent: release that too.
       const tie = front.sessions[sessionID]?.claim
       if (!tie) return
       const parentEntry = watcher.sessions[tie.parent]
       const claim = parentEntry?.claims.find((one) => one.task === tie.task)
+      let released = false
       if (parentEntry && claim && !claim.lapsed) {
         try {
           await watcher.tasks(parentEntry).release(tie.task, note)
           const warning = await writeLabels(watcher.client, parentEntry.name, tie.task, releasedChange(parentEntry.name))
           if (warning) options.log(new Error(warning))
+          released = true
         } catch (error) {
           options.log(new Error(`release of #${tie.task} failed: ${errorMessage(error)}`))
         }
       }
       await endTie(ties(), tie.parent, tie.task)
+      if (released && parentEntry) await announceRelease(front.sessions[tie.parent], parentEntry, tie.task)
     },
     /** Reserves the pending claim a subagent call names, for a campaign slot. */
     async reserveClaim(sessionID: string, input: unknown, callID: string): Promise<{ task: string; program?: string } | undefined> {
