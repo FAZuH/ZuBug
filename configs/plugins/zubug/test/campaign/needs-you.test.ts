@@ -3,8 +3,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import type { CampaignApi } from "../../src/campaign/index.ts"
 import { cleanupAll, flush, memoryStorage } from "../harness.ts"
-import { boardTimeout, setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN } from "../board/world.ts"
+import { boardTimeout, onBoard, setLabels, startBoard, startPlugin, startProxy, taskOf, TOKEN } from "../board/world.ts"
 import { fakeCampaignServer } from "./fake.ts"
+
+const PROGRAM = "example/acme"
 
 boardTimeout()
 
@@ -24,6 +26,7 @@ async function setup(options: { project?: string; storage?: ReturnType<typeof me
   const sessions = new Map<string, { agent?: string; parentID?: string }>([
     ["ses_orc", { agent: "foreman" }],
     ["ses_hunter", { agent: "hunter", parentID: "ses_orc" }],
+    ["ses_desk", { agent: "review-desk", parentID: "ses_orc" }],
     ["ses_mine", { agent: "build" }],
   ])
   let plugin = await startPlugin(proxy, {
@@ -47,6 +50,7 @@ async function setup(options: { project?: string; storage?: ReturnType<typeof me
   api!.register("ses_orc", "orchestrator")
   if (!options.project) {
     plugin.emitData("session.created", { sessionID: "ses_hunter", parentID: "ses_orc", agent: "hunter" })
+    plugin.emitData("session.created", { sessionID: "ses_desk", parentID: "ses_orc", agent: "review-desk" })
     await flush()
   }
   await tick()
@@ -95,6 +99,12 @@ async function setup(options: { project?: string; storage?: ReturnType<typeof me
 
 const blockUntilCalls = (proxy: { requests: Array<{ method: string; path: string }> }, task: string): number =>
   proxy.requests.filter((one) => one.path.endsWith(`/tasks/${task}/block-until`)).length
+
+const programPosts = async (board: Awaited<ReturnType<typeof startBoard>>, program = PROGRAM): Promise<string[]> => {
+  const channel = `programs/${program.toLowerCase().replaceAll(".", "-")}`
+  const page = await onBoard(board, `/messages?channel=${encodeURIComponent(channel)}&limit=100`)
+  return ((page.messages ?? []) as Array<{ text: string }>).map((one) => one.text)
+}
 
 describe("needs you", () => {
   test("the tool files the request, parks the task, and tells the agent to take other work", async () => {
@@ -307,5 +317,69 @@ describe("needs you", () => {
     first.server.mode.decisions = [{ id: request, outcome: "done", task: id, message: "Done after restart" }]
     await first.tick()
     expect((await taskOf(first.board, id)).message.task.state).toBe("ready")
+  })
+})
+
+describe("blocked program notice", () => {
+  const blocked = (texts: string[]) => texts.filter((text) => /blocked\.$/.test(text))
+
+  test("needs_you posts the blocked automatic notice to the task's program channel", async () => {
+    const { board, plugin, labelledTask } = await setup()
+    const id = await labelledTask("program-block")
+    await setLabels(board, id, { set: { program: PROGRAM } })
+    await plugin.startChild("ses_orc", "ses_hunter", id)
+
+    await plugin.call("ses_hunter", "zubug_needs_you", { detail: "Needs a second account.", task: id })
+
+    expect(blocked(await programPosts(board))).toEqual([`Automatic: task #${id} (poc-video) blocked.`])
+  })
+
+  test("a task without a program label posts no blocked notice", async () => {
+    const { board, plugin, labelledTask } = await setup()
+    const id = await labelledTask("no-program")
+    await setLabels(board, id, { unset: ["program"] })
+    await plugin.startChild("ses_orc", "ses_hunter", id)
+
+    await plugin.call("ses_hunter", "zubug_needs_you", { detail: "Needs a second account.", task: id })
+
+    expect(blocked(await programPosts(board))).toEqual([])
+  })
+
+  test("an invalid program label posts no blocked notice", async () => {
+    const { board, plugin, labelledTask } = await setup()
+    const id = await labelledTask("invalid-program")
+    await setLabels(board, id, { set: { program: "not-a-program" } })
+    await plugin.startChild("ses_orc", "ses_hunter", id)
+
+    await plugin.call("ses_hunter", "zubug_needs_you", { detail: "Needs a second account.", task: id })
+
+    expect(blocked(await programPosts(board, "not-a-program"))).toEqual([])
+  })
+
+  test("a session that is not involved posts no blocked notice", async () => {
+    const { board, plugin, labelledTask } = await setup()
+    const id = await labelledTask("review-block")
+    await setLabels(board, id, { set: { program: PROGRAM } })
+    await plugin.startChild("ses_orc", "ses_desk", id)
+
+    await plugin.call("ses_desk", "zubug_needs_you", { detail: "Needs a second account.", task: id })
+
+    expect(blocked(await programPosts(board))).toEqual([])
+  })
+
+  test("a needs-you re-block posts the blocked notice again", async () => {
+    const { board, clock, tick, plugin, labelledTask } = await setup()
+    const id = await labelledTask("re-block")
+    await setLabels(board, id, { set: { program: PROGRAM } })
+    await plugin.startChild("ses_orc", "ses_hunter", id)
+    await plugin.call("ses_hunter", "zubug_needs_you", { detail: "Needs a second account.", task: id })
+    expect(blocked(await programPosts(board))).toHaveLength(1)
+
+    await plugin.task("ses_mine", { action: "unblock", id })
+    clock.now += 6 * 60 * 60 * 1000 + 1
+    await tick()
+
+    expect((await taskOf(board, id)).message.task.state).toBe("blocked")
+    expect(blocked(await programPosts(board))).toHaveLength(2)
   })
 })

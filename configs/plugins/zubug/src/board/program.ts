@@ -21,6 +21,10 @@ const AUTOMATIC = "Automatic: "
 
 export const programChannel = (program: string): string => PROGRAMS + program.toLowerCase().replaceAll(".", "-")
 
+/** A program label the channel knows: `<platform>/<handle>`. */
+export const validProgram = (program: string | undefined): program is string =>
+  program !== undefined && /^[\w.-]+\/[\w.-]+$/.test(program)
+
 export interface ProgramContext {
   front: Front
   save: () => Promise<void>
@@ -71,7 +75,7 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
       // The list of this round may be older than the claim.
       if (!task || holderOf(task) !== entry.name) task = await readTask(client(), entry.name, claim.task)
       const program = holderOf(task) === entry.name ? label(task, "program") : undefined
-      if (program && /^[\w.-]+\/[\w.-]+$/.test(program)) found.push({ task, channel: programChannel(program) })
+      if (validProgram(program)) found.push({ task, channel: programChannel(program) })
     }
     if (session.claim) {
       const parentEntry = watcher().sessions[session.claim.parent]
@@ -80,7 +84,7 @@ export function createPrograms({ front, save, watcher, now, log }: ProgramContex
         let task = tasks.find((one) => one.id === claim.task)
         if (!task || holderOf(task) !== parentEntry.name) task = await readTask(client(), parentEntry.name, claim.task)
         const program = holderOf(task) === parentEntry.name ? label(task, "program") : undefined
-        if (program && /^[\w.-]+\/[\w.-]+$/.test(program)) found.push({ task, channel: programChannel(program) })
+        if (validProgram(program)) found.push({ task, channel: programChannel(program) })
       }
     }
     return found
