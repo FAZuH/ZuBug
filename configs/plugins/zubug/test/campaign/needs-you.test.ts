@@ -33,7 +33,7 @@ async function setup(options: { project?: string; storage?: ReturnType<typeof me
     campaign: {
       manual: true,
       now: () => clock.now,
-      zbVersion: async () => "0.7.0",
+      zbVersion: async () => "9.9.9",
       onStart: (started: CampaignApi) => (api = started),
     },
   })
@@ -84,7 +84,7 @@ async function setup(options: { project?: string; storage?: ReturnType<typeof me
         campaign: {
           manual: true,
           now: () => clock.now,
-          zbVersion: async () => "0.7.0",
+          zbVersion: async () => "9.9.9",
           onStart: (started: CampaignApi) => (api = started),
         },
       })
