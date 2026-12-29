@@ -15,6 +15,8 @@ use crate::url::HttpUrl;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE_HEAD: usize = 64 * 1024;
 const MAX_RESPONSE_HEADERS: usize = 100;
+/// Most informational responses a server may send before the final one.
+const MAX_INTERIM_RESPONSES: usize = 10;
 /// How long a file transfer may stall.
 const TRANSFER_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -334,8 +336,37 @@ impl HttpClient {
     }
 }
 
-/// The status and headers of a response, within fixed size limits.
+/// The status and headers of a response, skipping interim 1xx responses other
+/// than 101, within fixed size limits.
 pub fn read_head(reader: &mut impl BufRead) -> Res<(u16, Vec<(String, String)>)> {
+    read_head_skipping(reader, false)
+}
+
+/// [`read_head`], but a `100 Continue` is returned at once so the caller can
+/// send the body it waits for; other 1xx responses are skipped.
+fn read_head_until_continue(reader: &mut impl BufRead) -> Res<(u16, Vec<(String, String)>)> {
+    read_head_skipping(reader, true)
+}
+
+fn read_head_skipping(
+    reader: &mut impl BufRead,
+    stop_at_continue: bool,
+) -> Res<(u16, Vec<(String, String)>)> {
+    let mut skipped = 0usize;
+    loop {
+        let (status, headers) = read_single_head(reader)?;
+        let interim = (100..200).contains(&status) && status != 101;
+        if !interim || (stop_at_continue && status == 100) {
+            return Ok((status, headers));
+        }
+        skipped += 1;
+        if skipped > MAX_INTERIM_RESPONSES {
+            return zb_err("too many informational HTTP responses");
+        }
+    }
+}
+
+fn read_single_head(reader: &mut impl BufRead) -> Res<(u16, Vec<(String, String)>)> {
     let mut total = 0usize;
     let status_line = read_line_limited(reader, MAX_RESPONSE_HEAD)?;
     total += status_line.len();
@@ -382,8 +413,22 @@ impl Transfer {
     /// The next response head, which the server may take up to `wait` to
     /// start: it can be hashing files.
     pub fn head(&mut self, wait: Duration) -> Res<(u16, Vec<(String, String)>)> {
+        self.read_head_with_wait(wait, read_head)
+    }
+
+    /// [`Self::head`], but a `100 Continue` is returned at once so the caller
+    /// can send the body it waits for; other 1xx responses are skipped.
+    pub fn head_until_continue(&mut self, wait: Duration) -> Res<(u16, Vec<(String, String)>)> {
+        self.read_head_with_wait(wait, read_head_until_continue)
+    }
+
+    fn read_head_with_wait(
+        &mut self,
+        wait: Duration,
+        read: impl FnOnce(&mut BufReader<DeadlineStream>) -> Res<(u16, Vec<(String, String)>)>,
+    ) -> Res<(u16, Vec<(String, String)>)> {
         self.reader.get_mut().set_streaming_timeouts(wait)?;
-        let head = read_head(&mut self.reader).and_then(|head| {
+        let head = read(&mut self.reader).and_then(|head| {
             self.reader
                 .get_mut()
                 .set_streaming_timeouts(TRANSFER_IDLE_TIMEOUT)?;
@@ -418,5 +463,42 @@ mod tests {
         assert!(read_line_limited(&mut long, 64).is_err());
         let mut endless = std::io::Cursor::new(vec![b'x'; 1024]);
         assert!(read_line_limited(&mut endless, 64).is_err());
+    }
+
+    #[test]
+    fn read_head_skips_informational_responses() {
+        let mut reader = std::io::Cursor::new(
+            b"HTTP/1.1 100 Continue\r\n\r\n\
+              HTTP/1.1 103 Early Hints\r\nLink: </style.css>\r\n\r\n\
+              HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+                .to_vec(),
+        );
+        let (status, headers) = read_head(&mut reader).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(
+            headers,
+            vec![("Content-Length".to_string(), "0".to_string())]
+        );
+    }
+
+    #[test]
+    fn read_head_keeps_switching_protocols() {
+        let mut reader = std::io::Cursor::new(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n".to_vec(),
+        );
+        let (status, headers) = read_head(&mut reader).unwrap();
+        assert_eq!(status, 101);
+        assert_eq!(headers[0], ("Upgrade".to_string(), "websocket".to_string()));
+    }
+
+    #[test]
+    fn read_head_stops_after_too_many_informational_responses() {
+        let mut text = String::new();
+        for _ in 0..20 {
+            text.push_str("HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        text.push_str("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        let mut reader = std::io::Cursor::new(text.into_bytes());
+        assert!(read_head(&mut reader).is_err());
     }
 }

@@ -52,6 +52,12 @@ impl Answer {
         Ok(Answer { status, headers })
     }
 
+    /// Reads until a `100 Continue`, which the body waits for.
+    fn read_until_continue(transfer: &mut Transfer) -> Res<Answer> {
+        let (status, headers) = transfer.head_until_continue(SERVER_WAIT)?;
+        Ok(Answer { status, headers })
+    }
+
     fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -202,7 +208,7 @@ impl Remote {
             ("Expect", "100-continue".to_string()),
         ];
         let mut transfer = self.start("PUT", route, &headers)?;
-        let mut answer = Answer::read(&mut transfer)?;
+        let mut answer = Answer::read_until_continue(&mut transfer)?;
         if answer.status == 100 {
             let sent = transfer.send(&mut file.take(size));
             if matches!(sent, Ok(sent) if sent != size) {
