@@ -613,6 +613,8 @@ export function createRequestFlow(deps: RequestFlowDeps) {
     const entry = state.sessions[sessionID]
     if (!entry) return true
     if (entry.role === "member") return false
+    // A live root re-bound to this campaign from an older one is still its session.
+    if (!entry.over && !entry.stopped && !entry.ended) return false
     return !Object.values(state.roots[campaignID] ?? {}).some((root) => root.id === sessionID)
   }
 

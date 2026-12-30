@@ -1009,17 +1009,26 @@ export function createController(deps: ControllerDeps) {
     if (previous !== next || (sent.campaign !== null && next !== sent.campaign)) resendAll()
     state.autoAccept = answer.autoAccept
     state.applied = state.applied.filter((id) => !sent.applied.includes(id))
+    const campaign = answer.campaign
     for (const entry of Object.values(state.sessions)) {
-      if (answer.campaign === null) entry.over = true
-      else if (entry.campaign !== answer.campaign.id || answer.campaign.status === "ended") entry.over = true
-      // The same campaign returning after a readiness blip leaves its sessions working.
-      else if (entry.over) {
+      if (campaign === null || campaign.status === "ended") {
+        entry.over = true
+        continue
+      }
+      // A stale entry from an earlier campaign follows the one the server
+      // resolved, and the same campaign returning after a readiness blip keeps
+      // its sessions working. The latch that ending it put in place goes too;
+      // a stop still applies by itself.
+      if (entry.campaign !== campaign.id || entry.over) {
+        entry.campaign = campaign.id
         entry.over = false
-        // The latch that ending it put in place goes too; a stop still applies by itself.
         entry.latched = false
       }
     }
-    state.campaign = answer.campaign
+    if (campaign !== null) {
+      for (const id of Object.keys(state.roots)) if (id !== campaign.id) delete state.roots[id]
+    }
+    state.campaign = campaign
     await applyAssignment()
     if (!answer.stop) delete state.stopSeenAt
     else if (state.stopSeenAt === undefined || state.stop?.mode !== answer.stop.mode) state.stopSeenAt = now()

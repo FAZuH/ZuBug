@@ -40,7 +40,6 @@ export function createRegistry(state: () => CampaignState, source: SessionSource
       campaign: parent.campaign,
       counts: countsAsChild(parent, agent),
       tokens: raiseTokens(NO_TOKENS, tokens),
-      ...(parent.over ? { over: true } : {}),
     }
     state().sessions[sessionID] = entry
     added()
@@ -73,7 +72,16 @@ export function createRegistry(state: () => CampaignState, source: SessionSource
     register(sessionID: string, role: RootRole, campaign: string): CampaignSession {
       // Anything looked up before may hang under this one.
       outsiders.clear()
-      return (state().sessions[sessionID] ??= { role, campaign, counts: false, tokens: { ...NO_TOKENS } })
+      const existing = state().sessions[sessionID]
+      if (existing) {
+        if (existing.campaign !== campaign) {
+          existing.campaign = campaign
+          existing.over = false
+          existing.latched = false
+        }
+        return existing
+      }
+      return (state().sessions[sessionID] = { role, campaign, counts: false, tokens: { ...NO_TOKENS } })
     },
     /** Finds descendants no hook or event has shown yet. */
     async discover(parents: string[]): Promise<void> {

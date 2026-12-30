@@ -841,6 +841,47 @@ describe("campaign roots and scouts", () => {
   })
 })
 
+describe("stale campaign state", () => {
+  test("a persisted session re-bound to the new campaign forwards its permission ask", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    await first.stop()
+    const key = [...storage.data.keys()].find((one) => one.startsWith("zubug.campaign.v1:"))!
+    storage.data.set(key, {
+      ...(storage.data.get(key) as object),
+      campaign: null,
+      sessions: {
+        ses_orc: {
+          role: "orchestrator",
+          campaign: "c-3",
+          counts: false,
+          tokens: { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 },
+          over: true,
+          latched: true,
+        },
+      },
+    })
+    server.mode.campaign = { ...CAMPAIGN, id: "c-4", task_label: "campaign=c-4" }
+    const again = await startCampaign(server, { storage, project: first.project })
+    await again.tick()
+
+    await askPermission(again, { id: "per_rebound", sessionID: "ses_orc", action: "read", resources: ["app.env"] })
+    await again.tick()
+
+    expect(again.permissionReplies).toEqual([])
+    expect(server.requestPuts).toEqual([
+      expect.objectContaining({
+        id: "r-hunt-box-1-per_rebound",
+        body: expect.objectContaining({ campaign: "c-4", session: "ses_orc", kind: "permission" }),
+      }),
+    ])
+    expect(server.requestDeletes).toEqual([])
+    expect(storedPending(again, "r-hunt-box-1-per_rebound")?.campaign).toBe("c-4")
+  })
+})
+
 describe("questions", () => {
   test("a question form is mapped to the contract's questions", async () => {
     const { harness, server } = await hunting()
