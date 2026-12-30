@@ -647,6 +647,60 @@ describe("check-in", () => {
     expect(server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_hunter"])
   })
 
+  test("a persisted session re-binds to the new campaign and its child does not inherit over", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    await first.stop()
+    const key = stateKey(storage)
+    storage.data.set(key, {
+      ...(storage.data.get(key) as object),
+      campaign: null,
+      sessions: {
+        ses_orc: {
+          role: "orchestrator",
+          campaign: "c-3",
+          counts: false,
+          tokens: { input: 0, output: 0, reasoning: 0, cache_read: 0, cache_write: 0 },
+          over: true,
+          latched: true,
+        },
+      },
+    })
+    server.mode.campaign = { ...CAMPAIGN_BASE, id: "c-4", task_label: "campaign=c-4" }
+    const again = await startCampaign(server, { storage, project: first.project })
+    await again.tick()
+    await again.spawn("ses_orc", "ses_hunter", "hunter")
+    await again.tick()
+
+    const stored = (storage.data.get(key) as {
+      sessions: Record<string, { campaign?: string; over?: boolean; latched?: boolean }>
+    }).sessions
+    expect(stored["ses_orc"]).toMatchObject({ campaign: "c-4", over: false, latched: false })
+    expect(stored["ses_hunter"]).toMatchObject({ campaign: "c-4", parent: "ses_orc" })
+    expect(stored["ses_hunter"]!.over).toBeFalsy()
+  })
+
+  test("a campaign change drops the roots of other campaigns", async () => {
+    const server = fakeCampaignServer()
+    const storage = memoryStorage()
+    const first = await startCampaign(server, { storage })
+    await first.tick()
+    await first.stop()
+    const key = stateKey(storage)
+    storage.data.set(key, {
+      ...(storage.data.get(key) as object),
+      campaign: null,
+      roots: { "c-3": { coordinator: { id: "ses_old", briefed: true } } },
+    })
+    server.mode.campaign = { ...CAMPAIGN_BASE, id: "c-4", task_label: "campaign=c-4" }
+    const again = await startCampaign(server, { storage, project: first.project })
+    await again.tick()
+
+    expect((storage.data.get(key) as { roots: Record<string, unknown> }).roots).toEqual({})
+  })
+
   test("a workspace with campaigns but no server does not start", async () => {
     const project = workspace("http://127.0.0.1:1")
     const harness = await startCampaign(fakeCampaignServer(), { project, env: { ZUBUG_SERVER_URL: "not a url" } })

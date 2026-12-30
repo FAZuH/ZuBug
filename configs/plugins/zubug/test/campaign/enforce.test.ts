@@ -335,12 +335,9 @@ describe("while a stop applies", () => {
 })
 
 describe("campaign over", () => {
-  test.each([
-    ["ended", null],
-    ["been replaced", { ...CAMPAIGN, id: "c-4", task_label: "campaign=c-4" }],
-  ])("when the campaign has %s, its counted sessions stay stopped and its foreman starts nothing", async (_name, next) => {
+  test("when the campaign has ended, its counted sessions stay stopped and its foreman starts nothing", async () => {
     const harness = await hunting()
-    harness.server.mode.campaign = next
+    harness.server.mode.campaign = null
 
     await harness.tick()
 
@@ -351,6 +348,19 @@ describe("campaign over", () => {
     await harness.tick()
     expect(harness.server.last().sessions).toEqual([])
     expect(harness.told("ses_orc")).toEqual([])
+  })
+
+  test("when the campaign is replaced, its sessions follow the new one", async () => {
+    const harness = await hunting()
+    harness.server.mode.campaign = { ...CAMPAIGN, id: "c-4", task_label: "campaign=c-4" }
+
+    await harness.tick()
+    await harness.tick()
+
+    await harness.context("ses_hunter")
+    await harness.before("ses_orc", "subagent", { agent: "hunter" })
+    expect(harness.interrupts).toEqual([])
+    expect(harness.server.last().sessions.map((one) => one.session)).toEqual(["ses_orc", "ses_hunter"])
   })
 
   test("a foreman of a campaign that is not running starts nothing", async () => {

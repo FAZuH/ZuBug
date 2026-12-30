@@ -137,7 +137,7 @@ describe("assignment", () => {
       expect.stringContaining("campaign=c-4"),
     ])
     expect(harness.server.last().sessions.map((one) => one.session)).toEqual(
-      harness.createdSessions.slice(2).map((one) => one.id),
+      harness.createdSessions.map((one) => one.id),
     )
   })
 
