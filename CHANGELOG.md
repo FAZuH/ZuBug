@@ -1,3 +1,33 @@
+## [0.7.2](https://github.com/FAZuH/ZuBug/compare/v0.7.1...v0.7.2) (2026-12-30)
+
+
+### Features
+
+* **cli:** add public YesWeHack fetcher ([b902138](https://github.com/FAZuH/ZuBug/commit/b90213856efdfa953dde4011129f3cd25b47394f))
+* **serve:** add authenticated admin MCP endpoint with fleet toolset ([5c1b129](https://github.com/FAZuH/ZuBug/commit/5c1b129375aedba352fe3236f88e83e912bb3f66))
+* **server:** return finding updated_at in the web list ([506aa84](https://github.com/FAZuH/ZuBug/commit/506aa842c4ecadf2d5be7bc55da567ff852bea89))
+* **store:** add updated_at to findings ([8740112](https://github.com/FAZuH/ZuBug/commit/8740112550dfd692ccf2001d625bd4ca88f9872c))
+* **web:** add Last updated column to the findings table ([6d87421](https://github.com/FAZuH/ZuBug/commit/6d87421a586ae0cfa1898f01655dc812db4b4e61))
+* **web:** give the hunts table its own Date column ([6d823a0](https://github.com/FAZuH/ZuBug/commit/6d823a01fc81a909300c02a01ff3568abc21d238))
+* **web:** show campaign budget usage, limit mode and limits on all campaign cards ([a770ba7](https://github.com/FAZuH/ZuBug/commit/a770ba7295082633284cf19f39e852a60d18f775))
+
+
+### Bug Fixes
+
+* **agents/skills:** clarify subagent board reads and needs-you packet paths ([ffce74b](https://github.com/FAZuH/ZuBug/commit/ffce74bdb307fdff73f7ef94b5da9e4ba38913c1))
+* **agents/skills:** drop board tools from environment agent ([fd5184e](https://github.com/FAZuH/ZuBug/commit/fd5184e7966aa06dc291bf78bb1d2313a72131c9))
+* **agents/skills:** limit task-backed subagents to hunter and video ([d6d67e9](https://github.com/FAZuH/ZuBug/commit/d6d67e9b146e7ce36857bc28c04f99106427ffc7))
+* **ci:** detect stopped board container in smoke test ([760cc24](https://github.com/FAZuH/ZuBug/commit/760cc2463855c77de617e69eb346e6773bb370d3))
+* **ci:** make compose board restart reliable in smoke test ([f5b82f4](https://github.com/FAZuH/ZuBug/commit/f5b82f46367284a2e3c2fb76fc8e425ae178058d))
+* **mcp:** make fetch_snapshot url optional ([742c6c2](https://github.com/FAZuH/ZuBug/commit/742c6c2727acb99a55187c505608afc6d3a03dfc))
+* **mcp:** state per-kind filters on list_records schema ([4818bfc](https://github.com/FAZuH/ZuBug/commit/4818bfc4ff0e84208b8c4b7b27e9b948538efed6))
+* **plugin:** announce campaign stop releases in the program channel ([5b303e0](https://github.com/FAZuH/ZuBug/commit/5b303e0187a0a8669f56fc734b66949602a133d7)), closes [#525](https://github.com/FAZuH/ZuBug/issues/525)
+* **plugin:** dedupe permission replies and treat not-found as done ([bfcbfa6](https://github.com/FAZuH/ZuBug/commit/bfcbfa622cb2c9f59d8a076742751d4e6ba2ddc4))
+* **plugin:** let campaign roots post to campaign program channels ([086488b](https://github.com/FAZuH/ZuBug/commit/086488b7363cf9e683378e48f734f7251da7872e))
+* **plugin:** post blocked program notice for needs_you blocks ([b8a1ffb](https://github.com/FAZuH/ZuBug/commit/b8a1ffb2c82df91511a560367af1acff6879c05d))
+* **serve:** seed admin tokens in smoke probes and reject equal tokens ([0e58ff9](https://github.com/FAZuH/ZuBug/commit/0e58ff9381fb63700f8f387639c0424e3a8574f7))
+* **verify-zb:** match the renamed limits label in the web probe ([9276738](https://github.com/FAZuH/ZuBug/commit/9276738a849d2d2192efaba374e2d3213dd7d6d1))
+
 ## [0.7.1](https://github.com/FAZuH/ZuBug/compare/v0.7.0...v0.7.1) (2026-12-29)
 
 
