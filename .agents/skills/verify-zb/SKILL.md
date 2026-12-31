@@ -24,9 +24,9 @@ playbook set this skill was generated under; a lane is its control surface
 for one app shape: the CLI+MCP lane is the default, and `web-probe` adds the
 headless-browser lane over the embedded web UI). Commands below and in `features/` run from this
 skill's directory
-(`.opencode/skills/verify-zb/`), so the harness is spelled
+(`.agents/skills/verify-zb/`), so the harness is spelled
 `scripts/control-zb`; from the repo root the same helper is
-`.opencode/skills/verify-zb/scripts/control-zb`. The helper resolves the
+`.agents/skills/verify-zb/scripts/control-zb`. The helper resolves the
 repo root from its own location either way, so `build` and `new-run` work
 from any cwd when invoked by path.
 
@@ -454,7 +454,7 @@ and `WebSocket`, `npm`, `cargo` and a headless Chromium
   while per-run stores belong with build output under `target/` so
   evidence survives cleanup without dirtying the tree.
 - This skill is repo-local dev tooling. `install.sh` ships `configs/` plus
-  the `zb` binary as `bin/zb` only, so nothing under `.opencode/skills/verify-zb/` is ever installed
+  the `zb` binary as `bin/zb` only, so nothing under `.agents/skills/verify-zb/` is ever installed
   into a store or workspace.
 - The SPA shell at `GET /` is embedded from the gitignored
   `crates/cli/web-dist/` build, so a fresh worktree without

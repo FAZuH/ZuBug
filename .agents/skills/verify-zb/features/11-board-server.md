@@ -24,7 +24,7 @@ Preconditions:
 - Node 22 is available on `PATH`, installed under `mise`, or named by `BOARD_NODE`; `npm ci` needs the pinned package from the npm registry or the npm cache.
 - The probe creates `instance/board`, `instance/tmp` and `instance/npm-cache` under the run, plus a short `TMPDIR` symlink under `${TMPDIR:-/tmp}` pointing at `instance/tmp`; it never uses a real store or live server.
 
-- **Board probe.** Run `.opencode/skills/verify-zb/scripts/control-zb board-probe "$RUN"`. Exit code `0`; printed assertions are `node=ok`, `npm_ci=ok`, `tests=ok`, `tests_passed=<n>` with `n > 0`, `server_health=ok`, `server_settings=ok` and `server_task=ok`.
+- **Board probe.** Run `.agents/skills/verify-zb/scripts/control-zb board-probe "$RUN"`. Exit code `0`; printed assertions are `node=ok`, `npm_ci=ok`, `tests=ok`, `tests_passed=<n>` with `n > 0`, `server_health=ok`, `server_settings=ok` and `server_task=ok`.
 - **Environment proof.** `<run>/evidence/board-env.txt` names the resolved Node binary and its version (`v22.x`), the short `TMPDIR` symlink under `${TMPDIR:-/tmp}` pointing into `instance/tmp`, and the board directory.
 - **Dependency proof.** `<run>/evidence/board-npm-ci.log` holds the `npm ci` output; dependencies install only in `deploy/zb-serve/board` of this worktree.
 - **Test proof.** `<run>/evidence/board-tests.log` holds TAP output for each explicit `node --test server.test.mjs` and `node --test block-expiry.test.mjs` run on Node 22; list the TAP summary for both (`pass > 0`, `fail 0`), not just the exit code.

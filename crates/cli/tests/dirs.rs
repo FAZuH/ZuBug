@@ -206,7 +206,7 @@ fn hostile_env(bin: &str, root: &Path, home: &Path) -> Vec<(String, String)> {
 #[test]
 fn verify_zb_harness_scrubs_hostile_env() {
     let t = T::new();
-    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let control = repo_root().join(".agents/skills/verify-zb/scripts/control-zb");
     let hostile_root = t.tmp.join("hostile");
     let hostile_home = hostile_root.join("home");
     fs::create_dir_all(&hostile_home).unwrap();
@@ -324,7 +324,7 @@ fn verify_zb_harness_scrubs_hostile_env() {
 #[test]
 fn verify_zb_ws_env_pins_and_unsets_overrides() {
     let t = T::new();
-    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let control = repo_root().join(".agents/skills/verify-zb/scripts/control-zb");
     let hostile_root = t.tmp.join("hostile-ws");
     let hostile_home = hostile_root.join("home");
     fs::create_dir_all(&hostile_home).unwrap();
@@ -386,7 +386,7 @@ fn verify_zb_ws_env_pins_and_unsets_overrides() {
 #[test]
 fn verify_zb_campaigns_assertion_guard_rejects_empty_or_bogus() {
     let t = T::new();
-    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let control = repo_root().join(".agents/skills/verify-zb/scripts/control-zb");
     let ok = t.tmp.join("ok.txt");
     let empty = t.tmp.join("empty.txt");
     let bogus = t.tmp.join("bogus.txt");
@@ -456,7 +456,7 @@ cat "$7"
 #[test]
 fn verify_zb_campaigns_probe_reaps_server_on_sigterm() {
     let t = T::new();
-    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let control = repo_root().join(".agents/skills/verify-zb/scripts/control-zb");
     let (code, out, err) = run_control_zb(&control, &[], &["new-run"]);
     assert_eq!(code, 0, "new-run failed: {err}");
     let run = PathBuf::from(out.trim());
@@ -564,7 +564,7 @@ fn run_fake_probe(
     mode: &str,
     doctor_json: &str,
 ) -> (i32, String, String, PathBuf) {
-    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let control = repo_root().join(".agents/skills/verify-zb/scripts/control-zb");
     let (code, out, err) = run_control_zb(&control, &[], &["new-run"]);
     assert_eq!(code, 0, "new-run failed: {err}");
     let run = PathBuf::from(out.trim());
@@ -800,7 +800,7 @@ fn pids_with_cmdline_containing(needle: &str) -> Vec<u32> {
 #[test]
 fn verify_zb_campaign_requests_probe_reaps_servers_on_sigterm() {
     let t = T::new();
-    let control = repo_root().join(".opencode/skills/verify-zb/scripts/control-zb");
+    let control = repo_root().join(".agents/skills/verify-zb/scripts/control-zb");
     let (code, out, err) = run_control_zb(&control, &[], &["new-run"]);
     assert_eq!(code, 0, "new-run failed: {err}");
     let run = PathBuf::from(out.trim());
