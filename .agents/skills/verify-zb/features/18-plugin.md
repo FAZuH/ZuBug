@@ -22,7 +22,7 @@ Preconditions:
 - `bun` is on `PATH`; Node 22 is available on `PATH`, installed under `mise`, or named by `BOARD_NODE`; `npm ci` needs the pinned board package from the npm registry or the npm cache.
 - The probe creates `instance/tmp` and `instance/npm-cache` under the run; it never uses a real store or live server.
 
-- **Plugin probe.** Run `.opencode/skills/verify-zb/scripts/control-zb plugin-probe "$RUN"`. Exit code `0`; printed assertions are `bun=<path>`, `bun_version=<version>`, `node22=ok`, `board_npm_ci=ok`, `tests=ok`, `tests_passed=<n>` with `n > 0`, `tests_failed=0`, `tests_ran=<n>` and `tests_files=<n>`.
+- **Plugin probe.** Run `.agents/skills/verify-zb/scripts/control-zb plugin-probe "$RUN"`. Exit code `0`; printed assertions are `bun=<path>`, `bun_version=<version>`, `node22=ok`, `board_npm_ci=ok`, `tests=ok`, `tests_passed=<n>` with `n > 0`, `tests_failed=0`, `tests_ran=<n>` and `tests_files=<n>`.
 - **Dependency proof.** `<run>/evidence/plugin-npm-ci.log` holds the `npm ci` output; dependencies install only in `deploy/zb-serve/board` of this worktree.
 - **Test proof.** `<run>/evidence/plugin-tests.log` holds the Bun test output; list the summary (`pass > 0`, `fail 0`, `Ran N tests across M files`), not just the exit code.
 - **Cleanup.** `scripts/control-zb cleanup "$RUN"` removes `instance/` and keeps `plugin-*` evidence.
