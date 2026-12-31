@@ -87,3 +87,4 @@ kill "$SERVER"
 - `client` must run from inside the client workspace: `zb file` takes the server from the workspace around the current folder.
 - A working copy is tied to one server URL. A second run against the same `client-cache` with another port is refused; use a fresh `RUN`.
 - The client cache is `instance/client-cache`, so `cleanup` removes it with the run.
+- Record file paths are checked structurally: no empty, `.` or `..` segment, and nothing reachable through a link (a symlink fails as `the path goes through a symlink, or is not a file below folders`). On the server, protected stage-view, review and brief paths are compared exactly and by canonical alias, so a renamed view or a link cannot be written through the page.
