@@ -5,8 +5,8 @@ Release -> Run workflow) from `main` and chooses the bump (`patch`, `minor`
 or `major`). A dispatch from any other ref does nothing. There is no push
 trigger and no `release` branch.
 
-The workflow runs the repository's CI (`.github/workflows/ci.yml`, which must
-declare `on: workflow_call`) first; a failure stops the release. It then:
+The workflow runs the repository's full CI (`.github/workflows/ci.yml`, which
+must declare `on: workflow_call`) first; a failure stops the release. It then:
 
 1. computes the next `vX.Y.Z` tag and changelog from the commits since the
    last `v*` tag, bumped by the chosen input;
@@ -39,11 +39,11 @@ Steps 7 and 8 are best-effort: a failure there fails the step but not the
 release, because the release is already public. The PR step prints a warning
 with the manual recovery.
 
-The ruleset rejects direct pushes to `main`, so the release commit reaches
-`main` through that PR. Merge it with a merge commit: a squash or rebase
-leaves the tagged commit out of `main`'s history, and the next release refuses
-to start while the latest tag is not reachable from `main`. The same guard
-blocks a second dispatch while the release PR is still open.
+The release commit reaches `main` through that PR. Merge it with a merge
+commit: a squash or rebase leaves the tagged commit out of `main`'s history,
+and the next release refuses to start while the latest tag is not reachable
+from `main`. The same guard blocks a second dispatch while the release PR is
+still open.
 
 When the computed changelog is empty, the publish job is skipped: no image is
 built or pushed and nothing is published. There is no dry-run input.
@@ -77,19 +77,11 @@ currently `FAZuH`) may dispatch or re-run the workflow. The check reads
 Agents never dispatch this workflow from their own accounts: they use FAZuH's
 `gh` login, so the actor check cannot stop an agent acting as FAZuH.
 
-After the run, open the release PR. It is opened by `github-actions[bot]`, so
-GitHub holds its `pull_request` CI run in `action_required` (runs for PRs
-created with `GITHUB_TOKEN` wait for a write-access user to approve). Find
-the run and approve it:
-
-```sh
-gh run list --repo <owner>/<repo> --branch chore/release-vX.Y.Z --event pull_request --status action_required --json databaseId
-gh api --method POST repos/<owner>/<repo>/actions/runs/<run-id>/approve
-```
-
-`gh run approve` does not exist; pressing **Approve workflows to run** on the
-PR is the UI equivalent. Wait for the required checks, then approve the PR
-and merge it with a merge commit.
+After the run, open the release PR. It is opened by `github-actions[bot]`.
+PRs do not trigger CI, so there is no `pull_request` run to approve and no
+required checks to wait for; the release already ran full CI via
+`workflow_call`. The reviewer runs `./dev.sh ci` locally in the reviewer
+worktree, then approves and merges the PR with a merge commit.
 
 Agent Board creates one review task per PR commit; if the release PR (opened
 by `github-actions[bot]`) has no `review` task, create one by hand in channel
@@ -100,98 +92,49 @@ instead: a `chore!(minor)` commit makes a minor release, `chore!(major)` a
 major one, and everything else is a patch. The preview script is documented in
 `docs/dev/commit-changelog.md`.
 
-## CI on release commits
+## CI and release commits
+
+`.github/workflows/ci.yml` has no `pull_request` or `push` trigger. It runs
+only:
+
+- hourly on `main` at minute 17 (and on `workflow_dispatch`) via
+  `.github/workflows/ci-scheduled.yml`, which skips when `main`'s head matches
+  the last completed run of that workflow, calls `ci.yml` via `workflow_call`,
+  and posts a failure to Discord through `DISCORD_RELEASE_WEBHOOK_URL`;
+- via `workflow_call` from the release workflow, which re-runs full CI before
+  publishing.
+
+Locally, `./dev.sh ci` runs the same check slices the workflow jobs call
+(`ci-version-guard`, `ci-cargo-test`, `ci-tear-model`, `ci-web`,
+`ci-docker-smoke`). Reviewers and authors run it instead of waiting for GitHub
+checks; `main` has no ruleset or required checks.
 
 The release commit only changes generated files: `CHANGELOG.md`, the
 `manifest.json` version stamp when present, a deleted `version.json`, the
 paths listed in `.github/version-files`, and the Cargo workspace version bump
 (`Cargo.toml` `[workspace.package].version` and the matching workspace package
-versions in every changed `Cargo.lock`). To avoid running the full CI three
-times per release (the release workflow's `tests` job on pre-release `main`,
-the release PR, and the push to `main` after the merge), `ci.yml` detects a
-generated-only diff and skips its five test jobs. A job skipped by `if:`
-reports success, so the required checks still satisfy the ruleset on the
-release PR; the workflow itself must still start (a workflow skipped by a path
-filter leaves required checks pending). The release workflow's `tests` job
-calls `ci.yml` via `workflow_call` and never takes the fast path, so the
-pre-release commit always runs full CI.
+versions in every changed `Cargo.lock`). `ci.yml` keeps a `changes` job
+(`Detect Release Changes`) and every test job is gated on it:
+
+```yaml
+    needs: changes
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.generated_only != 'true') }}
+```
+
+The fail-closed `always()` condition runs the tests whenever the `changes`
+job failed, was skipped, or did not report `generated_only=true`. The
+generated-only detector reports `true` only for `pull_request` and `push`
+events, so every current run (the hourly schedule and the release's
+`workflow_call`) runs full CI.
 
 The helper `release-changes.cjs` prints and writes `generated_only=true` only
 when every changed path is release-produced. Any other path, a mode-only edit,
 a manifest version-key add/remove, a missing base or head, a merge-base/diff
 error, a non-version edit in a listed file, or a `Cargo.toml`/lock edit that is
 not exactly the workspace version bump reports `false`. The helper runs from
-the trusted base (PR base SHA) or before (push before SHA) commit, not the PR
-checkout, so a PR that edits the helper cannot make its own tests skip; if the
-helper is missing or the detection fails there, the step reports
-`generated_only=false` and the tests run.
-
-`ci.yml` runs on `pull_request`, on pushes to `main`, and as `workflow_call`.
-It has a `changes` job (`Detect Release Changes`) and every test job keeps its
-required name and is gated on it:
-
-```yaml
-  changes:
-    name: Detect Release Changes
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    outputs:
-      generated_only: ${{ steps.detect.outputs.generated_only }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - id: detect
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_PR: ${{ github.event.pull_request.base.sha }}
-          BEFORE: ${{ github.event.before }}
-          HEAD: ${{ github.sha }}
-        run: |
-          if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "push" ]; then
-            echo "generated_only=false" >> "$GITHUB_OUTPUT"
-            echo "event $EVENT: running full CI"
-            exit 0
-          fi
-          if [ "$EVENT" = "pull_request" ]; then
-            BASE="$BASE_PR"
-          else
-            BASE="$BEFORE"
-          fi
-          trusted="$(mktemp -d)"
-          if [ -z "$BASE" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null \
-            || ! git show "$BASE:.github/scripts/release-changes.cjs" > "$trusted/release-changes.cjs" 2>/dev/null \
-            || ! git show "$BASE:.github/scripts/version-files.cjs" > "$trusted/version-files.cjs" 2>/dev/null; then
-            echo "generated_only=false" >> "$GITHUB_OUTPUT"
-            echo "trusted helper not available at $BASE: running full CI"
-            exit 0
-          fi
-          detect() {
-            if [ "$EVENT" = "pull_request" ]; then
-              node "$trusted/release-changes.cjs" --root "$GITHUB_WORKSPACE" --base "$BASE" --head "$HEAD" --github-output "$GITHUB_OUTPUT"
-            else
-              node "$trusted/release-changes.cjs" --root "$GITHUB_WORKSPACE" --base "$BASE" --head "$HEAD" --direct --github-output "$GITHUB_OUTPUT"
-            fi
-          }
-          if ! detect; then
-            echo "generated_only=false" >> "$GITHUB_OUTPUT"
-            echo "release-changes failed: running full CI"
-            exit 0
-          fi
-
-  # each test job keeps its required name and gains:
-  version-guard:
-    needs: changes
-    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.generated_only != 'true') }}
-```
-
-The PR diff uses `merge-base(base, head)..head`; the push diff uses
-`--direct` (`before..head`), so a non-fast-forward push compares the old and
-new trees as they are. The fail-closed `always()` condition runs the tests
-whenever the `changes` job failed, was skipped, or did not report
-`generated_only=true`; a generated-only diff skips the job and reports success
-for its required context.
+the trusted base commit, not the checkout, so a change that edits the helper
+cannot make its own tests skip; if the helper is missing or the detection fails
+there, the step reports `generated_only=false` and the tests run.
 
 ## Version files
 
@@ -272,12 +215,8 @@ printf '%s' '{"default_workflow_permissions":"read","can_approve_pull_request_re
   | gh api --method PUT repos/<owner>/<repo>/actions/permissions/workflow --input -
 ```
 
-The PR is opened by `github-actions[bot]`. Events caused by the workflow token
-do not start workflows normally; GitHub holds the PR's `pull_request` run in
-`action_required` (runs for PRs created with `GITHUB_TOKEN` wait for a
-write-access user to approve) until a write-access user approves it
-(`gh api --method POST repos/<owner>/<repo>/actions/runs/<run-id>/approve`;
-see Running a release). The ruleset keeps its approval and required checks;
-the release PR is reviewed and merged with a merge commit without using the
-ruleset bypass. The old `APP_ID` and `APP_PRIVATE_KEY` secrets are not used by
-this workflow and stay in the repository.
+The PR is opened by `github-actions[bot]`. PRs do not trigger CI, so there is
+no `pull_request` run to approve; the release PR is reviewed (the reviewer
+runs `./dev.sh ci` locally) and merged with a merge commit. The old `APP_ID`
+and `APP_PRIVATE_KEY` secrets are not used by this workflow and stay in the
+repository.

@@ -42,6 +42,18 @@ the `zb` CLI. It is not the data store and it is not installed.
 
 ## Checks
 
+Run the full CI check suite locally with the same slices as
+`.github/workflows/ci.yml`:
+
+```bash
+./dev.sh ci
+```
+
+Individual slices: `./dev.sh ci-version-guard`, `./dev.sh ci-cargo-test`,
+`./dev.sh ci-tear-model`, `./dev.sh ci-web`, `./dev.sh ci-docker-smoke`.
+
+The equivalent commands the slices run:
+
 ```bash
 python3 scripts/version.py --self-test
 python3 scripts/version.py check
