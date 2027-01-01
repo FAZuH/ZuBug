@@ -30,7 +30,7 @@ pub const WORKSPACE_ROLE: &str = "workspace";
 /// One SQLite database per store, WAL mode, under the store root.
 pub const DB_NAME: &str = "store.db";
 /// Bump together with a migration step in `MIGRATIONS`.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 const EVENT_REACH_VIEW: &str = "CREATE VIEW IF NOT EXISTS event_reach AS
 SELECT program,
@@ -265,6 +265,42 @@ const MIGRATIONS: &[(i64, &str)] = &[
              AND updated_at IS NOT strftime('%Y-%m-%dT%H:%M:%fZ', 'now');
          END;",
     ),
+    (
+        11,
+        "DROP TABLE IF EXISTS agent_presence;
+         DROP TABLE IF EXISTS agent_events;
+         DROP TABLE IF EXISTS agent_event_meta;
+         DROP TABLE IF EXISTS agent_control_audit;
+         DROP TABLE IF EXISTS campaign_budget_settings;
+         DROP TABLE IF EXISTS campaigns;
+         DROP TABLE IF EXISTS campaign_machine_joins;
+         DROP TABLE IF EXISTS campaign_machines;
+         DROP TABLE IF EXISTS campaign_sessions;
+         DROP TABLE IF EXISTS campaign_reported_findings;
+         DROP TABLE IF EXISTS campaign_stops;
+         DROP TABLE IF EXISTS campaign_slots;
+         DROP TABLE IF EXISTS campaign_requests;
+         DROP TABLE IF EXISTS campaign_grants;",
+    ),
+];
+
+/// Tables only removed workflow-automation features used. Migration 11
+/// archives the store when any holds rows, then drops them.
+const DROPPED_TABLES: &[&str] = &[
+    "agent_presence",
+    "agent_events",
+    "agent_event_meta",
+    "agent_control_audit",
+    "campaign_budget_settings",
+    "campaigns",
+    "campaign_machine_joins",
+    "campaign_machines",
+    "campaign_sessions",
+    "campaign_reported_findings",
+    "campaign_stops",
+    "campaign_slots",
+    "campaign_requests",
+    "campaign_grants",
 ];
 
 const SCHEMA: &[&str] = &[
@@ -284,31 +320,6 @@ const SCHEMA: &[&str] = &[
     FINDING_REACH_DELETE_TRIGGER,
     FINDING_REACH_UPDATE_TRIGGER,
     "CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS agent_presence (agent TEXT PRIMARY KEY, data TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS agent_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, kind TEXT NOT NULL, dedupe_key TEXT, payload TEXT NOT NULL, created_at TEXT NOT NULL, acked_at TEXT)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS agent_events_dedupe ON agent_events (agent, dedupe_key) WHERE dedupe_key IS NOT NULL",
-    "CREATE INDEX IF NOT EXISTS agent_events_agent_seq ON agent_events (agent, seq)",
-    "CREATE INDEX IF NOT EXISTS agent_events_created ON agent_events (created_at)",
-    "CREATE TABLE IF NOT EXISTS agent_event_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS agent_control_audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, command_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, payload TEXT NOT NULL, event_seq INTEGER NOT NULL, created_at TEXT NOT NULL)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS agent_control_audit_once ON agent_control_audit (agent, command_id)",
-    "CREATE TABLE IF NOT EXISTS campaign_budget_settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS campaigns (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, data TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS campaigns_status ON campaigns (status)",
-    "CREATE TABLE IF NOT EXISTS campaign_machine_joins (campaign TEXT NOT NULL, machine TEXT NOT NULL, joined_at TEXT NOT NULL, PRIMARY KEY (campaign, machine))",
-    "CREATE TABLE IF NOT EXISTS campaign_machines (name TEXT PRIMARY KEY, data TEXT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS campaign_sessions (campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, session))",
-    "CREATE TABLE IF NOT EXISTS campaign_reported_findings (campaign TEXT NOT NULL, machine TEXT NOT NULL, ref TEXT NOT NULL, first_reported_at TEXT NOT NULL, PRIMARY KEY (campaign, machine, ref))",
-    "CREATE TABLE IF NOT EXISTS campaign_stops (campaign TEXT NOT NULL, scope TEXT NOT NULL, machine TEXT NOT NULL DEFAULT '', budget TEXT NOT NULL DEFAULT '', cause TEXT NOT NULL, mode TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY (campaign, scope, machine, budget, cause))",
-    "CREATE TABLE IF NOT EXISTS campaign_slots (slot TEXT PRIMARY KEY, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, granted_at TEXT NOT NULL, expires_at TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS campaign_slots_campaign ON campaign_slots (campaign, machine)",
-    "CREATE TABLE IF NOT EXISTS campaign_requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, campaign TEXT NOT NULL, machine TEXT NOT NULL, session TEXT NOT NULL, boot_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, status TEXT NOT NULL, outcome TEXT, deadline TEXT, applied INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, tool TEXT NOT NULL DEFAULT '', target_hash TEXT NOT NULL DEFAULT '', data TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS campaign_requests_machine ON campaign_requests (machine, status, applied)",
-    "CREATE INDEX IF NOT EXISTS campaign_requests_campaign ON campaign_requests (campaign, status)",
-    "CREATE INDEX IF NOT EXISTS campaign_requests_deadline ON campaign_requests (status, deadline)",
-    "CREATE TABLE IF NOT EXISTS campaign_grants (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, campaign TEXT NOT NULL, tool TEXT NOT NULL, target_hash TEXT NOT NULL, target TEXT NOT NULL, created_at TEXT NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS campaign_grants_campaign ON campaign_grants (campaign)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS campaign_grants_match ON campaign_grants (campaign, tool, target_hash)",
     "CREATE TABLE IF NOT EXISTS snapshots (subject_kind TEXT NOT NULL, subject TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL, source TEXT NOT NULL, fetched_at TEXT NOT NULL, sha256 TEXT NOT NULL, text TEXT NOT NULL, html TEXT NOT NULL, text_bytes INTEGER NOT NULL, html_bytes INTEGER NOT NULL, login_wall INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (subject_kind, subject, kind, name, version))",
     "CREATE INDEX IF NOT EXISTS snapshots_subject ON snapshots (subject_kind, subject, kind, name)",
 ];
@@ -334,6 +345,29 @@ pub enum RecordTarget {
         program: String,
     },
     Ledger,
+}
+
+fn old_tables_have_rows(conn: &Connection) -> Res<bool> {
+    for table in DROPPED_TABLES {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![table],
+                |row| row.get(0),
+            )
+            .map_err(|e| sql_err("schema", e))?;
+        if exists == 0 {
+            continue;
+        }
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM \"{}\" LIMIT 1)", table);
+        let has_row: i64 = conn
+            .query_row(&sql, [], |row| row.get(0))
+            .map_err(|e| sql_err(&format!("table {}", table), e))?;
+        if has_row != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn sql_err(context: &str, error: rusqlite::Error) -> String {
@@ -383,98 +417,6 @@ pub const FINDING_TERMINAL_STATES: &[&str] = &[
 pub const HUNT_TERMINAL_STATES: &[&str] =
     &["closed-positive", "closed-negative", "closed-duplicate"];
 
-/// Presence states an agent may report. `offline` is derived on read from
-/// `last_seen`, never stored.
-pub const PRESENCE_STATES: &[&str] = &["busy", "idle", "paused"];
-
-/// How long a presence report stays trusted: the plugin reports every ~30s,
-/// so two minutes is four missed reports.
-pub const PRESENCE_OFFLINE_SECONDS: i64 = 120;
-
-/// Event kinds an addressed agent event may carry: a control command (#225).
-pub const AGENT_EVENT_KINDS: &[&str] = &["control"];
-
-/// Control actions the web console may queue for an agent (#225). The
-/// action rides in the `control` event payload; pause/stop also mark
-/// presence.
-pub const AGENT_CONTROL_ACTIONS: &[&str] = &["pause", "resume", "stop", "message"];
-
-/// Outcome of one control command: applied, an idempotent replay of a
-/// command id already recorded, an agent with no presence row, or a
-/// presence row too corrupt to merge into (refused, never overwritten).
-pub enum AgentControlOutcome {
-    Applied(Value),
-    Duplicate(Value),
-    UnknownAgent,
-    CorruptPresence,
-}
-
-/// How long agent events are retained. A cursor older than this is refused
-/// instead of silently skipping the pruned events; seven days outlives any
-/// plugin outage a hunter would come back from.
-pub const AGENT_EVENT_RETENTION_SECONDS: i64 = 7 * 24 * 3600;
-
-/// Page bounds for one agent events poll.
-pub const AGENT_EVENTS_DEFAULT_LIMIT: i64 = 100;
-pub const AGENT_EVENTS_MAX_LIMIT: i64 = 1000;
-
-/// Drop agent events older than retention and remember, per agent, the
-/// highest pruned seq in agent_event_meta. A cursor at or below that mark is
-/// refused by the poll: the events it would replay are gone, and skipping
-/// them silently would break at-least-once. The delete and the watermark
-/// upserts are one IMMEDIATE transaction: a crash between them can neither
-/// lose a watermark (a later poll would skip the pruned events) nor keep
-/// rows it already describes. Callers hold the connection.
-fn prune_agent_events(conn: &mut Connection, now: chrono::DateTime<chrono::Utc>) -> Res<()> {
-    let cutoff = fmt_ts(&(now - chrono::Duration::seconds(AGENT_EVENT_RETENTION_SECONDS)));
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| sql_err("agent events", e))?;
-    let rows: Vec<(String, i64)> = {
-        let mut stmt = tx
-            .prepare(
-                "SELECT agent, MAX(seq) FROM agent_events WHERE created_at < ?1 GROUP BY agent",
-            )
-            .map_err(|e| sql_err("agent events", e))?;
-        let rows = stmt
-            .query_map(params![cutoff], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| sql_err("agent events", e))?
-            .collect::<Result<_, _>>()
-            .map_err(|e| sql_err("agent events", e))?;
-        rows
-    };
-    if !rows.is_empty() {
-        tx.execute(
-            "DELETE FROM agent_events WHERE created_at < ?1",
-            params![cutoff],
-        )
-        .map_err(|e| sql_err("agent events", e))?;
-        for (agent, seq) in rows {
-            tx.execute(
-                "INSERT INTO agent_event_meta (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                 WHERE CAST(excluded.value AS INTEGER) > CAST(agent_event_meta.value AS INTEGER)",
-                params![format!("pruned:{}", agent), seq.to_string()],
-            )
-            .map_err(|e| sql_err("agent events", e))?;
-        }
-    }
-    tx.commit().map_err(|e| sql_err("agent events", e))
-}
-
-/// Highest seq pruned for one agent (0 when nothing was ever pruned).
-fn agent_events_pruned_through(conn: &Connection, agent: &str) -> Res<i64> {
-    let value: Option<String> = conn
-        .query_row(
-            "SELECT value FROM agent_event_meta WHERE key = ?1",
-            params![format!("pruned:{}", agent)],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| sql_err("agent events", e))?;
-    Ok(value.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0))
-}
-
 pub fn is_terminal_finding_state(state: &str) -> bool {
     FINDING_TERMINAL_STATES.contains(&state)
 }
@@ -488,28 +430,6 @@ pub fn is_terminal_state(kind: &str, state: &str) -> bool {
         "hunt" => is_terminal_hunt_state(state),
         "finding" => is_terminal_finding_state(state),
         _ => false,
-    }
-}
-
-/// The state a reader sees for one presence record: the reported state while
-/// the last report is within `offline_after_seconds` of `now`, else
-/// `offline`. Pure, so tests pin the clock and the timeout instead of
-/// sleeping; an unreadable timestamp is offline, never a fake online, and a
-/// `last_seen` in the future (clock skew) is clamped to `now` so it cannot
-/// read online forever.
-pub fn presence_effective_state(record: &Value, now: &str, offline_after_seconds: i64) -> String {
-    let reported = get_str(record, "state").unwrap_or_else(|| "idle".to_string());
-    let Some(last_seen) = get_str(record, "last_seen") else {
-        return "offline".to_string();
-    };
-    let (Ok(now), Ok(seen)) = (parse_ts(now), parse_ts(&last_seen)) else {
-        return "offline".to_string();
-    };
-    let elapsed = now.signed_duration_since(seen).num_seconds().max(0);
-    if elapsed <= offline_after_seconds {
-        reported
-    } else {
-        "offline".to_string()
     }
 }
 
@@ -2346,7 +2266,9 @@ impl Store {
         if mode.to_lowercase() != "wal" {
             return zb_err(format!("store database is not in WAL mode: {}", mode));
         }
-        let tx = conn.transaction().map_err(|e| sql_err("schema", e))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| sql_err("schema", e))?;
         for statement in SCHEMA {
             tx.execute(statement, [])
                 .map_err(|e| sql_err("schema", e))?;
@@ -2381,6 +2303,9 @@ impl Store {
                 version, SCHEMA_VERSION
             ));
         }
+        if version < 11 && old_tables_have_rows(&tx)? {
+            self.archive_before_drop(version)?;
+        }
         while version < SCHEMA_VERSION {
             let next = version + 1;
             let Some((_, sql)) = MIGRATIONS.iter().find(|(target, _)| *target == next) else {
@@ -2396,6 +2321,58 @@ impl Store {
             version = next;
         }
         tx.commit().map_err(|e| sql_err("schema", e))
+    }
+
+    /// Write a full `VACUUM INTO` copy of the database beside `store.db`,
+    /// named with the schema version being left and a UTC timestamp, mode
+    /// 0600, never overwriting an existing file. The caller holds the write
+    /// transaction, so the copy is the committed state just before the drop.
+    fn archive_before_drop(&self, from_version: i64) -> Res<PathBuf> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let root = self.root.as_path();
+        let staging = root.join(format!(".zb-archive-{}", rand_hex(8)));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&staging)
+            .map_err(|e| os_error_text(&e))?;
+        let staged = staging.join("store.db");
+        let result = (|| -> Res<PathBuf> {
+            let path = self.db_path();
+            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| format!("{}: {}", path.display(), e))?;
+            conn.busy_timeout(Duration::from_secs(10))
+                .map_err(|e| sql_err(&path.display().to_string(), e))?;
+            let staged_text = staged.to_str().ok_or_else(|| {
+                format!(
+                    "archive destination is not valid UTF-8, cannot name it to SQLite: {}",
+                    staged.display()
+                )
+            })?;
+            conn.execute("VACUUM INTO ?1", params![staged_text])
+                .map_err(|e| sql_err(&format!("VACUUM INTO {}", staged.display()), e))?;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| os_error_text(&e))?;
+            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+            let mut counter = 1;
+            loop {
+                let name = if counter == 1 {
+                    format!("{}.archive-v{}-{}.db", DB_NAME, from_version, stamp)
+                } else {
+                    format!(
+                        "{}.archive-v{}-{}-{}.db",
+                        DB_NAME, from_version, stamp, counter
+                    )
+                };
+                let dest = root.join(name);
+                match std::fs::hard_link(&staged, &dest) {
+                    Ok(()) => return Ok(dest),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => counter += 1,
+                    Err(e) => return Err(os_error_text(&e)),
+                }
+            }
+        })();
+        let _ = std::fs::remove_dir_all(&staging);
+        result
     }
 
     /// Fold the WAL back into the database file. Fails when a peer keeps the
@@ -3093,503 +3070,6 @@ impl Store {
         Ok(out)
     }
 
-    // ------------------------------------------------------------ presence
-
-    /// Upsert one agent presence row. The record must carry a non-empty
-    /// `agent` and a parseable `last_seen`; a `state` it carries must be
-    /// known. Fields absent from the report keep their stored value (a
-    /// state-only heartbeat does not reset machine or session);
-    /// `first_seen` is kept from the previous row, or set from `last_seen`
-    /// on the first report. Returns the stored record.
-    pub fn presence_upsert(&self, record: &Value) -> Res<Value> {
-        let Some(report) = record.as_object() else {
-            return zb_err("presence: record must be a JSON object");
-        };
-        let agent = get_str(record, "agent").unwrap_or_default();
-        if agent.trim().is_empty() {
-            return zb_err("presence: agent must not be empty");
-        }
-        if let Some(state) = get_str(record, "state") {
-            if !PRESENCE_STATES.contains(&state.as_str()) {
-                return zb_err(format!(
-                    "presence: bad state: {} (allowed: {})",
-                    mask_value_str(&state),
-                    PRESENCE_STATES.join(", ")
-                ));
-            }
-        }
-        let last_seen = get_str(record, "last_seen").unwrap_or_default();
-        parse_ts(&last_seen).map_err(|e| format!("presence: last_seen: {}", e))?;
-        let conn = self.open_db()?;
-        let previous: Option<String> = conn
-            .query_row(
-                "SELECT data FROM agent_presence WHERE agent = ?1",
-                params![agent],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| sql_err("presence", e))?;
-        let previous = previous
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok());
-        let mut row = previous
-            .as_ref()
-            .and_then(|old| old.as_object().cloned())
-            .unwrap_or_default();
-        for (key, value) in report {
-            row.insert(key.clone(), value.clone());
-        }
-        row.insert("agent".to_string(), Value::String(agent.clone()));
-        let first_seen = row
-            .get("first_seen")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| last_seen.clone());
-        row.insert("first_seen".to_string(), Value::String(first_seen));
-        if previous.is_none() {
-            // Stable shape for readers on the first report; later reports
-            // merge over it instead of resetting it.
-            row.entry("session".to_string()).or_insert(Value::Null);
-            row.entry("project".to_string()).or_insert(Value::Null);
-            row.entry("state".to_string())
-                .or_insert_with(|| Value::String("idle".to_string()));
-        }
-        let row = Value::Object(row);
-        conn.execute(
-            "INSERT INTO agent_presence (agent, data) VALUES (?1, ?2)
-             ON CONFLICT(agent) DO UPDATE SET data = excluded.data",
-            params![agent, compact_json(&row)],
-        )
-        .map_err(|e| sql_err("presence", e))?;
-        Ok(row)
-    }
-
-    pub fn presence_get(&self, agent: &str) -> Res<Option<Value>> {
-        let conn = self.open_db()?;
-        let text: Option<String> = conn
-            .query_row(
-                "SELECT data FROM agent_presence WHERE agent = ?1",
-                params![agent],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| sql_err("presence", e))?;
-        match text {
-            Some(text) => {
-                Ok(Some(serde_json::from_str(&text).map_err(|e| {
-                    format!("presence: invalid JSON in store: {}", e)
-                })?))
-            }
-            None => Ok(None),
-        }
-    }
-
-    /// Every presence row, ordered by agent. A row whose data is not JSON is
-    /// reported as `{"_raw": text}` instead of failing the whole list, the
-    /// same tolerance the web readers apply to record blobs.
-    pub fn presence_list_conn(conn: &Connection) -> Res<Vec<Value>> {
-        let mut stmt = conn
-            .prepare("SELECT agent, data FROM agent_presence ORDER BY agent")
-            .map_err(|e| sql_err("presence", e))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| sql_err("presence", e))?;
-        let mut out = vec![];
-        for row in rows {
-            let (agent, text) = row.map_err(|e| sql_err("presence", e))?;
-            let mut value = serde_json::from_str(&text)
-                .unwrap_or_else(|_| make_obj(vec![("_raw", Value::String(text))]));
-            // The primary key names the row even when its blob is corrupt:
-            // the panel keys rows by it and refuses to control a corrupt one.
-            if let Some(obj) = value.as_object_mut() {
-                obj.entry("agent").or_insert(Value::String(agent));
-            }
-            out.push(value);
-        }
-        Ok(out)
-    }
-
-    // ------------------------------------------------------ agent events
-
-    /// Append one addressed event for `agent`. `dedupe_key` makes the append
-    /// idempotent per (agent, key): a second append with the same key is
-    /// dropped and returns None. Returns the new seq.
-    pub fn agent_event_append(
-        &self,
-        agent: &str,
-        kind: &str,
-        payload: &Value,
-        dedupe_key: Option<&str>,
-    ) -> Res<Option<i64>> {
-        let agent = agent.trim();
-        if agent.is_empty() {
-            return zb_err("agent event: agent must not be empty");
-        }
-        if !AGENT_EVENT_KINDS.contains(&kind) {
-            return zb_err(format!(
-                "agent event: bad kind: {} (allowed: {})",
-                mask_value_str(kind),
-                AGENT_EVENT_KINDS.join(", ")
-            ));
-        }
-        if !payload.is_object() {
-            return zb_err("agent event: payload must be a JSON object");
-        }
-        let dedupe = match dedupe_key {
-            Some(key) if key.trim().is_empty() => {
-                return zb_err("agent event: dedupe key must not be empty")
-            }
-            Some(key) => Some(key.trim().to_string()),
-            None => None,
-        };
-        let conn = self.open_db()?;
-        let changed = conn
-            .execute(
-                "INSERT OR IGNORE INTO agent_events (agent, kind, dedupe_key, payload, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![agent, kind, dedupe, compact_json(payload), utc_now()],
-            )
-            .map_err(|e| sql_err("agent event", e))?;
-        if changed == 0 {
-            return Ok(None);
-        }
-        Ok(Some(conn.last_insert_rowid()))
-    }
-
-    /// One page of addressed events for `agent`, oldest first: seq greater
-    /// than `cursor` (default 0) and not acked. The cursor is the caller's
-    /// position, so an unacked event is redelivered until it is acked. A
-    /// cursor older than retention is an error, never a silent skip. Also
-    /// prunes expired events. Returns the page as JSON.
-    pub fn agent_events_poll(&self, agent: &str, cursor: Option<i64>, limit: i64) -> Res<Value> {
-        let agent = agent.trim();
-        if agent.is_empty() {
-            return zb_err("agent events: agent must not be empty");
-        }
-        let cursor = cursor.unwrap_or(0);
-        if cursor < 0 {
-            return zb_err("agent events: cursor must be >= 0");
-        }
-        if !(1..=AGENT_EVENTS_MAX_LIMIT).contains(&limit) {
-            return zb_err(format!(
-                "agent events: limit must be 1-{}",
-                AGENT_EVENTS_MAX_LIMIT
-            ));
-        }
-        let mut conn = self.open_db()?;
-        prune_agent_events(&mut conn, chrono::Utc::now())?;
-        let pruned = agent_events_pruned_through(&conn, agent)?;
-        if cursor < pruned {
-            return zb_err(format!(
-                "agent events cursor {} is older than retention ({}s): events for {} through seq {} were pruned and cannot be replayed; resume from a newer cursor (latest_cursor from a poll, or poll with a large cursor to skip ahead)",
-                cursor, AGENT_EVENT_RETENTION_SECONDS, agent, pruned
-            ));
-        }
-        let acked_through: i64 = conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM agent_events WHERE agent = ?1 AND acked_at IS NOT NULL",
-                params![agent],
-                |row| row.get(0),
-            )
-            .map_err(|e| sql_err("agent events", e))?;
-        let latest: i64 = conn
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM agent_events WHERE agent = ?1",
-                params![agent],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(|e| sql_err("agent events", e))?
-            .max(pruned);
-        let mut stmt = conn
-            .prepare(
-                "SELECT seq, kind, payload, created_at, acked_at FROM agent_events
-                 WHERE agent = ?1 AND seq > ?2 AND acked_at IS NULL
-                 ORDER BY seq LIMIT ?3",
-            )
-            .map_err(|e| sql_err("agent events", e))?;
-        let rows = stmt
-            .query_map(params![agent, cursor, limit], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            })
-            .map_err(|e| sql_err("agent events", e))?;
-        let mut events: Vec<Value> = vec![];
-        for row in rows {
-            let (seq, kind, payload, created_at, acked_at) =
-                row.map_err(|e| sql_err("agent events", e))?;
-            // Same tolerance as the presence reader: a corrupt payload is
-            // reported as _raw instead of failing the whole page.
-            let payload = serde_json::from_str::<Value>(&payload)
-                .unwrap_or_else(|_| make_obj(vec![("_raw", Value::String(payload))]));
-            events.push(make_obj(vec![
-                ("seq", Value::from(seq)),
-                ("kind", Value::String(kind)),
-                ("payload", payload),
-                ("created_at", Value::String(created_at)),
-                (
-                    "acked_at",
-                    acked_at.map(Value::String).unwrap_or(Value::Null),
-                ),
-            ]));
-        }
-        let next_cursor = events
-            .last()
-            .and_then(|event| event.get("seq"))
-            .and_then(Value::as_i64)
-            .unwrap_or(cursor);
-        Ok(make_obj(vec![
-            ("agent", Value::String(agent.to_string())),
-            ("cursor", Value::from(cursor)),
-            ("acked_through", Value::from(acked_through)),
-            ("events", Value::Array(events)),
-            ("next_cursor", Value::from(next_cursor)),
-            ("latest_cursor", Value::from(latest)),
-        ]))
-    }
-
-    /// Acknowledge every event for `agent` up to `up_to` (inclusive). Acked
-    /// events are never redelivered. Returns how many were newly acked.
-    pub fn agent_events_ack(&self, agent: &str, up_to: i64) -> Res<i64> {
-        let agent = agent.trim();
-        if agent.is_empty() {
-            return zb_err("agent events: agent must not be empty");
-        }
-        if up_to < 0 {
-            return zb_err("agent events: ack must be >= 0");
-        }
-        let conn = self.open_db()?;
-        let changed = conn
-            .execute(
-                "UPDATE agent_events SET acked_at = ?1
-                 WHERE agent = ?2 AND seq <= ?3 AND acked_at IS NULL",
-                params![utc_now(), agent, up_to],
-            )
-            .map_err(|e| sql_err("agent events", e))?;
-        Ok(changed as i64)
-    }
-
-    /// Apply one web control command (#225) atomically: queue its `control`
-    /// event, append the audit row and update the agent's presence in one
-    /// IMMEDIATE transaction. `command_id` is the idempotency key: a replay
-    /// returns the original outcome as Duplicate and changes nothing.
-    /// pause/stop only mark presence.
-    ///
-    /// Presence effects: `pause` stores `state: paused` and remembers the
-    /// reported state in `paused_from`; `resume` restores it (idle when
-    /// unknown) and clears `paused_from`; `stop` pauses like `pause` and
-    /// stamps `stopped_at`; `message` only records `last_control`. Every
-    /// command stamps `last_control` and leaves `last_seen` alone, so an
-    /// offline agent still reads offline.
-    pub fn agent_control_apply(
-        &self,
-        agent: &str,
-        action: &str,
-        command_id: &str,
-        args: &Value,
-        actor: &str,
-    ) -> Res<AgentControlOutcome> {
-        let agent = agent.trim();
-        if agent.is_empty() {
-            return zb_err("control: agent must not be empty");
-        }
-        if !AGENT_CONTROL_ACTIONS.contains(&action) {
-            return zb_err(format!(
-                "control: bad action: {} (allowed: {})",
-                mask_value_str(action),
-                AGENT_CONTROL_ACTIONS.join(", ")
-            ));
-        }
-        let command_id = command_id.trim();
-        if command_id.is_empty() {
-            return zb_err("control: command_id must not be empty");
-        }
-        let actor = actor.trim();
-        if actor.is_empty() {
-            return zb_err("control: actor must not be empty");
-        }
-        let Some(args) = args.as_object() else {
-            return zb_err("control: args must be a JSON object");
-        };
-        let mut conn = self.open_db()?;
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| sql_err("control", e))?;
-        let presence_text: Option<String> = tx
-            .query_row(
-                "SELECT data FROM agent_presence WHERE agent = ?1",
-                params![agent],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| sql_err("presence", e))?;
-        let Some(presence_text) = presence_text else {
-            return Ok(AgentControlOutcome::UnknownAgent);
-        };
-        let previous: Option<(String, i64)> = tx
-            .query_row(
-                "SELECT action, event_seq FROM agent_control_audit
-                 WHERE agent = ?1 AND command_id = ?2",
-                params![agent, command_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| sql_err("control audit", e))?;
-        if let Some((recorded_action, event_seq)) = previous {
-            return Ok(AgentControlOutcome::Duplicate(make_obj(vec![
-                ("ok", Value::Bool(true)),
-                ("deduplicated", Value::Bool(true)),
-                ("agent", Value::String(agent.to_string())),
-                ("action", Value::String(recorded_action)),
-                ("command_id", Value::String(command_id.to_string())),
-                ("event_seq", Value::from(event_seq)),
-            ])));
-        }
-        let now = utc_now();
-        let mut payload = args.clone();
-        payload.insert("action".to_string(), Value::String(action.to_string()));
-        payload.insert(
-            "command_id".to_string(),
-            Value::String(command_id.to_string()),
-        );
-        payload.insert("actor".to_string(), Value::String(actor.to_string()));
-        payload.insert("queued_at".to_string(), Value::String(now.clone()));
-        let payload = Value::Object(payload);
-        let inserted = tx
-            .execute(
-                "INSERT OR IGNORE INTO agent_events (agent, kind, dedupe_key, payload, created_at)
-                 VALUES (?1, 'control', ?2, ?3, ?4)",
-                params![agent, command_id, compact_json(&payload), now],
-            )
-            .map_err(|e| sql_err("agent event", e))?;
-        if inserted == 0 {
-            // The event already exists without a matching audit row (a
-            // defensive path: both are written in this transaction).
-            // Rebuild the replay outcome from the queued event instead of
-            // failing the request.
-            let (event_seq, payload_text): (i64, String) = tx
-                .query_row(
-                    "SELECT seq, payload FROM agent_events
-                     WHERE agent = ?1 AND dedupe_key = ?2",
-                    params![agent, command_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(|e| sql_err("agent event", e))?;
-            let recorded_action = serde_json::from_str::<Value>(&payload_text)
-                .ok()
-                .and_then(|payload| {
-                    payload
-                        .get("action")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| action.to_string());
-            return Ok(AgentControlOutcome::Duplicate(make_obj(vec![
-                ("ok", Value::Bool(true)),
-                ("deduplicated", Value::Bool(true)),
-                ("agent", Value::String(agent.to_string())),
-                ("action", Value::String(recorded_action)),
-                ("command_id", Value::String(command_id.to_string())),
-                ("event_seq", Value::from(event_seq)),
-            ])));
-        }
-        let event_seq = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO agent_control_audit
-             (agent, command_id, action, actor, payload, event_seq, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                agent,
-                command_id,
-                action,
-                actor,
-                compact_json(&payload),
-                event_seq,
-                now
-            ],
-        )
-        .map_err(|e| sql_err("control audit", e))?;
-        // A corrupt presence row is refused like the read path tolerates
-        // it: the caller gets a typed outcome (web: 409), and the rollback
-        // leaves the row exactly as it was instead of overwriting data the
-        // merge cannot understand.
-        let Ok(mut record) = serde_json::from_str::<Value>(&presence_text) else {
-            return Ok(AgentControlOutcome::CorruptPresence);
-        };
-        {
-            let Some(obj) = record.as_object_mut() else {
-                return Ok(AgentControlOutcome::CorruptPresence);
-            };
-            let reported = obj
-                .get("state")
-                .and_then(Value::as_str)
-                .unwrap_or("idle")
-                .to_string();
-            obj.insert(
-                "last_control".to_string(),
-                make_obj(vec![
-                    ("action", Value::String(action.to_string())),
-                    ("command_id", Value::String(command_id.to_string())),
-                    ("at", Value::String(now.clone())),
-                ]),
-            );
-            match action {
-                "pause" => {
-                    if reported != "paused" {
-                        obj.insert("paused_from".to_string(), Value::String(reported));
-                    }
-                    obj.insert("state".to_string(), Value::String("paused".to_string()));
-                }
-                "resume" => {
-                    // Restore only while the paused state this control wrote
-                    // is still current: a heartbeat that reported busy/idle
-                    // meanwhile wins over the remembered pre-pause state.
-                    let current = obj.get("state").and_then(Value::as_str).unwrap_or("idle");
-                    if current == "paused" {
-                        let restored = obj
-                            .get("paused_from")
-                            .and_then(Value::as_str)
-                            .filter(|state| *state == "busy" || *state == "idle")
-                            .unwrap_or("idle")
-                            .to_string();
-                        obj.insert("state".to_string(), Value::String(restored));
-                    }
-                    obj.remove("paused_from");
-                    obj.remove("stopped_at");
-                }
-                "stop" => {
-                    if reported != "paused" {
-                        obj.insert("paused_from".to_string(), Value::String(reported));
-                    }
-                    obj.insert("state".to_string(), Value::String("paused".to_string()));
-                    obj.insert("stopped_at".to_string(), Value::String(now.clone()));
-                }
-                _ => {}
-            }
-        }
-        tx.execute(
-            "UPDATE agent_presence SET data = ?1 WHERE agent = ?2",
-            params![compact_json(&record), agent],
-        )
-        .map_err(|e| sql_err("presence", e))?;
-        tx.commit().map_err(|e| sql_err("control", e))?;
-        Ok(AgentControlOutcome::Applied(make_obj(vec![
-            ("ok", Value::Bool(true)),
-            ("deduplicated", Value::Bool(false)),
-            ("agent", Value::String(agent.to_string())),
-            ("action", Value::String(action.to_string())),
-            ("command_id", Value::String(command_id.to_string())),
-            ("event_seq", Value::from(event_seq)),
-            ("presence", record),
-        ])))
-    }
-
     pub fn program_candidates(&self, reference: &str) -> Res<Vec<PathBuf>> {
         if reference.contains('/') {
             let (p, h) = split_program_ref(reference)?;
@@ -3976,62 +3456,6 @@ pub fn print_records(records: &[Value], as_json: bool, row: impl Fn(&Value) -> S
 mod tests {
     use super::*;
 
-    fn presence(last_seen: &str, state: &str) -> Value {
-        make_obj(vec![
-            ("agent", Value::String("hunter-a".to_string())),
-            ("state", Value::String(state.to_string())),
-            ("last_seen", Value::String(last_seen.to_string())),
-        ])
-    }
-
-    #[test]
-    fn presence_effective_state_flips_to_offline_past_the_timeout() {
-        let now = "2026-12-17T12:00:00Z";
-        let fresh = presence("2026-12-17T11:59:00Z", "busy");
-        assert_eq!(
-            presence_effective_state(&fresh, now, PRESENCE_OFFLINE_SECONDS),
-            "busy"
-        );
-        // Exactly at the timeout is still online; one second past is not.
-        let boundary = presence("2026-12-17T11:58:00Z", "busy");
-        assert_eq!(
-            presence_effective_state(&boundary, now, PRESENCE_OFFLINE_SECONDS),
-            "busy"
-        );
-        let stale = presence("2026-12-17T11:57:59Z", "busy");
-        assert_eq!(
-            presence_effective_state(&stale, now, PRESENCE_OFFLINE_SECONDS),
-            "offline"
-        );
-        // A paused agent is paused, not offline, while its report is fresh.
-        let paused = presence("2026-12-17T11:59:30Z", "paused");
-        assert_eq!(
-            presence_effective_state(&paused, now, PRESENCE_OFFLINE_SECONDS),
-            "paused"
-        );
-        // An unreadable timestamp is offline, never a fake online.
-        let bad = presence("not-a-time", "busy");
-        assert_eq!(
-            presence_effective_state(&bad, now, PRESENCE_OFFLINE_SECONDS),
-            "offline"
-        );
-        // A clock-skewed future timestamp is clamped to now: online today,
-        // not online forever.
-        let future = presence("2027-01-01T00:00:00Z", "busy");
-        assert_eq!(
-            presence_effective_state(&future, now, PRESENCE_OFFLINE_SECONDS),
-            "busy"
-        );
-        assert_eq!(
-            presence_effective_state(&future, "2027-01-01T00:03:00Z", PRESENCE_OFFLINE_SECONDS),
-            "offline"
-        );
-        // The timeout is a parameter, so tests can pin a different one.
-        let long = presence("2026-12-17T11:00:00Z", "idle");
-        assert_eq!(presence_effective_state(&long, now, 2 * 3600), "idle");
-        assert_eq!(presence_effective_state(&long, now, 60), "offline");
-    }
-
     fn test_store() -> Store {
         use std::sync::atomic::AtomicUsize;
         use std::sync::atomic::Ordering;
@@ -4049,264 +3473,215 @@ mod tests {
         store
     }
 
-    #[test]
-    fn presence_upsert_merges_reports_and_keeps_first_seen() {
-        let store = test_store();
-        let full = make_obj(vec![
-            ("agent", Value::String("hunter-a".to_string())),
-            ("machine", Value::String("machine-a".to_string())),
-            ("session", Value::String("session-a".to_string())),
-            ("project", Value::String("project-a".to_string())),
-            ("state", Value::String("busy".to_string())),
-            (
-                "last_seen",
-                Value::String("2026-12-17T12:00:00Z".to_string()),
-            ),
-        ]);
-        let first = store.presence_upsert(&full).unwrap();
-        assert_eq!(
-            get_str(&first, "first_seen").as_deref(),
-            Some("2026-12-17T12:00:00Z")
-        );
-
-        // A state-only heartbeat at a later time keeps identity fields...
-        let heartbeat = make_obj(vec![
-            ("agent", Value::String("hunter-a".to_string())),
-            ("state", Value::String("idle".to_string())),
-            (
-                "last_seen",
-                Value::String("2026-12-17T12:00:30Z".to_string()),
-            ),
-        ]);
-        let second = store.presence_upsert(&heartbeat).unwrap();
-        assert_eq!(get_str(&second, "machine").as_deref(), Some("machine-a"));
-        assert_eq!(get_str(&second, "session").as_deref(), Some("session-a"));
-        assert_eq!(get_str(&second, "project").as_deref(), Some("project-a"));
-        assert_eq!(get_str(&second, "state").as_deref(), Some("idle"));
-        assert_eq!(
-            get_str(&second, "last_seen").as_deref(),
-            Some("2026-12-17T12:00:30Z")
-        );
-        assert_eq!(
-            get_str(&second, "first_seen").as_deref(),
-            Some("2026-12-17T12:00:00Z"),
-            "first_seen survives later reports"
-        );
-        assert_eq!(
-            store.presence_get("hunter-a").unwrap().as_ref(),
-            Some(&second)
-        );
-
-        // ...while a field the report does carry replaces the stored one.
-        let cleared = make_obj(vec![
-            ("agent", Value::String("hunter-a".to_string())),
-            ("project", Value::Null),
-            (
-                "last_seen",
-                Value::String("2026-12-17T12:01:00Z".to_string()),
-            ),
-        ]);
-        let third = store.presence_upsert(&cleared).unwrap();
-        assert_eq!(third.get("project"), Some(&Value::Null));
-        assert_eq!(get_str(&third, "state").as_deref(), Some("idle"));
+    fn downgrade_to_v10_with_removed_tables(store: &Store) {
+        let conn = store.open_db().unwrap();
+        for (target, sql) in MIGRATIONS {
+            if *target <= 6 {
+                conn.execute_batch(sql).unwrap();
+            }
+        }
+        conn.execute_batch("UPDATE schema_version SET version = 10")
+            .unwrap();
     }
 
-    #[test]
-    fn presence_list_reports_a_corrupt_row_as_raw() {
-        let store = test_store();
+    fn seed_removed_rows(store: &Store) {
         let conn = store.open_db().unwrap();
         conn.execute(
-            "INSERT INTO agent_presence (agent, data) VALUES ('broken', 'not-json')",
+            "INSERT INTO agent_presence (agent, data) VALUES ('a', '{\"agent\":\"a\"}')",
             [],
         )
         .unwrap();
-        let rows = Store::presence_list_conn(&conn).unwrap();
-        let broken = rows
-            .iter()
-            .find(|row| row.get("_raw").is_some())
-            .expect("corrupt row is reported, not fatal");
-        assert_eq!(get_str(broken, "_raw").as_deref(), Some("not-json"));
+        conn.execute(
+            "INSERT INTO campaigns (id, status, data) VALUES ('c-1', 'active', '{\"id\":\"c-1\"}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO campaign_requests (id, campaign, machine, session, kind, status, created_at, data)
+             VALUES ('r-1', 'c-1', 'm', 's', 'tool', 'pending', '2026-01-02T00:00:00Z', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events (program, data) VALUES ('p/h', '{\"event\":\"finding_set\"}')",
+            [],
+        )
+        .unwrap();
     }
 
-    fn append_control(store: &Store, agent: &str, action: &str) -> i64 {
-        store
-            .agent_event_append(
-                agent,
-                "control",
-                &make_obj(vec![("action", Value::String(action.to_string()))]),
-                None,
-            )
+    fn archive_files(store: &Store) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = std::fs::read_dir(&store.root)
             .unwrap()
-            .expect("a fresh event is inserted")
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().starts_with("store.db.archive-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        out.sort();
+        out
     }
 
-    fn seqs(poll: &Value) -> Vec<i64> {
-        poll["events"]
-            .as_array()
-            .expect("events array")
+    fn removed_tables(conn: &Connection) -> Vec<String> {
+        DROPPED_TABLES
             .iter()
-            .map(|event| event["seq"].as_i64().expect("seq"))
+            .filter(|table| {
+                let count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                        params![table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                count > 0
+            })
+            .map(|table| table.to_string())
             .collect()
     }
 
     #[test]
-    fn agent_events_replay_from_a_cursor_across_a_store_reopen() {
+    fn migration_to_v11_archives_removed_tables_then_drops_them() {
+        use std::os::unix::fs::PermissionsExt;
         let store = test_store();
-        let first = append_control(&store, "hunter-a", "pause");
-        let second = append_control(&store, "hunter-a", "resume");
-        // A new instance on the same root is a restarted process: the events
-        // are in SQLite, not in memory.
-        let reopened = Store::new(store.root.clone());
-        let poll = reopened
-            .agent_events_poll("hunter-a", Some(0), 100)
-            .unwrap();
-        assert_eq!(seqs(&poll), vec![first, second]);
-        assert_eq!(poll["next_cursor"], Value::from(second));
-        assert_eq!(poll["latest_cursor"], Value::from(second));
-        // An explicit cursor replays exactly what the caller has not seen.
-        let poll = reopened
-            .agent_events_poll("hunter-a", Some(first), 100)
-            .unwrap();
-        assert_eq!(seqs(&poll), vec![second]);
-        // The same cursor polled twice redelivers: at-least-once until acked.
-        let again = reopened
-            .agent_events_poll("hunter-a", Some(0), 100)
-            .unwrap();
-        assert_eq!(seqs(&again), vec![first, second]);
-    }
+        downgrade_to_v10_with_removed_tables(&store);
+        seed_removed_rows(&store);
 
-    #[test]
-    fn agent_events_ack_stops_redelivery() {
-        let store = test_store();
-        let first = append_control(&store, "hunter-a", "pause");
-        let second = append_control(&store, "hunter-a", "resume");
-        let poll = store.agent_events_poll("hunter-a", None, 100).unwrap();
-        assert_eq!(seqs(&poll), vec![first, second]);
-        assert_eq!(poll["acked_through"], Value::from(0));
-        assert_eq!(store.agent_events_ack("hunter-a", second).unwrap(), 2);
-        // Acked events are never redelivered, not even from an old cursor.
-        for cursor in [None, Some(0)] {
-            let poll = store.agent_events_poll("hunter-a", cursor, 100).unwrap();
-            assert!(seqs(&poll).is_empty(), "cursor {:?}: {}", cursor, poll);
-        }
-        let poll = store.agent_events_poll("hunter-a", None, 100).unwrap();
-        assert_eq!(poll["acked_through"], Value::from(second));
-        // Acking again changes nothing.
-        assert_eq!(store.agent_events_ack("hunter-a", second).unwrap(), 0);
-    }
+        store.bootstrap_schema().unwrap();
 
-    #[test]
-    fn agent_events_are_addressed_to_one_agent() {
-        let store = test_store();
-        let a = append_control(&store, "hunter-a", "pause-a");
-        let b = append_control(&store, "hunter-b", "pause-b");
-        let poll_a = store.agent_events_poll("hunter-a", None, 100).unwrap();
-        assert_eq!(seqs(&poll_a), vec![a]);
-        assert_eq!(
-            poll_a["events"][0]["payload"]["action"],
-            Value::from("pause-a")
-        );
-        let poll_b = store.agent_events_poll("hunter-b", None, 100).unwrap();
-        assert_eq!(seqs(&poll_b), vec![b]);
-        // An ack is addressed too: acking A leaves B untouched.
-        store.agent_events_ack("hunter-a", a).unwrap();
-        let poll_b = store.agent_events_poll("hunter-b", None, 100).unwrap();
-        assert_eq!(seqs(&poll_b), vec![b]);
-    }
-
-    #[test]
-    fn agent_event_dedupe_key_inserts_once_per_agent() {
-        let store = test_store();
-        let key = "command-1";
-        let payload = make_obj(vec![("action", Value::String("pause".to_string()))]);
-        let first = store
-            .agent_event_append("hunter-a", "control", &payload, Some(key))
+        let conn = store.open_db().unwrap();
+        let version: i64 = conn
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
             .unwrap();
-        assert!(first.is_some());
-        let again = store
-            .agent_event_append("hunter-a", "control", &payload, Some(key))
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(removed_tables(&conn).is_empty());
+        let events: i64 = conn
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(again, None, "the same key is enqueued once");
-        // The key is scoped to the addressed agent, not global.
-        let other = store
-            .agent_event_append("hunter-b", "control", &payload, Some(key))
-            .unwrap();
-        assert!(other.is_some());
-        assert_eq!(
-            seqs(&store.agent_events_poll("hunter-a", None, 100).unwrap()).len(),
-            1
-        );
-    }
+        assert_eq!(events, 1, "the kept events table survives");
+        drop(conn);
 
-    #[test]
-    fn agent_events_cursor_older_than_retention_is_an_expiry_error() {
-        let store = test_store();
-        let old = append_control(&store, "hunter-a", "pause");
-        let fresh = append_control(&store, "hunter-a", "resume");
-        // Age the first event past retention and prune at now.
-        let mut conn = store.open_db().unwrap();
-        conn.execute(
-            "UPDATE agent_events SET created_at = '2000-01-01T00:00:00Z' WHERE seq = ?1",
-            params![old],
-        )
-        .unwrap();
-        prune_agent_events(&mut conn, chrono::Utc::now()).unwrap();
-        let err = store
-            .agent_events_poll("hunter-a", Some(0), 100)
-            .unwrap_err();
-        assert!(err.contains("retention"), "{}", err);
-        assert!(err.contains("cursor 0"), "{}", err);
-        // The watermark is the resume point: nothing older can be asked for,
-        // and the surviving event is still delivered.
-        let poll = store.agent_events_poll("hunter-a", Some(old), 100).unwrap();
-        assert_eq!(seqs(&poll), vec![fresh]);
-    }
-
-    #[test]
-    fn prune_rolls_back_the_delete_when_the_watermark_write_fails() {
-        let store = test_store();
-        let old = append_control(&store, "hunter-a", "pause");
-        let mut conn = store.open_db().unwrap();
-        conn.execute(
-            "UPDATE agent_events SET created_at = '2000-01-01T00:00:00Z' WHERE seq = ?1",
-            params![old],
-        )
-        .unwrap();
-        // Force the watermark upsert to fail after the delete ran: with the
-        // two statements in one transaction the delete must roll back, so a
-        // crash can never prune events without recording their watermark.
-        conn.execute_batch("DROP TABLE agent_event_meta").unwrap();
-        assert!(prune_agent_events(&mut conn, chrono::Utc::now()).is_err());
-        let left: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM agent_events WHERE seq = ?1",
-                params![old],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(left, 1, "the delete rolled back with the failed watermark");
-    }
-
-    #[test]
-    fn agent_event_append_validates_agent_kind_and_payload() {
-        let store = test_store();
-        let payload = make_obj(vec![]);
-        let err = store
-            .agent_event_append("hunter-a", "not-a-kind", &payload, None)
-            .unwrap_err();
+        let archives = archive_files(&store);
+        assert_eq!(archives.len(), 1, "{archives:?}");
+        let archive = &archives[0];
+        let name = archive.file_name().unwrap().to_string_lossy().to_string();
         assert!(
-            err.contains("bad kind") && err.contains("control"),
-            "{}",
-            err
+            name.starts_with("store.db.archive-v10-") && name.ends_with(".db"),
+            "{name}"
         );
-        let err = store
-            .agent_event_append("  ", "control", &payload, None)
-            .unwrap_err();
-        assert!(err.contains("agent"), "{}", err);
-        let err = store
-            .agent_event_append("hunter-a", "control", &Value::String("x".to_string()), None)
-            .unwrap_err();
-        assert!(err.contains("payload"), "{}", err);
+        assert_eq!(
+            std::fs::metadata(archive).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "{name}"
+        );
+        let archived = Connection::open_with_flags(archive, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+        let agent: String = archived
+            .query_row("SELECT data FROM agent_presence WHERE agent = 'a'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(agent, "{\"agent\":\"a\"}");
+        let campaign: String = archived
+            .query_row("SELECT id FROM campaigns", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(campaign, "c-1");
+        let request: String = archived
+            .query_row("SELECT id FROM campaign_requests", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(request, "r-1");
+        let archived_events: i64 = archived
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(archived_events, 1);
+
+        // A read-only open reads the migrated store.
+        let reading = Store::reading(store.root.clone(), store.db_path());
+        let conn = reading.open_db().unwrap();
+        let events: i64 = conn
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(events, 1);
+    }
+
+    #[test]
+    fn migration_to_v11_skips_archive_when_removed_tables_have_no_rows() {
+        let store = test_store();
+        store.bootstrap_schema().unwrap();
+        assert!(archive_files(&store).is_empty(), "a fresh store archives nothing");
+
+        downgrade_to_v10_with_removed_tables(&store);
+        store.bootstrap_schema().unwrap();
+
+        assert!(
+            archive_files(&store).is_empty(),
+            "an empty v10 store archives nothing"
+        );
+        let conn = store.open_db().unwrap();
+        let version: i64 = conn
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(removed_tables(&conn).is_empty());
+    }
+
+    #[test]
+    fn migration_to_v11_archive_failure_keeps_removed_tables() {
+        use std::os::unix::fs::PermissionsExt;
+        let store = test_store();
+        downgrade_to_v10_with_removed_tables(&store);
+        seed_removed_rows(&store);
+        let original = std::fs::metadata(&store.root).unwrap().permissions();
+        std::fs::set_permissions(&store.root, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let err = store.bootstrap_schema().unwrap_err();
+
+        std::fs::set_permissions(&store.root, original).unwrap();
+        assert!(!err.is_empty());
+        let conn = store.open_db().unwrap();
+        let version: i64 = conn
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 10, "{err}");
+        assert_eq!(removed_tables(&conn).len(), DROPPED_TABLES.len());
+        let campaigns: i64 = conn
+            .query_row("SELECT COUNT(*) FROM campaigns", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(campaigns, 1, "rows stay when the archive fails");
+        drop(conn);
+        assert!(archive_files(&store).is_empty());
+    }
+
+    #[test]
+    fn migration_to_v11_reopen_does_not_archive_again() {
+        let store = test_store();
+        downgrade_to_v10_with_removed_tables(&store);
+        seed_removed_rows(&store);
+        store.bootstrap_schema().unwrap();
+        assert_eq!(archive_files(&store).len(), 1);
+
+        store.bootstrap_schema().unwrap();
+        Store::new(store.root.clone()).bootstrap_schema().unwrap();
+
+        assert_eq!(archive_files(&store).len(), 1);
+    }
+
+    #[test]
+    fn migration_to_v11_concurrent_openers_archive_once() {
+        let store = test_store();
+        downgrade_to_v10_with_removed_tables(&store);
+        seed_removed_rows(&store);
+        let first = {
+            let root = store.root.clone();
+            std::thread::spawn(move || Store::new(root).bootstrap_schema())
+        };
+        let second = {
+            let root = store.root.clone();
+            std::thread::spawn(move || Store::new(root).bootstrap_schema())
+        };
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        assert_eq!(archive_files(&store).len(), 1);
+        let conn = store.open_db().unwrap();
+        assert!(removed_tables(&conn).is_empty());
     }
 
     #[test]
