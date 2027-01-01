@@ -891,24 +891,10 @@ fn the_admin_url_keeps_admin_adds_programs_and_reaches_add_program_on_the_server
 /// Commands that read or write records, refused unless an MCP tool call runs
 /// them, plus `finding remote`, refused in a server workspace.
 const REFUSED: &[&str] = &[
-    "agent events",
-    "agent status",
     "check finding",
     "compliance set",
     "evidence check",
     "evidence package",
-    "fleet create-campaign",
-    "fleet decide-request",
-    "fleet get-budgets",
-    "fleet get-campaign",
-    "fleet list-campaigns",
-    "fleet list-machines",
-    "fleet list-requests",
-    "fleet resume-campaign",
-    "fleet set-budgets",
-    "fleet start-campaign",
-    "fleet stop-campaign",
-    "fleet update-machine",
     "finding artifact list",
     "finding artifact show",
     "finding attach",
@@ -1019,7 +1005,7 @@ fn help_hides_record_commands_and_refuses_their_help() {
     let (code, out, err) = t.run_opts_direct(&["--help"], true, None, &[]);
     assert_eq!(code, 0, "{err}");
     for hidden in [
-        "platform", "vendor", "program", "hunt", "report", "poc", "check", "agent",
+        "platform", "vendor", "program", "hunt", "report", "poc", "check",
     ] {
         assert!(!out.contains(hidden), "top help lists {hidden}: {out}");
     }

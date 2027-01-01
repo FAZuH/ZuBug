@@ -8,7 +8,6 @@ mod commands2;
 mod doctor;
 mod file_remote;
 mod file_sync;
-mod fleet;
 mod gate_live;
 mod gc;
 mod hooks;
@@ -579,7 +578,7 @@ fn run_inner(argv: &[String]) -> Result<i32, ParseErr> {
                 return Err(ParseErr::Help(help_text(
                     "mcp [-h] [--root PATH] [--toolsets LIST] [--read-only] [connect] [proxy]",
                     "mcp",
-                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  --toolsets LIST     Comma-separated toolsets to offer: default, stages, wiki, ops, admin, programs, presence, or all. Without it, $ZB_MCP_TOOLSETS, else default.\n  --read-only         Offer only tools that change nothing (also $ZB_MCP_READ_ONLY=true).\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP or HTTPS endpoint using the saved client credential.\n",
+                    "  Run an MCP server over stdio: one compact JSON-RPC 2.0 message per line on stdout; logs go to stderr. Exits 0 on stdin EOF.\n\n  --toolsets LIST     Comma-separated toolsets to offer: default, stages, wiki, ops, admin, programs, or all. Without it, $ZB_MCP_TOOLSETS, else default.\n  --read-only         Offer only tools that change nothing (also $ZB_MCP_READ_ONLY=true).\n  connect             Register this zb binary as the suffixed zb MCP server in the workspace project OpenCode config (.opencode/opencode.json; idempotent) and verify with opencode mcp list.\n  proxy --url URL     Bridge stdio MCP to a zb serve HTTP or HTTPS endpoint using the saved client credential.\n",
                 )));
             }
             if rest.first().map(|s| s == "proxy").unwrap_or(false) {
@@ -2523,69 +2522,6 @@ fn run_group_inner(store: &Store, group: &str, rest: &[String]) -> Result<i32, P
             check_pos_count(&parsed, 0, Some(0), &[])?;
             zb(cmd_gc_registry_list(parsed.flag("json")))
         }
-        ("agent", "status") => {
-            let spec = Spec {
-                values: &["agent", "machine", "session", "project", "state"],
-                bools: &["json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(
-                    &cmd_path,
-                    "--agent NAME [--machine M] [--session S] [--project P] [--state busy|idle|paused] [--json]",
-                    "  --agent NAME          agent id this presence belongs to (required)\n  --machine M           machine running the agent (default: this host's name when the agent has no stored machine)\n  --session S           harness session id\n  --project P           project the agent works in\n  --state S             busy, idle or paused\n  --json                print the stored record as JSON\n\nOmitted fields keep their stored value; last_seen is stamped now and first_seen kept.\n",
-                ),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            let agent = req_opt(&parsed, "agent")?;
-            zb(cmd_agent_status(
-                store,
-                agent,
-                parsed.get("machine"),
-                parsed.get("session"),
-                parsed.get("project"),
-                parsed.get("state"),
-                parsed.flag("json"),
-            ))
-        }
-        ("agent", "events") => {
-            let spec = Spec {
-                values: &["agent", "cursor", "ack", "limit"],
-                bools: &["json"],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(
-                    &cmd_path,
-                    "--agent NAME [--cursor N] [--ack N] [--limit N] [--json]",
-                    "  --agent NAME          agent the events are addressed to (required)
-  --cursor N            only events with seq > N (default 0)
-  --ack N               acknowledge every event up to seq N before polling
-  --limit N             page size, 1-1000 (default 100)
-  --json                print the full page as JSON
-
-Unacked events are redelivered; acked ones are not. Events are retained for 7 days and an older cursor is an
-error.
-",
-                ),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            let agent = req_opt(&parsed, "agent")?;
-            zb(cmd_agent_events(
-                store,
-                AgentEventsOpts {
-                    agent,
-                    cursor: parse_i64_opt(&parsed, "cursor")?,
-                    ack: parse_i64_opt(&parsed, "ack")?,
-                    limit: parse_i64_opt(&parsed, "limit")?,
-                    as_json: parsed.flag("json"),
-                },
-            ))
-        }
         ("evidence", "package") => {
             let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "finding", ""))?;
             check_pos_count(&parsed, 1, Some(1), &["finding"])?;
@@ -2739,176 +2675,6 @@ error.
                 "move",
                 None,
                 Some(parsed.pos[0].clone()),
-            ))
-        }
-        ("fleet", "list-machines") => {
-            let spec = Spec {
-                values: &["limit", "offset"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "[--limit N] [--offset N]", ""),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::fleet::cmd_list_machines(
-                store,
-                parse_i64_opt(&parsed, "limit")?,
-                parse_i64_opt(&parsed, "offset")?,
-            ))
-        }
-        ("fleet", "update-machine") => {
-            let spec = Spec {
-                values: &["model", "auto-accept", "excluded", "resume"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "<name> [--model JSON] [--auto-accept true|false] [--excluded true|false] [--resume true|false]", ""))?;
-            check_pos_count(&parsed, 1, Some(1), &["name"])?;
-            zb(crate::fleet::cmd_update_machine(
-                store,
-                parsed.pos[0].clone(),
-                parsed.get("model"),
-                parsed.get("auto-accept"),
-                parsed.get("excluded"),
-                parsed.get("resume"),
-            ))
-        }
-        ("fleet", "get-budgets") => {
-            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "", ""))?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::fleet::cmd_get_budgets(store))
-        }
-        ("fleet", "set-budgets") => {
-            let spec = Spec {
-                values: &["budgets"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "--budgets JSON", ""))?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::fleet::cmd_set_budgets(
-                store,
-                req_opt(&parsed, "budgets")?,
-            ))
-        }
-        ("fleet", "list-campaigns") => {
-            let spec = Spec {
-                values: &["limit", "offset"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "[--limit N] [--offset N]", ""),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::fleet::cmd_list_campaigns(
-                store,
-                parse_i64_opt(&parsed, "limit")?,
-                parse_i64_opt(&parsed, "offset")?,
-            ))
-        }
-        ("fleet", "get-campaign") => {
-            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "<id>", ""))?;
-            check_pos_count(&parsed, 1, Some(1), &["id"])?;
-            zb(crate::fleet::cmd_get_campaign(store, parsed.pos[0].clone()))
-        }
-        ("fleet", "create-campaign") => {
-            let spec = Spec {
-                values: &[
-                    "instruction",
-                    "coordinator-machine",
-                    "permission-timeout-minutes",
-                ],
-                bools: &[],
-                multis: &["programs", "targets"],
-            };
-            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "--instruction TEXT [--programs P ...] [--targets T ...] [--coordinator-machine M] [--permission-timeout-minutes N]", ""))?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::fleet::cmd_create_campaign(
-                store,
-                req_opt(&parsed, "instruction")?,
-                parsed.all("programs"),
-                parsed.all("targets"),
-                parsed.get("coordinator-machine"),
-                parse_i64_opt(&parsed, "permission-timeout-minutes")?,
-            ))
-        }
-        ("fleet", "start-campaign") => {
-            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "<id>", ""))?;
-            check_pos_count(&parsed, 1, Some(1), &["id"])?;
-            zb(crate::fleet::cmd_start_campaign(
-                store,
-                parsed.pos[0].clone(),
-            ))
-        }
-        ("fleet", "stop-campaign") => {
-            let spec = Spec {
-                values: &["mode"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(&cmd_path, "<id> [--mode warn|soft|force]", ""),
-            )?;
-            check_pos_count(&parsed, 1, Some(1), &["id"])?;
-            zb(crate::fleet::cmd_stop_campaign(
-                store,
-                parsed.pos[0].clone(),
-                parsed.get("mode"),
-            ))
-        }
-        ("fleet", "resume-campaign") => {
-            let parsed = parse_leaf(&sub_rest, EMPTY_SPEC, leaf_help(&cmd_path, "<id>", ""))?;
-            check_pos_count(&parsed, 1, Some(1), &["id"])?;
-            zb(crate::fleet::cmd_resume_campaign(
-                store,
-                parsed.pos[0].clone(),
-            ))
-        }
-        ("fleet", "list-requests") => {
-            let spec = Spec {
-                values: &["status", "limit", "offset"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(
-                &sub_rest,
-                spec,
-                leaf_help(
-                    &cmd_path,
-                    "[--status pending|decided|expired|withdrawn|stale] [--limit N] [--offset N]",
-                    "",
-                ),
-            )?;
-            check_pos_count(&parsed, 0, Some(0), &[])?;
-            zb(crate::fleet::cmd_list_requests(
-                store,
-                parsed.get("status"),
-                parse_i64_opt(&parsed, "limit")?,
-                parse_i64_opt(&parsed, "offset")?,
-            ))
-        }
-        ("fleet", "decide-request") => {
-            let spec = Spec {
-                values: &["decision", "message", "answers"],
-                bools: &[],
-                multis: &[],
-            };
-            let parsed = parse_leaf(&sub_rest, spec, leaf_help(&cmd_path, "<id> --decision approve_once|approve_campaign|refuse|done|answer [--message M] [--answers JSON]", ""))?;
-            check_pos_count(&parsed, 1, Some(1), &["id"])?;
-            zb(crate::fleet::cmd_decide_request(
-                store,
-                parsed.pos[0].clone(),
-                req_opt(&parsed, "decision")?,
-                parsed.get("message"),
-                parsed.get("answers"),
             ))
         }
         _ => Err(ParseErr::Error(format!(

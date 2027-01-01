@@ -370,7 +370,7 @@ fn serve_http_mcp_initialize_list_and_call() {
             .unwrap_or_else(|| panic!("tools for {}", query))
             .clone()
     };
-    assert_eq!(listing("toolsets=all").len(), 51);
+    assert_eq!(listing("toolsets=all").len(), 49);
     let read_only = listing("toolsets=all&read_only=true");
     assert!(!read_only.is_empty());
     assert!(read_only
@@ -575,7 +575,7 @@ fn serve_http_mcp_initialize_list_and_call() {
 }
 
 #[test]
-fn serve_admin_mcp_lists_fleet_and_calls_a_fleet_tool() {
+fn serve_admin_mcp_lists_no_tools() {
     let t = T::new();
     t.init();
     let server = Serve::start(&t);
@@ -599,52 +599,11 @@ fn serve_admin_mcp_lists_fleet_and_calls_a_fleet_tool() {
     );
     assert_eq!(list.status, 200, "{}", list.text());
     let listed = list.json();
-    let names: Vec<String> = listed["result"]["tools"]
-        .as_array()
-        .expect("tools array")
-        .iter()
-        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
-        .collect();
-    assert_eq!(names.len(), 12, "{names:?}");
-    for name in [
-        "list_machines",
-        "update_machine",
-        "get_budgets",
-        "set_budgets",
-        "list_campaigns",
-        "get_campaign",
-        "create_campaign",
-        "start_campaign",
-        "stop_campaign",
-        "resume_campaign",
-        "list_requests",
-        "decide_request",
-    ] {
-        assert!(
-            names.iter().any(|n| n == name),
-            "admin tools missing {name}: {names:?}"
-        );
-    }
-    assert!(!names.iter().any(|n| n == "get_record"), "{names:?}");
-    let called = mcp_request_path(
-        port,
-        "/admin/mcp",
-        Some(ADMIN_TOKEN),
-        &rpc_body(
-            json!(3),
-            "tools/call",
-            json!({"name": "get_budgets", "arguments": {}}),
-        ),
+    assert_eq!(
+        listed["result"]["tools"].as_array().expect("tools array").len(),
+        0,
+        "{listed}"
     );
-    assert_eq!(called.status, 200, "{}", called.text());
-    let called = called.json();
-    assert_eq!(called["result"]["isError"], json!(false), "{called}");
-    let text = called["result"]["content"][0]["text"]
-        .as_str()
-        .expect("tool text");
-    let budgets: Value = serde_json::from_str(text).expect("budgets JSON");
-    assert!(budgets.get("fleet").is_some(), "{budgets}");
-
     // The query is ignored on the admin endpoint.
     let scoped = mcp_request_path(
         port,
@@ -655,7 +614,7 @@ fn serve_admin_mcp_lists_fleet_and_calls_a_fleet_tool() {
     assert_eq!(scoped.status, 200, "{}", scoped.text());
     assert_eq!(
         scoped.json()["result"]["tools"].as_array().unwrap().len(),
-        12
+        0
     );
 }
 
@@ -689,28 +648,7 @@ fn serve_tokens_are_separated_between_mcp_and_admin_mcp() {
         .as_array()
         .expect("tools array")
         .clone();
-    assert_eq!(tools.len(), 51);
-    for tool in &tools {
-        let name = tool["name"].as_str().unwrap();
-        assert!(
-            ![
-                "list_machines",
-                "update_machine",
-                "get_budgets",
-                "set_budgets",
-                "list_campaigns",
-                "get_campaign",
-                "create_campaign",
-                "start_campaign",
-                "stop_campaign",
-                "resume_campaign",
-                "list_requests",
-                "decide_request"
-            ]
-            .contains(&name),
-            "/mcp exposed fleet tool {name}"
-        );
-    }
+    assert_eq!(tools.len(), 49);
     let unknown = scoped_request(
         port,
         "toolsets=fleet",
@@ -809,56 +747,6 @@ fn serve_requires_an_admin_token_file_with_the_same_precedence() {
     assert_eq!(code, 1);
     assert!(err.contains(&cli_s), "{}", err);
     assert!(!err.contains(&env_s), "{}", err);
-}
-
-#[test]
-fn fleet_cli_leaves_print_json_and_call_the_campaign_core() {
-    let t = T::new();
-    t.init();
-    let budgets_text = t.zb_ok(&["fleet", "get-budgets"]);
-    let budgets: Value = serde_json::from_str(&budgets_text).unwrap();
-    assert!(budgets.get("fleet").is_some(), "{budgets}");
-    let saved: Value =
-        serde_json::from_str(&t.zb_ok(&["fleet", "set-budgets", "--budgets", &budgets_text]))
-            .unwrap();
-    assert_eq!(saved, budgets);
-
-    let machine: Value = serde_json::from_str(&t.zb_ok(&[
-        "fleet",
-        "update-machine",
-        "hunt-box-1",
-        "--auto-accept",
-        "true",
-    ]))
-    .unwrap();
-    assert_eq!(machine["auto_accept"], json!(true));
-    let machines: Value = serde_json::from_str(&t.zb_ok(&["fleet", "list-machines"])).unwrap();
-    assert_eq!(machines["total"], json!(1));
-    assert_eq!(machines["machines"][0]["name"], json!("hunt-box-1"));
-
-    let created: Value = serde_json::from_str(&t.zb_ok(&[
-        "fleet",
-        "create-campaign",
-        "--instruction",
-        "Look at exports",
-        "--programs",
-        "example-platform/example-program",
-        "--targets",
-        "app.example.com",
-        "--coordinator-machine",
-        "hunt-box-1",
-        "--permission-timeout-minutes",
-        "30",
-    ]))
-    .unwrap();
-    let id = created["id"].as_str().expect("campaign id").to_string();
-    assert_eq!(created["status"], json!("prepared"));
-    let detail: Value = serde_json::from_str(&t.zb_ok(&["fleet", "get-campaign", &id])).unwrap();
-    assert_eq!(detail["campaign"]["id"], json!(id));
-    let list: Value = serde_json::from_str(&t.zb_ok(&["fleet", "list-campaigns"])).unwrap();
-    assert_eq!(list["total"], json!(1));
-    let requests: Value = serde_json::from_str(&t.zb_ok(&["fleet", "list-requests"])).unwrap();
-    assert_eq!(requests["total"], json!(0));
 }
 
 #[test]

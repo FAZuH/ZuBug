@@ -12,8 +12,8 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_EXECUTION_TIMEOUT_MS: u64 = 180_000;
 
 /// What `zb mcp connect` offers: the default tools plus report stages, the
-/// wiki and finding operations, and the program write tools. Admin and
-/// presence stay opt-in.
+/// wiki and finding operations, and the program write tools. Admin stays
+/// opt-in.
 pub const REGISTERED_TOOLSETS: &str = "default,stages,wiki,ops,programs";
 /// The program write toolset, added to already-registered URLs on connect.
 pub const PROGRAM_WRITE_TOOLSET: &str = "programs";

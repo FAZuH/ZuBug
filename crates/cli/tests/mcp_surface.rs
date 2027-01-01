@@ -21,8 +21,8 @@ use common::*;
 use serde_json::json;
 use serde_json::Value;
 
-const SETS: [&str; 7] = [
-    "default", "stages", "wiki", "ops", "admin", "programs", "presence",
+const SETS: [&str; 6] = [
+    "default", "stages", "wiki", "ops", "admin", "programs",
 ];
 /// What `zb mcp connect` registers, so what an agent can be allowed to call.
 const REGISTERED: &str = "default,stages,wiki,ops,programs";
@@ -692,13 +692,6 @@ fn every_tool_and_mode_works_end_to_end() {
     s.ok("get_workspace", json!({"view": "show"}));
     s.ok("get_workspace", json!({"view": "check"}));
     s.ok("get_auth_status", json!({}));
-
-    // Plugin-facing reads come last so there is something to poll.
-    s.ok(
-        "report_presence",
-        json!({"agent": "tester", "machine": "box", "state": "busy"}),
-    );
-    s.ok("poll_events", json!({"agent": "tester"}));
 
     for state in [
         "open",

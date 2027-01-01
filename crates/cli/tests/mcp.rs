@@ -946,7 +946,7 @@ fn mcp_live_session_flushes_before_eof() {
     stdin.flush().expect("flush tools/list");
     let list = read_response("tools/list");
     assert_eq!(list["id"], json!(2));
-    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 51);
+    assert_eq!(list["result"]["tools"].as_array().expect("tools").len(), 49);
     writeln!(
         stdin,
         "{}",
@@ -1491,84 +1491,6 @@ fn mcp_search_records_pages_trimmed_hits() {
     assert!(hit["record"].get("created_at").is_none(), "trimmed: {}", hit);
     assert_eq!(pages[1]["items"].as_array().unwrap().len(), 1);
     assert!(pages[1].get("next_offset").is_none(), "{}", pages[1]);
-}
-
-#[test]
-fn mcp_agent_status_upserts_presence() {
-    let t = T::new();
-    t.init();
-    let lines = vec![req_line(
-        json!(1),
-        "tools/call",
-        json!({"name": "report_presence", "arguments": {
-            "agent": "hunter-a",
-            "machine": "machine-a",
-            "session": "session-a",
-            "project": "project-a",
-            "state": "busy"
-        }}),
-    )];
-    let (code, responses, stderr) = run_mcp(&t, &lines);
-    assert_eq!(code, 0, "stderr: {}", stderr);
-    let call = &responses[0]["result"];
-    assert_eq!(call["isError"], json!(false), "{}", call);
-    let record: Value = serde_json::from_str(&call_text(&responses[0]))
-        .expect("report_presence returns the stored record as JSON");
-    assert_eq!(record["agent"], json!("hunter-a"));
-    assert_eq!(record["machine"], json!("machine-a"));
-    assert_eq!(record["state"], json!("busy"));
-    let data: String = t
-        .db()
-        .query_row(
-            "SELECT data FROM agent_presence WHERE agent = 'hunter-a'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("presence row written through MCP");
-    let stored: Value = serde_json::from_str(&data).unwrap();
-    assert_eq!(stored, record);
-}
-
-#[test]
-fn mcp_agent_status_requires_agent() {
-    let t = T::new();
-    t.init();
-    let lines = vec![req_line(
-        json!(1),
-        "tools/call",
-        json!({"name": "report_presence", "arguments": {"state": "busy"}}),
-    )];
-    let (code, responses, stderr) = run_mcp(&t, &lines);
-    assert_eq!(code, 0, "stderr: {}", stderr);
-    let call = &responses[0]["result"];
-    assert_eq!(call["isError"], json!(true), "{}", call);
-    assert!(call_text(&responses[0]).contains("agent, machine"), "{}", call);
-    let rows: i64 = t
-        .db()
-        .query_row("SELECT COUNT(*) FROM agent_presence", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(rows, 0, "a rejected report writes nothing");
-}
-
-#[test]
-fn mcp_agent_status_requires_machine() {
-    let t = T::new();
-    t.init();
-    let lines = vec![req_line(
-        json!(1),
-        "tools/call",
-        json!({"name": "report_presence", "arguments": {"agent": "hunter-a", "state": "busy"}}),
-    )];
-    let (code, responses, stderr) = run_mcp(&t, &lines);
-    assert_eq!(code, 0, "stderr: {}", stderr);
-    let call = &responses[0]["result"];
-    assert_eq!(call["isError"], json!(true), "{}", call);
-    assert!(call_text(&responses[0]).contains("machine"), "{}", call);
-    let rows: i64 = t
-        .db()
-        .query_row("SELECT COUNT(*) FROM agent_presence", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(rows, 0, "a rejected report writes nothing");
 }
 
 #[test]
