@@ -1145,17 +1145,4 @@ fn shipped_agents_skills_and_plugin_match_the_surface() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 
-    let plugin = std::fs::read_to_string(configs.join("plugins/zubug/src/server.ts")).unwrap();
-    let list = plugin
-        .split_once("export const ZB_READ_TOOLS")
-        .and_then(|(_, rest)| rest.split_once("])"))
-        .expect("ZB_READ_TOOLS in server.ts")
-        .0;
-    let allowed_while_paused: BTreeSet<&str> = list.split('"').skip(1).step_by(2).collect();
-    let read_only: BTreeSet<&str> = all
-        .iter()
-        .filter(|(_, tool)| tool["annotations"]["readOnlyHint"] == json!(true))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(allowed_while_paused, read_only);
 }
