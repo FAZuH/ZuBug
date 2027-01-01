@@ -1,14 +1,11 @@
 name: CI
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -84,17 +81,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Version guard self-test
-        run: python3 scripts/version.py --self-test
-      - name: Version literal and lock guard
-        env:
-          # PRs and pushes to main use a base for the lock diff. The release
-          # gate (workflow_call from release.yml) passes an empty base: the
-          # pre-release commit's invariants still run, while the manual
-          # dispatch is not compared with an earlier main ref.
-          # Literal and lock invariants still run on every ref.
-          BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
-        run: python3 scripts/version.py check --base "$BASE"
+      # The release gate (workflow_call from release.yml) passes an empty base:
+      # the pre-release commit's invariants still run, while it is not compared
+      # with an earlier main ref. Literal and lock invariants still run on every
+      # ref.
+      - name: Version guard
+        run: ./dev.sh ci-version-guard
 
   cargo-test:
     name: cargo test
@@ -115,10 +107,8 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
-      - name: Workspace tests
-        run: cargo test --workspace --locked --manifest-path Cargo.toml
-      - name: Locks unchanged after workspace tests
-        run: git diff --exit-code -- Cargo.lock crates/cli/tear-model/Cargo.lock
+      - name: Workspace tests and lock check
+        run: ./dev.sh ci-cargo-test
 
   tear-model:
     name: tear model
@@ -154,27 +144,11 @@ jobs:
       - name: Install tear CLI (pinned rev)
         if: steps.tear-cache.outputs.cache-hit != 'true'
         run: cargo install --locked --git https://github.com/anomalyco/tear --rev "$TEAR_GIT_REV" tear-cli
-      - name: Verify tear version and build zb
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          tear --version
-          case "$(tear --version)" in
-            *"0.3.1"*) ;;
-            *) echo "unexpected tear version"; exit 1 ;;
-          esac
-          cargo build --bin zb --locked --manifest-path Cargo.toml
-      - name: Verify tear-model lock
-        run: cargo metadata --locked --manifest-path crates/cli/tear-model/Cargo.toml --format-version 1 >/dev/null
       # The tear-model crate is a tear-host binary (serve_tests), not a cargo
-      # test target: running it requires the real tear driver above.
-      - name: Tear model tests
-        env:
-          ZB_BINARY_PATH: ${{ github.workspace }}/target/debug/zb
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          tear test crates/cli/tear-model/Cargo.toml
-      - name: Locks unchanged after tear model tests
-        run: git diff --exit-code -- Cargo.lock crates/cli/tear-model/Cargo.lock
+      # test target: the slice verifies the pinned tear version, builds zb and
+      # runs tear test crates/cli/tear-model/Cargo.toml.
+      - name: Tear model tests and lock check
+        run: ./dev.sh ci-tear-model
 
   web:
     name: web build+test
@@ -182,9 +156,6 @@ jobs:
     if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.generated_only != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: web
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -195,36 +166,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.3"
-      - name: Board lib matches its pinned commit
-        working-directory: .
-        run: python3 scripts/board-lib.py check
-      # The plugin's board tests run server.mjs as it ships, so its packages go
-      # beside it. Nothing is installed under configs/: all of it ships.
-      - name: Install board server dependencies
-        working-directory: deploy/zb-serve/board
-        run: npm ci
-      - name: Board server tests
-        working-directory: deploy/zb-serve/board
-        run: node --test
-      - name: Egress proxy tests
-        working-directory: deploy/zb-serve/egress-proxy
-        run: node --test
-      - name: Install huntbrowser relay dependencies
-        working-directory: deploy/zb-serve/huntbrowser-relay
-        run: npm ci
-      - name: Huntbrowser relay tests
-        working-directory: deploy/zb-serve/huntbrowser-relay
-        run: node --test
-      # The ZuBug plugin has no dependencies: bun alone runs its suites.
-      - name: ZuBug plugin tests
-        working-directory: configs/plugins/zubug
-        run: bun test
-      - name: Install web dependencies
-        run: npm ci
-      - name: Build web
-        run: npm run build
-      - name: Web tests
-        run: bun test src
+      - name: Board server, plugin and web tests
+        run: ./dev.sh ci-web
 
   docker:
     name: docker build+smoke
@@ -245,120 +188,5 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
-      - name: Build zb client (MCP proxy probe)
-        run: cargo build --bin zb --locked --manifest-path Cargo.toml
-      - name: Test compose render
-        run: deploy/zb-serve/test-compose-render.sh
-      - name: Build zb-serve image
-        run: docker build -f deploy/zb-serve/Dockerfile -t zb-serve:ci .
-      - name: Smoke test image
-        run: |
-          set -euo pipefail
-          ZB_BIN="$PWD/target/debug/zb"
-          SMOKE_DIR="${RUNNER_TEMP:-$PWD/target}/zb-smoke-$$"
-          SEED_DIR="$SMOKE_DIR/seed"
-          STORE_DIR="$SMOKE_DIR/store"
-          CLIENT_HOME="$SMOKE_DIR/home"
-          VOLUME_NAME="zb-smoke-vol-$$"
-          CONTAINER_NAME="zb-smoke-$$"
-          mkdir -p "$SEED_DIR" "$CLIENT_HOME"
-          chmod 700 "$CLIENT_HOME"
-          cleanup() {
-            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-            docker volume rm "$VOLUME_NAME" >/dev/null 2>&1 || true
-            rm -rf "$SMOKE_DIR"
-          }
-          trap cleanup EXIT
-          # Seed a throwaway store with the host binary, then copy store.db
-          # and fresh 0600 serve/admin tokens into a throwaway volume (deploy README).
-          "$ZB_BIN" --root "$STORE_DIR" init >/dev/null
-          "$ZB_BIN" --root "$STORE_DIR" doctor
-          openssl rand -hex 32 > "$SEED_DIR/serve-token"
-          openssl rand -hex 32 > "$SEED_DIR/admin-token"
-          chmod 600 "$SEED_DIR/serve-token" "$SEED_DIR/admin-token"
-          cp "$STORE_DIR/store.db" "$SEED_DIR/store.db"
-          docker volume create "$VOLUME_NAME" >/dev/null
-          docker run --rm -v "$VOLUME_NAME:/data" -v "$SEED_DIR:/seed:ro" \
-            --user root --entrypoint sh zb-serve:ci -c \
-            'cp /seed/store.db /data/store.db && cp /seed/serve-token /data/serve-token && cp /seed/admin-token /data/admin-token && chmod 600 /data/serve-token /data/admin-token && chown -R 10001:10001 /data' 
-          docker run -d --name "$CONTAINER_NAME" -v "$VOLUME_NAME:/data" -p 127.0.0.1::7700 zb-serve:ci >/dev/null
-          PORT=""
-          for _ in $(seq 1 50); do
-            PORT="$(docker port "$CONTAINER_NAME" 7700/tcp 2>/dev/null | sed -n 's/127.0.0.1:\([0-9][0-9]*\)/\1/p' | head -1)"
-            [ -n "$PORT" ] && break
-            sleep 0.2
-          done
-          [ -n "$PORT" ] || { echo "could not resolve published port"; docker logs "$CONTAINER_NAME" || true; exit 1; }
-          API_VERSION="$("$ZB_BIN" --version | sed -n 's/.*(api \([^,)]*\), protocol.*/\1/p')"
-          [ -n "$API_VERSION" ] || { echo "could not parse api version from zb --version"; exit 1; }
-          BASE="http://127.0.0.1:$PORT"
-          CODE=""
-          for _ in $(seq 1 60); do
-            CODE="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/" || true)"
-            [ "$CODE" = "200" ] && break
-            sleep 0.5
-          done
-          [ "$CODE" = "200" ] || { echo "GET / returned $CODE"; docker logs "$CONTAINER_NAME" || true; exit 1; }
-          echo "GET / -> 200 on ephemeral loopback port $PORT"
-          # Execute the healthcheck rendered from deploy/zb-serve/compose.yaml
-          # against the running smoke container so a broken compose probe
-          # cannot pass CI on a substring check alone.
-          COMPOSE_JSON="$SMOKE_DIR/compose.json"
-          env -i PATH="$PATH" HOME="${HOME:-/dev/null}" ZB_SERVE_IMAGE_TAG=ci \
-            docker compose --env-file /dev/null -f deploy/zb-serve/compose.yaml config --format json > "$COMPOSE_JSON"
-          HEALTHCHECK_SCRIPT="$(python3 - "$COMPOSE_JSON" <<'PYEOF'
-          import json
-          import sys
-
-          cfg = json.load(open(sys.argv[1]))
-          test = cfg["services"]["zb-serve"].get("healthcheck", {}).get("test") or []
-          if not isinstance(test, list) or not test:
-              raise SystemExit("missing rendered compose healthcheck test")
-          if test[0] in ("CMD-SHELL", "CMD"):
-              script = "\n".join(test[1:])
-          else:
-              script = "\n".join(test)
-          if not script.strip():
-              raise SystemExit("empty rendered compose healthcheck test")
-          sys.stdout.write(script.replace("$$", "$"))
-          PYEOF
-          )"
-          if ! docker exec "$CONTAINER_NAME" sh -c "$HEALTHCHECK_SCRIPT"; then
-            echo "::error::rendered compose healthcheck failed"
-            docker logs "$CONTAINER_NAME" || true
-            exit 1
-          fi
-          echo "rendered compose healthcheck passed"
-          # The video check of a finding runs both on the server.
-          docker exec "$CONTAINER_NAME" sh -c 'ffmpeg -version >/dev/null && ffprobe -version >/dev/null'
-          # Save the smoke credential under an isolated HOME; the proxy
-          # reads it from there. The probe goes through the zb proxy, never
-          # a raw initialize: the proxy supplies its own zb_api client
-          # capabilities on initialize (the batch below also carries them,
-          # which pre-versioning servers ignore). No direct /mcp curl.
-          HOME="$CLIENT_HOME" XDG_CONFIG_HOME="$CLIENT_HOME/.config" \
-            "$ZB_BIN" auth login --url "$BASE" --token-file "$SEED_DIR/serve-token"
-          PROBE_OUT="$SMOKE_DIR/probe.jsonl"
-          {
-            printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"zb_api":{"protocol":1,"api":"%s","min_protocol":1,"max_protocol":1}},"clientInfo":{"name":"zb-ci-smoke","version":"0"}}}\n' "$API_VERSION"
-            printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
-            printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-            printf '%s\n' '{"jsonrpc":"2.0","id":3,"method":"ping","params":{}}'
-          } | HOME="$CLIENT_HOME" XDG_CONFIG_HOME="$CLIENT_HOME/.config" \
-              "$ZB_BIN" mcp proxy --url "$BASE/mcp" > "$PROBE_OUT"
-          python3 .github/scripts/assert-mcp-probe.py "$PROBE_OUT"
-          echo "smoke passed"
-      - name: Build board image
-        run: docker build -t zb-board:ci deploy/zb-serve/board
-      - name: Build proxy image
-        run: docker build -t zb-proxy:ci deploy/zb-serve/proxy
-      - name: Build huntbrowser image
-        run: docker build -t zb-huntbrowser:ci deploy/zb-serve/huntbrowser
-      - name: Build huntbrowser relay image
-        run: docker build -t zb-huntbrowser-relay:ci deploy/zb-serve/huntbrowser-relay
-      - name: Build egress-proxy image
-        run: docker build -t zb-egress-proxy:ci deploy/zb-serve/egress-proxy
-      - name: Build login-browser image
-        run: docker build -t zb-login-browser:ci deploy/zb-serve/login-browser
-      - name: Compose up test
-        run: ZB_SERVE_IMAGE_TAG=ci deploy/zb-serve/test-compose-up.sh
+      - name: Docker build, smoke and compose up
+        run: ./dev.sh ci-docker-smoke

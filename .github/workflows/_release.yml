@@ -118,8 +118,8 @@ jobs:
           esac
 
       # The tag, the release branch and the PR all use the workflow token:
-      # the PR is opened by github-actions[bot] and its CI runs wait for a
-      # maintainer to press "Approve workflows to run".
+      # the PR is opened by github-actions[bot]. PRs do not trigger CI, so
+      # there is no run to approve; the reviewer runs ./dev.sh ci locally.
       - name: Checkout main
         uses: actions/checkout@v4
         with:
