@@ -124,7 +124,7 @@ export function Totals({ totals }: { totals: AnyObj }) {
   const parts: [string, string][] = [
     [plural(n("programs"), "program", "programs") + " on " + plural(n("platforms"), "platform", "platforms"), "/programs"],
     [plural(n("hunts"), "hunt", "hunts"), "/hunts"],
-    [plural(n("events"), "event", "events"), "/events"],
+    [plural(n("events"), "event", "events"), ""],
     [plural(n("ledger"), "ledger entry", "ledger entries"), ""],
   ];
   return (

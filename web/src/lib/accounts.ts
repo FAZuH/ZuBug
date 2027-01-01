@@ -37,15 +37,9 @@ export const REVIEWER_LANDING = "/findings";
 
 const ADMIN_NAV: RouteName[] = [
   "overview",
-  "active",
-  "permissions",
-  "campaigns",
-  "machines",
-  "agents",
   "programs",
   "findings",
   "hunts",
-  "events",
   "settings",
 ];
 
@@ -86,7 +80,6 @@ export function redirectFor(role: Role, route: RouteName): string | null {
 }
 
 // What a reviewer may not use: hidden controls, not only refused requests.
-export const showsLive = (role: Role) => role === "admin";
 export const showsVersion = (role: Role) => role === "admin";
 export const showsBoardTimes = (role: Role) => role === "admin";
 export const showsMcpToken = (role: Role) => role === "admin";

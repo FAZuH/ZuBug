@@ -26,28 +26,17 @@ const REFUSED: [string, string][] = [
   ["POST", "/api/settings/mcp-token"],
   ["GET", "/api/stats"],
   ["GET", "/api/overview"],
-  ["GET", "/api/events"],
   ["GET", "/api/values?field=programs&limit=50"],
   ["GET", "/api/programs"],
   ["GET", "/api/programs/example/acme"],
   ["GET", "/api/hunts"],
-  ["GET", "/api/agents"],
-  ["POST", "/api/agents/a/control"],
   ["GET", "/api/ledger"],
   ["GET", "/board/api/tasks?channel=hunts/"],
   ["GET", "/board/api/zubug/settings"],
   ["GET", "/api/accounts"],
   ["POST", "/api/accounts"],
-  ["GET", "/api/campaigns"],
-  ["POST", "/api/campaigns"],
-  ["GET", "/api/campaigns/c-3"],
-  ["POST", "/api/campaigns/c-3/start"],
   ["GET", "/api/budgets"],
   ["POST", "/api/budgets"],
-  ["GET", "/api/machines"],
-  ["POST", "/api/machines/hunt-box-1"],
-  ["GET", "/api/requests?status=pending"],
-  ["POST", "/api/requests/r-hunt-box-1-per_1/decision"],
   ["POST", "/api/accounts/dana"],
   ["GET", "/api/findings/by-id/42"],
   ["GET", "/api/findings/by-id/42/review"],
@@ -82,8 +71,8 @@ test.each(requests)("reviewer page request $method $url is on the allowed list",
   expect(reviewerMayRequest(request.method, request.url)).toBe(true);
 });
 
-test("the reviewer review page asks for no board, agents, values or evidence zip", () => {
+test("the reviewer review page asks for no board, values or evidence zip", () => {
   const urls = reviewerPageRequests({ route: "findingReview", finding }).map((r) => r.url);
-  const refusedWords = ["/board/", "/api/agents", "/api/values", "/evidence-zip", "/api/programs", "/api/hunts", "/by-id/"];
+  const refusedWords = ["/board/", "/api/values", "/evidence-zip", "/api/programs", "/api/hunts", "/by-id/"];
   expect(urls.filter((url) => refusedWords.some((word) => url.includes(word)))).toEqual([]);
 });

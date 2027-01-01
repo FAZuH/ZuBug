@@ -1,7 +1,7 @@
 import { forwardRef, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 
 import { PixelIcon, type IconName } from "@/components/pixel-icon";
-import type { AgentStateId } from "@/lib/agent-machine";
+import type { AgentStateId } from "@/lib/agent-state";
 import { snap, useDevicePixelRatio } from "@/lib/device-pixels";
 import { cn } from "@/lib/utils";
 

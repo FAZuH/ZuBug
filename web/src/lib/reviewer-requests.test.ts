@@ -107,8 +107,8 @@ test("every request the reviewer pages' API code makes is allowed for a reviewer
 test("a refused route added to a reviewer flow is caught by the allowlist", () => {
   const requests = [
     { method: "GET", url: recordUrl(finding) },
-    { method: "GET", url: "/api/agents" },
+    { method: "GET", url: "/api/overview" },
   ];
   const refused = requests.filter((r) => !reviewerMayRequest(r.method, r.url));
-  expect(refused).toEqual([{ method: "GET", url: "/api/agents" }]);
+  expect(refused).toEqual([{ method: "GET", url: "/api/overview" }]);
 });

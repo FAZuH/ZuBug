@@ -13,9 +13,6 @@ export const MAX_QUESTION = 4000;
 export const ASK_POLL_MS = 5000;
 
 export const NO_BOARD_TEXT = "Asking needs a server with a board.";
-export const NO_ASSISTANT_TEXT = "No assistant is online. Your question will wait.";
-export const ASSISTANT_PAUSED_TEXT = "The assistant is paused.";
-export const ASSISTANT_ONLINE_TEXT = "The assistant is online.";
 export const STOPPED_TEXT = "The assistant stopped before answering.";
 export const SAVED_VERSION_TEXT = "The assistant reads the saved version.";
 export const WAITING_TEXT = "Waiting";
@@ -79,7 +76,6 @@ export type AskStatus =
   | { kind: "canceled"; text: string }
   | { kind: "other"; text: string };
 
-export type AssistantPresence = "online" | "paused" | "none";
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 export type AskGet = (path: string, signal: AbortSignal) => Promise<BoardReply | null>;
 
@@ -290,18 +286,6 @@ export function parseThread(body: unknown): AskReply[] {
       },
     ];
   });
-}
-
-export function assistantPresence(agents: unknown): AssistantPresence {
-  const rows = Array.isArray(agents) ? agents : obj(agents)?.agents;
-  if (!Array.isArray(rows)) return "none";
-  const online = rows.flatMap((raw) => {
-    const row = obj(raw);
-    const name = str(row?.agent);
-    return row && name.startsWith(ASSISTANT_PREFIX) && str(row.state) !== "offline" ? [row] : [];
-  });
-  if (online.length === 0) return "none";
-  return online.every((row) => str(row.state) === "paused") ? "paused" : "online";
 }
 
 export function askListPath(ref: string): string {

@@ -156,15 +156,8 @@ a.ov-strip-item:hover {
   color: #34d399;
 }
 .ov-tone-blockedFindings,
-.ov-tone-blockedHunts,
-.ov-tone-blockedWork {
+.ov-tone-blockedHunts {
   color: #fbbf24;
-}
-.ov-tone-requests {
-  color: #f87171;
-}
-.ov-tone-agents {
-  color: #fb923c;
 }
 
 .ov-textlink {
@@ -189,19 +182,6 @@ a.ov-strip-item:hover {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-/* Beside each other from 1180 px; the right column has a width in whole px, so
-   the bugs in it stand on device pixels. */
-.ov-middle {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 32px;
-}
-@media (min-width: 1180px) {
-  .ov-middle {
-    grid-template-columns: minmax(0, 1fr) 364px;
-  }
 }
 
 /* A finger needs 44 px, also for a link inside a sentence. */

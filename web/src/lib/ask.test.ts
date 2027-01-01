@@ -4,7 +4,6 @@ import {
   ASK_POLL_MS,
   MAX_QUESTION,
   askBlocksNewQuestion,
-  assistantPresence,
   askStatus,
   askTaskBody,
   askText,
@@ -296,23 +295,6 @@ describe("replies", () => {
     ["Why is Done. in a sentence?", false],
   ])("%j is automatic: %s", (text, automatic) => {
     expect(isAutomaticReply(text)).toBe(automatic);
-  });
-});
-
-describe("assistant presence", () => {
-  test.each([
-    [[], "none"],
-    [[{ agent: "hunter-one", state: "busy" }], "none"],
-    [[{ agent: "review-assistant-one", state: "offline" }], "none"],
-    [[{ agent: "review-assistant-one", state: "paused" }], "paused"],
-    [[{ agent: "review-assistant-one", state: "paused" }, { agent: "review-assistant-two", state: "idle" }], "online"],
-    [[{ agent: "review-assistant-two", state: "working" }, { agent: "hunter-one", state: "busy" }], "online"],
-  ] as const)("%j is %s", (agents, expected) => {
-    expect(assistantPresence({ agents })).toBe(expected);
-  });
-
-  test("accepts the rows directly", () => {
-    expect(assistantPresence([{ agent: "review-assistant-one", state: "busy" }])).toBe("online");
   });
 });
 

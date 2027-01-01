@@ -1,13 +1,12 @@
 // The Ask panel's data: the asks of one finding, the shown thread (polled while
-// open), an online hint, and create / cancel / ask-again actions.
+// open), and create / cancel / ask-again actions.
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { getBoard, getJSON, isAbortError } from "@/lib/api";
+import { getBoard, isAbortError } from "@/lib/api";
 import {
   ASK_POLL_MS,
   askBlocksNewQuestion,
   askTaskBody,
-  assistantPresence,
   cancelAsk,
   createAsk,
   needsPoll,
@@ -18,22 +17,18 @@ import {
   shownAsk,
   type Ask,
   type AskReply,
-  type AssistantPresence,
   type FetchLike,
 } from "@/lib/ask";
 import type { FindingRef } from "@/lib/review";
 import { getDocument } from "@/lib/review-api";
 
 export type AskBoard = "loading" | "none" | "ok" | "error";
-export type AskPresence = "loading" | AssistantPresence | "unknown";
 
 const browserFetch: FetchLike = (input, init) => fetch(input, init);
-const PRESENCE_POLL_MS = 30_000;
 
 export interface AskState {
   board: AskBoard;
   error: string;
-  presence: AskPresence;
   shown: Ask | null;
   replies: AskReply[];
   threadLoading: boolean;
@@ -50,7 +45,6 @@ export function useAsk(finding: FindingRef): AskState {
   const [board, setBoard] = useState<AskBoard>("loading");
   const [asks, setAsks] = useState<Ask[]>([]);
   const [error, setError] = useState("");
-  const [presence, setPresence] = useState<AskPresence>("loading");
   const [thread, setThread] = useState<{ id: string; replies: AskReply[] } | null>(null);
   const [threadLoading, setThreadLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -88,31 +82,6 @@ export function useAsk(finding: FindingRef): AskState {
       ctrl.abort();
     };
   }, [ref, reloadTick]);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    let cancelled = false;
-    const load = () => {
-      getJSON("/api/agents", ctrl.signal).then(
-        (data) => !cancelled && setPresence(assistantPresence(data)),
-        (e) => !cancelled && !isAbortError(e) && setPresence("unknown"),
-      );
-    };
-    load();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") load();
-    }, PRESENCE_POLL_MS);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") load();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-      ctrl.abort();
-    };
-  }, [ref]);
 
   const shownId = shown?.id ?? "";
   const shownState = shown?.state ?? "";
@@ -280,7 +249,6 @@ export function useAsk(finding: FindingRef): AskState {
   return {
     board,
     error,
-    presence,
     shown,
     replies: thread?.id === shownId ? thread.replies : [],
     threadLoading: loadingThread,

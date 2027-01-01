@@ -39,21 +39,14 @@ import {
 import { Link, currentScrollY, parseRoute, replacePath, updateSearch, useLocation } from "@/lib/router";
 import { serverVersionOf, type ServerVersion } from "@/lib/version";
 import type { RouteName } from "@/lib/router";
-import { Bug } from "@/components/bug";
 import { NavDrawer } from "@/components/nav-drawer";
 import {
-  ActiveIcon,
-  AgentsIcon,
-  CampaignsIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  EventsIcon,
   FindingsIcon,
   HuntsIcon,
-  MachinesIcon,
   OverviewIcon,
-  PermissionsIcon,
   ProgramsIcon,
   SettingsIcon,
   type IconProps,
@@ -72,7 +65,6 @@ import {
   huntStateDot,
   normalizedOf,
 } from "@/components/shared";
-import { AGENT_STATES, ROSTER_ORDER } from "@/lib/agent-machine";
 import {
   findingsEmptyText,
   findingsEyebrow,
@@ -86,7 +78,6 @@ import {
   showsDuplicateLink,
   showsFindingById,
   showsHuntLink,
-  showsLive,
   showsMcpToken,
   showsProgramFilter,
   showsProgramLink,
@@ -98,19 +89,9 @@ import {
   type Session,
 } from "@/lib/accounts";
 import { UNAUTH_EVENT, enc, getJSON, isAbortError, postJSON, s, type AnyObj } from "@/lib/api";
-import { NO_BOARD, useLive } from "@/lib/live";
-import { ActiveView } from "@/views/active/active-view";
-import { AgentsView } from "@/views/agents/agents-view";
 import { OverviewView } from "@/views/overview/overview-view";
 import { ReviewView } from "@/views/review/review-view";
-import { CampaignsView } from "@/views/campaigns/campaigns-view";
-import { NewCampaignView } from "@/views/campaigns/new-campaign-view";
-import { CampaignDetailView } from "@/views/campaigns/campaign-detail-view";
-import { BudgetsView } from "@/views/campaigns/budgets-view";
-import { MachinesView } from "@/views/machines/machines-view";
 import { HuntsTable } from "@/views/hunts/hunts-table";
-import { useWaitingCount } from "@/views/permissions/data";
-import { PermissionsView } from "@/views/permissions/permissions-view";
 import { QUEUE_STATE, reviewPath } from "@/lib/review";
 import { FINDING_UNASSIGNED_MESSAGE, isFindingUnavailableError } from "@/lib/review-api";
 import { BoardTimesSection } from "@/views/settings/board-times";
@@ -1367,207 +1348,6 @@ function HuntsView({ search }: { search: string }) {
   );
 }
 
-// ------- Events -------
-
-function eventTime(ts: string): string {
-  return ts ? ts.slice(0, 16).replace("T", " ") : "-";
-}
-
-function EventsView({ search }: { search: string }) {
-  const params = new URLSearchParams(search);
-  const progP = params.get("program") ?? "";
-  const eventP = multiValues(params, "event");
-  const actorP = multiValues(params, "actor");
-  const sort = sortOf(params, "seq", "desc");
-  const page = pageOf(search);
-  const [items, setItems] = useState<AnyObj[] | null>(null);
-  const [total, setTotal] = useState<number | null>(null);
-  const [err, setErr] = useState("");
-  const [reloadTick, setReloadTick] = useState(0);
-  const [expandedSeq, setExpandedSeq] = useState<number | null>(null);
-  const totalPages = usePageClamp(page, total);
-
-  useEffect(() => {
-    const ctrl = new AbortController();
-    setErr("");
-    const qs = new URLSearchParams({
-      limit: String(PAGE_SIZE),
-      offset: String((page - 1) * PAGE_SIZE),
-    });
-    if (progP.trim()) qs.set("program", progP.trim());
-    appendMulti(qs, "event", eventP);
-    appendMulti(qs, "actor", actorP);
-    appendSort(qs, sort);
-    getJSON("/api/events?" + qs.toString(), ctrl.signal)
-      .then((d) => {
-        setItems((d.events as AnyObj[]) ?? []);
-        setTotal(Number(d.total ?? 0));
-      })
-      .catch((e) => {
-        if (!isAbortError(e)) setErr(String(e));
-      });
-    return () => ctrl.abort();
-  }, [search, reloadTick]);
-
-  const retry = () => setReloadTick((t) => t + 1);
-  const filtersActive = Boolean(progP || eventP.length || actorP.length);
-
-  const findingCell = (ref: string) => {
-    if (!ref) return <span className="text-muted-foreground">-</span>;
-    const parts = ref.split("/");
-    if (parts.filter(Boolean).length >= 3) {
-      const to = "/findings/" + parts.slice(0, 3).map(enc).join("/");
-      return (
-        <Link to={to} className={REF_LINK}>
-          {ref}
-        </Link>
-      );
-    }
-    return (
-      <Link to={"/findings/by-id/" + enc(ref)} className={REF_LINK}>
-        {ref}
-      </Link>
-    );
-  };
-
-  const programCell = (program: string) => {
-    if (!program) return <span className="text-muted-foreground">-</span>;
-    const slash = program.indexOf("/");
-    if (slash > 0) {
-      return (
-        <Link
-          to={"/programs/" + enc(program.slice(0, slash)) + "/" + enc(program.slice(slash + 1))}
-          className="font-mono text-xs break-all text-primary underline-offset-2 hover:underline"
-        >
-          {program}
-        </Link>
-      );
-    }
-    return <span className="font-mono text-xs break-all">{program}</span>;
-  };
-
-  return (
-    <div className="flex flex-col gap-5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <Eyebrow>Activity log</Eyebrow>
-          <ViewTitle>Events</ViewTitle>
-          <p className="mt-1 text-sm text-muted-foreground tabular-nums" aria-live="polite">
-            {items === null || total === null ? "Loading…" : pageRangeText(items.length, page, total, "events")}
-          </p>
-        </div>
-        <RefreshButton onClick={retry} />
-      </div>
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="ev-program" className={EYEBROW_CLASS}>Program</label>
-          <Combobox id="ev-program" label="program" paramKey="program" search={search} field="programs" placeholder="platform/handle" />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="ev-event" className={EYEBROW_CLASS}>Event</label>
-          <MultiSelect id="ev-event" label="events" paramKey="event" search={search} field="events" />
-        </div>
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="ev-actor" className={EYEBROW_CLASS}>Actor</label>
-          <MultiSelect id="ev-actor" label="actors" paramKey="actor" search={search} field="actors" />
-        </div>
-        {filtersActive && (
-          <Button type="button" variant="outline" size="sm" onClick={() => clearParams(["program", "event", "actor"])}>
-            Clear filters
-          </Button>
-        )}
-      </div>
-      {err ? (
-        <ErrorAlert title="Couldn't load events." onRetry={retry}>
-          <p>Try again in a moment.</p>
-        </ErrorAlert>
-      ) : items === null ? (
-        <Card className="gap-0 py-0 shadow-none" aria-label="Events table loading">
-          <div className="flex flex-col gap-2 p-4">
-            <p className="sr-only">Loading events…</p>
-            {[0, 1, 2, 3, 4].map((i) => (
-              <Skeleton key={i} className="h-10 w-full" />
-            ))}
-          </div>
-        </Card>
-      ) : (
-        <>
-          <Card className="gap-0 overflow-hidden py-0 shadow-none" role="region" aria-label="Events table">
-            <Table className="stack-table">
-              <TableHeader>
-                <TableRow>
-                  <SortableHead column="seq" defaultDir="desc" sort={sort}>Time</SortableHead>
-                  <TableHead>Event</TableHead>
-                  <TableHead className="hidden sm:table-cell">Actor</TableHead>
-                  <TableHead className="hidden md:table-cell">Program</TableHead>
-                  <TableHead>Finding</TableHead>
-                  <TableHead>
-                    <span className="sr-only">Payload</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((ev, i) => {
-                  const seq = typeof ev.seq === "number" ? ev.seq : i;
-                  const expanded = expandedSeq === seq;
-                  return [
-                    <TableRow key={seq}>
-                      <TableCell className="font-mono text-xs whitespace-nowrap text-muted-foreground" title={s(ev.ts)}>
-                        {eventTime(s(ev.ts))}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" title={s(ev.event) || undefined} className="max-w-full font-mono text-[11px] whitespace-normal break-all">{s(ev.event) || "-"}</Badge>
-                      </TableCell>
-                      <TableCell className="hidden max-w-[220px] font-mono text-xs whitespace-normal break-all sm:table-cell" title={s(ev.actor) || undefined}>{s(ev.actor) || "-"}</TableCell>
-                      <TableCell className="hidden max-w-[220px] whitespace-normal md:table-cell">{programCell(s(ev.program))}</TableCell>
-                      <TableCell className={cn("max-w-[260px] whitespace-normal max-sm:grow max-sm:basis-2/3", !s(ev.finding) && "max-sm:invisible")}>{findingCell(s(ev.finding))}</TableCell>
-                      <TableCell className="max-sm:ml-auto">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          aria-expanded={expanded}
-                          aria-label={(expanded ? "Hide" : "Show") + " payload for event " + ev.event}
-                          onClick={() => setExpandedSeq(expanded ? null : seq)}
-                        >
-                          {expanded ? "Hide" : "Payload"}
-                        </Button>
-                      </TableCell>
-                    </TableRow>,
-                    expanded && (
-                      <TableRow key={seq + "-payload"}>
-                        <TableCell colSpan={6} className="bg-zinc-900/40 max-sm:basis-full">
-                          <pre
-                            tabIndex={0}
-                            aria-label="Event payload"
-                            className="max-h-80 overflow-auto overscroll-contain rounded-lg border bg-zinc-900/60 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-zinc-300"
-                          >
-                            {JSON.stringify(ev.data ?? null, null, 2)}
-                          </pre>
-                        </TableCell>
-                      </TableRow>
-                    ),
-                  ];
-                })}
-                {items.length === 0 && (
-                  <EmptyFiltersRow
-                    colSpan={6}
-                    filtered={filtersActive}
-                    filteredText="No events match those filters."
-                    emptyText="No events yet."
-                    onClear={() => clearParams(["program", "event", "actor"])}
-                  />
-                )}
-              </TableBody>
-            </Table>
-          </Card>
-          <Pager page={page} totalPages={totalPages} onPage={setPage} />
-        </>
-      )}
-    </div>
-  );
-}
-
 // ------- Finding by-id resolver -------
 
 function FindingByIdResolverView({ id }: { id: string }) {
@@ -1896,21 +1676,13 @@ function SettingsView({ session, onLoggedOut }: { session: Session; onLoggedOut:
 
 const NAV: { id: RouteName; label: string; to: string; Icon: (props: IconProps) => ReactNode }[] = [
   { id: "overview", label: "Overview", to: "/", Icon: OverviewIcon },
-  { id: "active", label: "Active", to: "/active", Icon: ActiveIcon },
-  { id: "permissions", label: "Permissions", to: "/permissions", Icon: PermissionsIcon },
-  { id: "campaigns", label: "Campaigns", to: "/campaigns", Icon: CampaignsIcon },
-  { id: "machines", label: "Machines", to: "/machines", Icon: MachinesIcon },
-  { id: "agents", label: "Agents", to: "/agents", Icon: AgentsIcon },
   { id: "programs", label: "Programs", to: "/programs", Icon: ProgramsIcon },
   { id: "findings", label: "Findings", to: "/findings", Icon: FindingsIcon },
   { id: "hunts", label: "Hunts", to: "/hunts", Icon: HuntsIcon },
-  { id: "events", label: "Events", to: "/events", Icon: EventsIcon },
   { id: "settings", label: "Settings", to: "/settings", Icon: SettingsIcon },
 ];
 
 function navMatches(id: RouteName, route: RouteName): boolean {
-  if (id === "campaigns")
-    return route === "campaigns" || route === "campaignNew" || route === "campaignDetail" || route === "campaignBudgets";
   if (id === "programs") return route === "programs" || route === "programDetail";
   if (id === "findings")
     return route === "findings" || route === "findingDetail" || route === "findingReview" || route === "findingById";
@@ -1974,8 +1746,6 @@ function SidebarVersion() {
 
 const ROUTE_TITLES: Record<RouteName, string> = {
   overview: "Overview · zb web",
-  active: "Active · zb web",
-  agents: "Agents · zb web",
   programs: "Programs · zb web",
   programDetail: "Program · zb web",
   findings: "Findings · zb web",
@@ -1983,21 +1753,8 @@ const ROUTE_TITLES: Record<RouteName, string> = {
   findingReview: "Review · zb web",
   findingById: "Finding · zb web",
   hunts: "Hunts · zb web",
-  events: "Events · zb web",
-  campaigns: "Campaigns · zb web",
-  campaignNew: "New campaign · zb web",
-  campaignDetail: "Campaign · zb web",
-  campaignBudgets: "Budgets · zb web",
-  machines: "Machines · zb web",
-  permissions: "Permissions · zb web",
   settings: "Settings · zb web",
 };
-
-// Only the admin has this link, so only the admin asks for the count.
-function WaitingCount() {
-  const count = useWaitingCount();
-  return count ? <span className="ml-auto tabular-nums">{count}</span> : null;
-}
 
 function NavLinks({ route, role, onChoose }: { route: RouteName; role: Role; onChoose?: () => void }) {
   const shown = new Set(visibleNavIds(role));
@@ -2020,97 +1777,10 @@ function NavLinks({ route, role, onChoose }: { route: RouteName; role: Role; onC
           >
             <Icon className="size-4" />
             {navLabel(role, id, label)}
-            {id === "permissions" && <WaitingCount />}
           </Link>
         );
       })}
     </nav>
-  );
-}
-
-// The sidebar and the phone bar read the live store on their own, so a poll
-// re-renders them and not the whole page.
-function SidebarLive() {
-  const { agents, work, noBoard, agentsError, workError } = useLive();
-  const count = (state: string) => (work ?? []).filter((w) => w.state === state).length;
-  const online = (agents ?? [])
-    .filter((a) => a.state !== "offline")
-    .sort((a, b) => ROSTER_ORDER.indexOf(a.state) - ROSTER_ORDER.indexOf(b.state) || a.name.localeCompare(b.name));
-  return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <Eyebrow className="mb-2.5">Live work</Eyebrow>
-        {noBoard ? (
-          <p className="text-xs text-muted-foreground">{NO_BOARD}</p>
-        ) : work === null ? (
-          workError ? (
-            <p className="text-xs text-muted-foreground">Work stats unavailable right now.</p>
-          ) : (
-            <>
-              <div className="flex flex-col gap-2" aria-hidden="true">
-                {[0, 1, 2].map((i) => (
-                  <Skeleton key={i} className="h-4 w-full" />
-                ))}
-              </div>
-              <span className="sr-only">Loading work stats…</span>
-            </>
-          )
-        ) : (
-          <dl className="flex flex-col gap-1.5">
-            {[
-              ["Ready", "ready"],
-              ["Claimed", "claimed"],
-              ["Blocked", "blocked"],
-            ].map(([label, state]) => (
-              <div key={state} className="flex items-baseline justify-between gap-4">
-                <dt className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{label}</dt>
-                <dd className="text-sm font-medium tabular-nums">{count(state)}</dd>
-              </div>
-            ))}
-          </dl>
-        )}
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Eyebrow>Online agents{agents === null ? "" : " (" + online.length + ")"}</Eyebrow>
-        {agents === null ? (
-          <p className="text-xs text-muted-foreground">
-            {agentsError ? "Agents unavailable right now." : "Loading agents…"}
-          </p>
-        ) : online.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No agents online right now.</p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {online.slice(0, 5).map((agent) => (
-              <li key={agent.name} className="flex items-center gap-2">
-                <Bug name={agent.name} state={agent.state} scale={2} />
-                <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={agent.name}>
-                  {agent.name}
-                </span>
-                <span className="font-mono text-[11px] text-muted-foreground">{AGENT_STATES[agent.state].label}</span>
-              </li>
-            ))}
-            {online.length > 5 && (
-              <li className="font-mono text-[11px] text-muted-foreground">+{online.length - 5} more</li>
-            )}
-          </ul>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function ReadyCount() {
-  const { work, noBoard, workError } = useLive();
-  return (
-    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-      {noBoard
-        ? "No board"
-        : work === null
-        ? workError
-          ? "Work unavailable"
-          : "Loading work…"
-        : work.filter((w) => w.state === "ready").length + " ready"}
-    </span>
   );
 }
 
@@ -2144,7 +1814,6 @@ function AppShell({ session, onLoggedOut }: { session: Session; onLoggedOut: () 
 
   const findingId = typeof loc.state?.findingId === "string" ? loc.state.findingId : "";
   const viaById = loc.state?.viaById === true;
-  const live = showsLive(role);
   const version = showsVersion(role);
 
   if (redirect) {
@@ -2173,11 +1842,10 @@ function AppShell({ session, onLoggedOut }: { session: Session; onLoggedOut: () 
                 </div>
                 <NavLinks route={route.name} role={role} onChoose={close} />
                 <div className="flex-1" />
-                {(live || version) && (
+                {version && (
                   <div className="px-4 pt-4 pb-5">
                     <Separator className="mb-4" />
-                    {live && <SidebarLive />}
-                    {version && <SidebarVersion />}
+                    <SidebarVersion />
                   </div>
                 )}
               </>
@@ -2190,7 +1858,6 @@ function AppShell({ session, onLoggedOut }: { session: Session; onLoggedOut: () 
               return item ? navLabel(role, item.id, item.label) : "";
             })()}
           </span>
-          {live && <ReadyCount />}
         </div>
       </header>
 
@@ -2201,11 +1868,10 @@ function AppShell({ session, onLoggedOut }: { session: Session; onLoggedOut: () 
         </div>
         <NavLinks route={route.name} role={role} />
         <div className="flex-1" />
-        {(live || version) && (
+        {version && (
           <div className="px-4 pb-5">
             <Separator className="mb-4" />
-            {live && <SidebarLive />}
-            {version && <SidebarVersion />}
+            <SidebarVersion />
           </div>
         )}
       </aside>
@@ -2213,12 +1879,10 @@ function AppShell({ session, onLoggedOut }: { session: Session; onLoggedOut: () 
       <main
         className={cn(
           "mx-auto w-full min-w-0 flex-1 px-4 py-6 lg:px-8 lg:py-8",
-          route.name === "active" || route.name === "overview" || route.name === "findingReview" ? "max-w-[1480px]" : "max-w-6xl",
+          route.name === "overview" || route.name === "findingReview" ? "max-w-[1480px]" : "max-w-6xl",
         )}
       >
         {route.name === "overview" && <OverviewView />}
-        {route.name === "active" && <ActiveView search={loc.search} />}
-        {route.name === "agents" && <AgentsView search={loc.search} />}
         {route.name === "programs" && <ProgramsView search={loc.search} />}
         {route.name === "programDetail" && (
           <ProgramDetailView
@@ -2252,13 +1916,6 @@ function AppShell({ session, onLoggedOut }: { session: Session; onLoggedOut: () 
           <FindingByIdResolverView key={route.slug} id={route.slug ?? ""} />
         )}
         {route.name === "hunts" && <HuntsView search={loc.search} />}
-        {route.name === "events" && <EventsView search={loc.search} />}
-        {route.name === "campaigns" && <CampaignsView />}
-        {route.name === "campaignNew" && <NewCampaignView />}
-        {route.name === "campaignDetail" && <CampaignDetailView key={route.id} id={route.id ?? ""} />}
-        {route.name === "campaignBudgets" && <BudgetsView />}
-        {route.name === "machines" && <MachinesView />}
-        {route.name === "permissions" && <PermissionsView />}
         {route.name === "settings" && <SettingsView session={session} onLoggedOut={onLoggedOut} />}
       </main>
     </div>

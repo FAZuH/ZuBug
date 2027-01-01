@@ -1,14 +1,7 @@
-// What waits for the operator: the page's header and the strip under it. Only
-// this part follows the live store, so a poll does not redraw the whole page.
-import { useMemo } from "react";
-
+// What waits for the operator: the page's header and the strip under it.
 import { PageHeader } from "@/components/page-header";
-import { needsYou } from "@/lib/agent-machine";
-import { useLive } from "@/lib/live";
 import { summarySentence, waitingItems, type Waiting } from "@/lib/overview";
 import { Link } from "@/lib/router";
-import { useNow } from "@/lib/use-now";
-import { useWaitingCount } from "@/views/permissions/data";
 
 export interface FindingCounts {
   /** null while unknown. */
@@ -26,31 +19,14 @@ interface NeedsYouProps {
 }
 
 export function NeedsYou({ counts, settled, updatedAt, onRefresh }: NeedsYouProps) {
-  const { agents, work, noBoard, workError, agentsError } = useLive();
-  const requests = useWaitingCount();
-  const now = useNow(10_000);
-  const live = useMemo(() => {
-    const items = needsYou(agents, work, now);
-    const names = items.map((i) =>
-      i.kind === "blocked" ? null : i.kind === "lease-ended" ? i.work.lapsed!.agent : i.agent.name,
-    );
-    return {
-      blockedWork: items.filter((i) => i.kind === "blocked").length,
-      agents: new Set(names.filter((n) => n !== null)).size,
-    };
-  }, [agents, work, now]);
-
   const waiting: Waiting = {
-    requests: requests ?? 0,
     ready: counts.ready ?? 0,
     blockedFindings: counts.blockedFindings ?? 0,
     blockedHunts: counts.blockedHunts ?? 0,
-    ...live,
   };
   const items = waitingItems(waiting);
-  const loading = !settled || (work === null && !workError && !noBoard) || (agents === null && !agentsError);
-  const unknown =
-    Object.values(counts).includes(null) || requests === null || work === null || agents === null;
+  const loading = !settled;
+  const unknown = Object.values(counts).includes(null);
   // "Nothing is waiting" is only said when everything has been counted.
   const sentence = loading ? "Loading overview." : items.length || !unknown ? summarySentence(waiting) : "";
 

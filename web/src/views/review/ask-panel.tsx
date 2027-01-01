@@ -4,10 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Eyebrow } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import {
-  ASSISTANT_ONLINE_TEXT,
-  ASSISTANT_PAUSED_TEXT,
   MAX_QUESTION,
-  NO_ASSISTANT_TEXT,
   NO_BOARD_TEXT,
   SAVED_VERSION_TEXT,
   askBlocksNewQuestion,
@@ -125,15 +122,6 @@ export function AskPanel({
     void submitWith(false);
   };
 
-  const hint =
-    ask.presence === "none"
-      ? NO_ASSISTANT_TEXT
-      : ask.presence === "paused"
-        ? ASSISTANT_PAUSED_TEXT
-        : ask.presence === "online"
-          ? ASSISTANT_ONLINE_TEXT
-          : "";
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <Eyebrow>Ask</Eyebrow>
@@ -150,11 +138,6 @@ export function AskPanel({
       {ask.board === "ok" && (
         <>
           {unsaved && <Note>{SAVED_VERSION_TEXT}</Note>}
-          {hint && (
-            <p role="status" className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-              {hint}
-            </p>
-          )}
           {shown && (
             <div className="flex flex-col gap-2" aria-label="Question and replies">
               <QuestionCard

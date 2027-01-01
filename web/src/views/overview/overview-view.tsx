@@ -4,7 +4,6 @@ import { useCallback } from "react";
 
 import type { AnyObj } from "@/lib/api";
 import { clock } from "@/lib/format";
-import { refreshLive } from "@/lib/live";
 import { findingsInState } from "@/lib/overview";
 
 import { ActivitySection } from "./activity";
@@ -13,7 +12,6 @@ import { FindingsBoard } from "./findings-board";
 import { NeedsYou, type FindingCounts } from "./needs-you";
 import { Notice } from "./notice";
 import { RecentFindings, RecentHunts, Totals } from "./recent";
-import { RightNow } from "./right-now";
 import "./overview.css";
 
 const obj = (v: unknown): AnyObj => (v && typeof v === "object" ? (v as AnyObj) : {});
@@ -24,7 +22,6 @@ export function OverviewView() {
   const refresh = useCallback(() => {
     void overviewStore.refresh();
     void findingsStore.refresh();
-    void refreshLive();
   }, []);
 
   const data = overview.data;
@@ -66,14 +63,7 @@ export function OverviewView() {
         onRetry={refresh}
       />
 
-      <div className="ov-middle">
-        <div className="flex min-w-0 flex-col">
-          <ActivitySection series={data?.series} missing={data ? null : overview.error ? "failed" : "loading"} />
-        </div>
-        <div className="min-w-0">
-          <RightNow />
-        </div>
-      </div>
+      <ActivitySection series={data?.series} missing={data ? null : overview.error ? "failed" : "loading"} />
 
       {data && (
         <>

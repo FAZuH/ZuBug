@@ -1,4 +1,4 @@
-// The headers of /active and /overview: the page's and each section's.
+// The headers of /overview: the page's and each section's.
 import type { ReactNode } from "react";
 
 import { PixelButton } from "@/components/pixel-button";

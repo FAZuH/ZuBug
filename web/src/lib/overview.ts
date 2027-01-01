@@ -437,14 +437,9 @@ export function findingsInState(state: string, byState: Record<string, number> |
 }
 
 export interface Waiting {
-  /** Permissions, questions and requests for the admin. */
-  requests: number;
   ready: number;
   blockedFindings: number;
   blockedHunts: number;
-  blockedWork: number;
-  /** Agents that need a look. */
-  agents: number;
 }
 
 export interface WaitingItem {
@@ -455,12 +450,9 @@ export interface WaitingItem {
 }
 
 const WAITING: [keyof Waiting, string, string, string][] = [
-  ["requests", "request waiting for you", "requests waiting for you", "/permissions"],
   ["ready", "finding ready to submit", "findings ready to submit", "/findings?state=reportable"],
   ["blockedFindings", "blocked finding", "blocked findings", "/findings?state=blocked"],
   ["blockedHunts", "blocked hunt", "blocked hunts", "/hunts?state=blocked"],
-  ["blockedWork", "piece of work blocked", "pieces of work blocked", "/active?work=blocked"],
-  ["agents", "agent needs a look", "agents need a look", "/active"],
 ];
 
 export function waitingItems(waiting: Waiting): WaitingItem[] {
@@ -469,9 +461,8 @@ export function waitingItems(waiting: Waiting): WaitingItem[] {
   );
 }
 
-export function summarySentence({ requests, ready, blockedFindings, blockedHunts, blockedWork, agents }: Waiting): string {
+export function summarySentence({ ready, blockedFindings, blockedHunts }: Waiting): string {
   const out: string[] = [];
-  if (requests) out.push(plural(requests, "request is", "requests are") + " waiting for you.");
   if (ready) out.push(plural(ready, "finding is", "findings are") + " ready to submit.");
   if (blockedFindings || blockedHunts) {
     const what = [
@@ -479,10 +470,6 @@ export function summarySentence({ requests, ready, blockedFindings, blockedHunts
       blockedHunts && plural(blockedHunts, "hunt", "hunts"),
     ];
     out.push(what.filter(Boolean).join(" and ") + (blockedFindings + blockedHunts === 1 ? " is" : " are") + " blocked.");
-  }
-  if (!out.length) {
-    if (blockedWork) out.push(plural(blockedWork, "piece of work is", "pieces of work are") + " blocked.");
-    if (agents) out.push(plural(agents, "agent needs", "agents need") + " a look.");
   }
   return out.join(" ") || "Nothing is waiting for you.";
 }
