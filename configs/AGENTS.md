@@ -27,29 +27,26 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   A public page that needs no login or JavaScript is fetched with
   `fetch_snapshot` first. Any other page (JavaScript-rendered or login-gated)
   is fetched with `fetch_snapshot` and `login: true`, which renders it in the
-  server's login browser, allowlisted hosts only. `huntbrowser` is for browsing only: never use it to capture a
-  snapshot. A snapshot that is not marked `notStated` must carry non-empty
+  browser the owner connected by hand, allowlisted hosts only. A snapshot that
+  is not marked `notStated` must carry non-empty
   visible text; HTML alone with no visible text (for example a title-only,
   noscript-only or script-only shell) is refused. If the page was checked and
   does not state a required kind, save it with `notStated: true` and its URL
   as `source`; never invent page content and never mark a kind `notStated`
   because capture failed. A login wall (a login-wall redirect, a visible
   password input or a visible username-first login form) is refused and
-  writes nothing: file a "needs you" request naming the program and page, and
-  the user logs in through the remote view; never log in yourself. If a
+  writes nothing: report to the owner in the session that the program and page
+  need a login; never log in yourself. If a
   version was already saved before the wall appeared, mark it with
   `save_snapshot(..., loginWall: true)` and its URL as `source`; the gate
   ignores marked versions and an earlier good version still counts. Credentials stay out of snapshots and records.
-  The login browser is opt-in and may not be running. If `fetch_snapshot`
-  returns "login browser not configured", report `Needs: snapshot capture
-  failed: login browser not configured (enable the login browser)`. If
-  `fetch_snapshot` rejects `login` or `save_snapshot` rejects `loginWall` (old
-  server), report `Needs: snapshot capture failed: login browser not
-  configured (server upgrade needed)`.
-  Never fall back to inline page text, `notStated`, or
-  `huntbrowser`. If the `huntbrowser_browser_*` tools are not listed, report
-  `Needs: browser setup (huntbrowser MCP not configured)` and continue with
-  non-browser work; never use `browse` or the user's computer. `fetch_snapshot`
+  The browser is the owner's own, connected by hand, and may not be running.
+  If `fetch_snapshot` returns "login browser not configured", report
+  `Needs: snapshot capture failed: login browser not configured (owner must
+  connect the browser by hand)`. If `fetch_snapshot` rejects `login` or
+  `save_snapshot` rejects `loginWall` (old server), report `Needs: snapshot
+  capture failed: login browser not configured (server upgrade needed)`.
+  Never fall back to inline page text or `notStated`. `fetch_snapshot`
   and `fetch_policy --url` fetch only public http/https pages.
   `list_records(kind: "snapshot_gaps")` lists what every program
   still lacks.
@@ -71,7 +68,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   what was found in `zb`.
 - **Finding refs.** When `update_finding` changes a finding's state (`set`
   includes `state=...`), pass the full `<platform>/<handle>/<slug>` ref, never
-  a bare slug; campaign budgets count a state change by that ref.
+  a bare slug.
 - **Evidence captures.** Limit socket listings in logs and evidence to the
   port or process under test, filtering by port: `ss -ltunp 'sport = :<port>'`.
   Never save an unfiltered `ss` listing: it records every listening service on
@@ -103,33 +100,22 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
   `get_auth_status`, `pull_wiki`, `delete_wiki_note`; the `programs` toolset
   carries `save_snapshot`/`fetch_snapshot` and
   `add_program`/`update_program`, and only scout may allow any of those writes
-  (page snapshots and a requested campaign program's record)), and for a shell pipeline whose point is
+  (page snapshots and a program record)), and for a shell pipeline whose point is
   the pipe (`jq`, `rg`, redirects, command substitution). Never run `zb ...` in
   a shell for what a listed tool does.
-- **Shared browser.** `huntbrowser` is the clean browser: one browser context
-  per OpenCode session, shared by that session's agents. Never call
-  `browser_close` (it closes your session's browser context, all its tabs and
-  cookies) or close another session's pages; close only the tab you opened
-  (`browser_tabs` close). Assert URL and
-  title before typing or clicking; never log in, create an account, or type
-  into an authenticated account, profile, email or settings field. Never pass
-  `isolatedContext` to `browser_tabs`. A context times out after 15 minutes
-  idle (its earlier pages and cookies are gone); at most 8 contexts run at once,
-  and a call is refused when the relay ran out of browser contexts.
-  `huntbrowser_browser_run_code_unsafe` is denied. If the
-  `huntbrowser_browser_*` tools are not listed, report `Needs: browser setup
-  (huntbrowser MCP not configured)` and continue with non-browser work; never
-  use `browse` or the user's computer.
+- **Browser.** The owner connects their own browser by hand. Never log in,
+  create an account, or type into an authenticated account, profile, email or
+  settings field. If no browser is connected, report `Needs: browser setup`
+  and continue with non-browser work; never use `browse` or the user's
+  computer.
 - **Never fabricate success.** No claimed run, payout or submission without
   evidence.
-- Notify: call `discord-notify` once per finding+round only after a full end-to-end verified finding
-  (PoC PASS + video-review PASS); never hand-format the message. Pass evidence as the finding
-  directory relative to the top-level hunting root (the directory containing hunts/ and findings/),
-  e.g. findings/<platform>/<handle>/<finding>, not the evidence file inside it, never relative to
-  the finding directory itself or absolute. Write the title and summary in plain language: general
+- **Finding report.** Report a finding to the owner in the session once per
+  finding+round only after a full end-to-end verified finding
+  (PoC PASS + video-review PASS). Write the title and summary in plain language: general
   impact only, no internal details (endpoints, parameters, names, IDs) the reader will not know.
-  Before the call run `check_finding(check: "notify")` (it names any blocker: state, PoC/video-review
-  verdicts, duplicate round) and after a successful send run `record_notify`
+  Before reporting run `check_finding(check: "notify")` (it names any blocker: state, PoC/video-review
+  verdicts, duplicate round) and after reporting run `record_notify`
   (exactly one dedup event per finding+round; a second record refuses).
 
 ## Agent map
@@ -139,8 +125,7 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | review-desk *(primary)* | The user's review desk: ranks, explains and prepares findings before submission, with or without a PoC video; assembles one finding's packet view; never submits or opens the platform. | zubug-data, zubug-workflow, triage-findings, submit-report, zubug-scope, hackerone-report-format (HackerOne form only) |
 | review-assistant *(primary)* | Answers the review page's `review-ask` questions about one finding from the saved store copy and returns suggested edits as one `zb-suggest` block; read-only, no shell, files, web or zb write tools; never submits. | — |
 | foreman *(primary)* | The main hunting session: routes hunts, approves gates, verifies receipts, records stage state. | zubug-workflow (first), zubug-data, zubug-scope |
-| coordinator *(primary)* | Campaign work: for requested programs runs scout then creates hunts and labelled board tasks; does not hunt. | zubug-workflow, zubug-data, zubug-scope |
-| scout | Discovery, scope and novelty before a hunt; captures required program/platform snapshots; adds or updates a requested campaign program; returns a mission brief for GateTest. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
+| scout | Discovery, scope and novelty before a hunt; captures required program/platform snapshots; adds or updates a program record; returns a mission brief for GateTest. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | environment | Prepares accounts, clones, containers, tools, tenants and network; one reused session per bounty. | zubug-environment, zubug-data |
 | hunter | Finds and packages a candidate; owns `FORM.md` and `NOTES.md`. | zubug-hunting, zubug-data, zubug-workflow, zubug-scope |
 | poc | Independent verifier of the candidate; never the finder. | zubug-data, zubug-workflow templates, zubug-scope, hackerone-report-format (HackerOne only) |
@@ -149,7 +134,6 @@ program. A genuinely new, reportable finding, never a repeat of prior work.
 | drafter | Builds the local packet; never opens the platform. | submit-report, hackerone-report-format, zubug-data, zubug-scope |
 | critic | Adversarial review before the user decision. | zubug-hunting, submit-report, zubug-data, zubug-scope, hackerone-report-format (HackerOne only) |
 | research-synthesis | Read-only research per axis to try to invalidate a finding; returns verdict, evidence and confidence. | zubug-data, zubug-scope |
-| memory | Writes the pending summaries for one program's shared agent memory, started by the ZuBug plugin; never hunts or edits notes. | — |
 
 ## Skill map
 

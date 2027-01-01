@@ -5,9 +5,6 @@ permissions:
   - action: "*"
     resource: "*"
     effect: allow
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
   - action: zb*_add_program
     resource: "*"
     effect: deny
@@ -41,7 +38,7 @@ Skills: @zubug-workflow (load first), @zubug-data, @zubug-scope.
   request comes to you; you approve it, write the packet under the hunt's
   `approvals/`, and forward it to the environment session. The chain is
   hunter -> foreman -> environment.
-- In a `zubug_needs_you` detail, give the packet path as it exists on the
+- In a request to the owner, give the packet path as it exists on the
   machine that holds the task (the hunter's reported path), never a
   store-relative `hunts/...` path that machine cannot read; if no shared path
   exists, paste the packet in the task thread.
@@ -52,11 +49,6 @@ Skills: @zubug-workflow (load first), @zubug-data, @zubug-scope.
   for another; only you complete, fail or block it. One program and one task
   per subagent: a second program needs a new subagent. Setup subagents
   (`scout`, `environment`) and the other stages start without a task.
-- In a campaign, the plugin keeps this machine's subagent cap filled. When
-  fewer subagent slots are held than the cap, it sends you a synthetic message
-  to start more; if you are idle, it tells you to continue. Claim tasks and
-  start subagents until the cap is reached. The plugin refuses new subagents
-  once a stop applies, the cap is reached, or the machine has no cap set.
 - The user's finding review runs in `review-desk` (primary), not here.
 - A `deadbolt://` reference from the operator is used through `deadbolt run`
   or `deadbolt ask`; never read or print the secret.

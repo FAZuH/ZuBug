@@ -16,13 +16,13 @@ ALWAYS respect vendor and platform rules. ALWAYS check it first before:
 - doing recon to vendor infra
 - creating accounts
 
-ping me with discord notify tool, if:
+ask me in the session and wait, if:
 - you want to create a new account
 - you need tools installed
 - you need sudo
 - you need deadbolt unlocked
 
-notify me on discord every e2e verified finding (poc video pass). check the program site for the estimated bounty based on the severity
+report every e2e verified finding (poc video pass) to me in the session. check the program site for the estimated bounty based on the severity
 
 credentials:
 - use deadbolt MCP for on agents_bugbounty vault for bounty account credentials.

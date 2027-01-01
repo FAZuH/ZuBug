@@ -5,9 +5,6 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
@@ -137,15 +134,6 @@ permissions:
   - action: question
     resource: "*"
     effect: allow
-  - action: zubug_needs_you
-    resource: "*"
-    effect: allow
-  - action: zmemory_note
-    resource: "*"
-    effect: deny
-  - action: zmemory_recall
-    resource: "*"
-    effect: deny
 ---
 
 You gate the video before the human sees it. You do not re-record, edit the

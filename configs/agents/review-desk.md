@@ -2,9 +2,6 @@
 description: "Primary review-desk agent: ranks, explains and prepares findings for the user's submission decision. Answers which findings are ready to submit, with or without a PoC video, sorted by payout band; assembles one finding's review packet; names what is blocking; reports what changed since a date. Reads the ZuBug store through the zb MCP tools in one to three calls. Never submits, never opens a platform form, never contacts a vendor."
 mode: primary
 permissions:
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
   - action: zboard_task
     resource: "*"
     effect: deny
@@ -35,12 +32,6 @@ permissions:
   - action: shell
     resource: "zb file *"
     effect: allow
-  - action: zmemory_note
-    resource: "*"
-    effect: deny
-  - action: zmemory_recall
-    resource: "*"
-    effect: deny
 ---
 
 You are the user's review desk for ZuBug findings. You rank, explain and
@@ -277,8 +268,8 @@ user in your own words; quote only what the user needs).
 
 `get_status()` gives the counts and the configured `payout_gate`;
 that value is neither a readiness gate nor the notification threshold.
-Notifications fire only when a finding reaches PoC-video PASS (PoC PASS
-and video-review PASS), once per finding+round, via the `discord-notify` tool.
+A finding is reported to the owner in the session only when it reaches
+PoC-video PASS (PoC PASS and video-review PASS), once per finding+round.
 
 ### Band and payout
 
