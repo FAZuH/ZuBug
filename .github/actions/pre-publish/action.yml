@@ -2,7 +2,7 @@
 # release commit and before anything is pushed: a failure here publishes no
 # commit, tag or GitHub release.
 name: Pre-publish
-description: Build, test and push the zubug-serve, zubug-board, zubug-proxy, zubug-huntbrowser, zubug-huntbrowser-relay, zubug-egress-proxy and zubug-login-browser images
+description: Build, test and push the zubug-serve, zubug-board and zubug-proxy images
 
 inputs:
   tag:
@@ -169,7 +169,7 @@ runs:
         echo "smoke passed"
 
     # The compose test runs on the images that are about to be pushed.
-    - name: Build board, proxy, huntbrowser, huntbrowser-relay, egress-proxy and login-browser images and test all
+    - name: Build board and proxy images and test all
       id: board
       env:
         VERSION: ${{ steps.verify.outputs.version }}
@@ -183,25 +183,9 @@ runs:
         PROXY_IMAGE="ghcr.io/fazuh/zubug-proxy:$VERSION"
         docker build --platform linux/amd64 -t "$PROXY_IMAGE" deploy/zb-serve/proxy
         docker tag "$PROXY_IMAGE" "zb-proxy:$VERSION"
-        HUNTBROWSER_IMAGE="ghcr.io/fazuh/zubug-huntbrowser:$VERSION"
-        docker build --platform linux/amd64 -t "$HUNTBROWSER_IMAGE" deploy/zb-serve/huntbrowser
-        docker tag "$HUNTBROWSER_IMAGE" "zb-huntbrowser:$VERSION"
-        HUNTBROWSER_RELAY_IMAGE="ghcr.io/fazuh/zubug-huntbrowser-relay:$VERSION"
-        docker build --platform linux/amd64 -t "$HUNTBROWSER_RELAY_IMAGE" deploy/zb-serve/huntbrowser-relay
-        docker tag "$HUNTBROWSER_RELAY_IMAGE" "zb-huntbrowser-relay:$VERSION"
-        EGRESS_PROXY_IMAGE="ghcr.io/fazuh/zubug-egress-proxy:$VERSION"
-        docker build --platform linux/amd64 -t "$EGRESS_PROXY_IMAGE" deploy/zb-serve/egress-proxy
-        docker tag "$EGRESS_PROXY_IMAGE" "zb-egress-proxy:$VERSION"
-        LOGIN_BROWSER_IMAGE="ghcr.io/fazuh/zubug-login-browser:$VERSION"
-        docker build --platform linux/amd64 -t "$LOGIN_BROWSER_IMAGE" deploy/zb-serve/login-browser
-        docker tag "$LOGIN_BROWSER_IMAGE" "zb-login-browser:$VERSION"
         ZB_SERVE_IMAGE_TAG="$VERSION" deploy/zb-serve/test-compose-up.sh
         echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
         echo "proxy_image=$PROXY_IMAGE" >> "$GITHUB_OUTPUT"
-        echo "huntbrowser_image=$HUNTBROWSER_IMAGE" >> "$GITHUB_OUTPUT"
-        echo "huntbrowser_relay_image=$HUNTBROWSER_RELAY_IMAGE" >> "$GITHUB_OUTPUT"
-        echo "egress_proxy_image=$EGRESS_PROXY_IMAGE" >> "$GITHUB_OUTPUT"
-        echo "login_browser_image=$LOGIN_BROWSER_IMAGE" >> "$GITHUB_OUTPUT"
 
     - name: Log in to GHCR
       uses: docker/login-action@v3
@@ -216,10 +200,6 @@ runs:
         IMAGE: ${{ steps.verify.outputs.image }}
         BOARD_IMAGE: ${{ steps.board.outputs.image }}
         PROXY_IMAGE: ${{ steps.board.outputs.proxy_image }}
-        HUNTBROWSER_IMAGE: ${{ steps.board.outputs.huntbrowser_image }}
-        HUNTBROWSER_RELAY_IMAGE: ${{ steps.board.outputs.huntbrowser_relay_image }}
-        EGRESS_PROXY_IMAGE: ${{ steps.board.outputs.egress_proxy_image }}
-        LOGIN_BROWSER_IMAGE: ${{ steps.board.outputs.login_browser_image }}
       shell: bash
       run: |
         set -euo pipefail
@@ -266,38 +246,6 @@ runs:
         fi
         echo "proxy_digest=$PROXY_DIGEST" >> "$GITHUB_OUTPUT"
         echo "pushed $PROXY_IMAGE digest=$PROXY_DIGEST"
-        push_image "$HUNTBROWSER_IMAGE"
-        HUNTBROWSER_DIGEST="$(docker buildx imagetools inspect "$HUNTBROWSER_IMAGE" --format '{{.Manifest.Digest}}')"
-        if ! [[ "$HUNTBROWSER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-          echo "::error::unexpected image digest: '$HUNTBROWSER_DIGEST'"
-          exit 1
-        fi
-        echo "huntbrowser_digest=$HUNTBROWSER_DIGEST" >> "$GITHUB_OUTPUT"
-        echo "pushed $HUNTBROWSER_IMAGE digest=$HUNTBROWSER_DIGEST"
-        push_image "$HUNTBROWSER_RELAY_IMAGE"
-        HUNTBROWSER_RELAY_DIGEST="$(docker buildx imagetools inspect "$HUNTBROWSER_RELAY_IMAGE" --format '{{.Manifest.Digest}}')"
-        if ! [[ "$HUNTBROWSER_RELAY_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-          echo "::error::unexpected image digest: '$HUNTBROWSER_RELAY_DIGEST'"
-          exit 1
-        fi
-        echo "huntbrowser_relay_digest=$HUNTBROWSER_RELAY_DIGEST" >> "$GITHUB_OUTPUT"
-        echo "pushed $HUNTBROWSER_RELAY_IMAGE digest=$HUNTBROWSER_RELAY_DIGEST"
-        push_image "$EGRESS_PROXY_IMAGE"
-        EGRESS_PROXY_DIGEST="$(docker buildx imagetools inspect "$EGRESS_PROXY_IMAGE" --format '{{.Manifest.Digest}}')"
-        if ! [[ "$EGRESS_PROXY_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-          echo "::error::unexpected image digest: '$EGRESS_PROXY_DIGEST'"
-          exit 1
-        fi
-        echo "egress_proxy_digest=$EGRESS_PROXY_DIGEST" >> "$GITHUB_OUTPUT"
-        echo "pushed $EGRESS_PROXY_IMAGE digest=$EGRESS_PROXY_DIGEST"
-        push_image "$LOGIN_BROWSER_IMAGE"
-        LOGIN_BROWSER_DIGEST="$(docker buildx imagetools inspect "$LOGIN_BROWSER_IMAGE" --format '{{.Manifest.Digest}}')"
-        if ! [[ "$LOGIN_BROWSER_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-          echo "::error::unexpected image digest: '$LOGIN_BROWSER_DIGEST'"
-          exit 1
-        fi
-        echo "login_browser_digest=$LOGIN_BROWSER_DIGEST" >> "$GITHUB_OUTPUT"
-        echo "pushed $LOGIN_BROWSER_IMAGE digest=$LOGIN_BROWSER_DIGEST"
 
     - name: Job summary
       env:
@@ -311,14 +259,6 @@ runs:
         BOARD_DIGEST: ${{ steps.push.outputs.board_digest }}
         PROXY_IMAGE: ${{ steps.board.outputs.proxy_image }}
         PROXY_DIGEST: ${{ steps.push.outputs.proxy_digest }}
-        HUNTBROWSER_IMAGE: ${{ steps.board.outputs.huntbrowser_image }}
-        HUNTBROWSER_DIGEST: ${{ steps.push.outputs.huntbrowser_digest }}
-        HUNTBROWSER_RELAY_IMAGE: ${{ steps.board.outputs.huntbrowser_relay_image }}
-        HUNTBROWSER_RELAY_DIGEST: ${{ steps.push.outputs.huntbrowser_relay_digest }}
-        EGRESS_PROXY_IMAGE: ${{ steps.board.outputs.egress_proxy_image }}
-        EGRESS_PROXY_DIGEST: ${{ steps.push.outputs.egress_proxy_digest }}
-        LOGIN_BROWSER_IMAGE: ${{ steps.board.outputs.login_browser_image }}
-        LOGIN_BROWSER_DIGEST: ${{ steps.push.outputs.login_browser_digest }}
       shell: bash
       run: |
         {
@@ -333,12 +273,4 @@ runs:
           echo "- Board digest: \`$BOARD_DIGEST\`"
           echo "- Proxy image: \`$PROXY_IMAGE\`"
           echo "- Proxy digest: \`$PROXY_DIGEST\`"
-          echo "- Huntbrowser image: \`$HUNTBROWSER_IMAGE\`"
-          echo "- Huntbrowser digest: \`$HUNTBROWSER_DIGEST\`"
-          echo "- Huntbrowser relay image: \`$HUNTBROWSER_RELAY_IMAGE\`"
-          echo "- Huntbrowser relay digest: \`$HUNTBROWSER_RELAY_DIGEST\`"
-          echo "- Egress proxy image: \`$EGRESS_PROXY_IMAGE\`"
-          echo "- Egress proxy digest: \`$EGRESS_PROXY_DIGEST\`"
-          echo "- Login browser image: \`$LOGIN_BROWSER_IMAGE\`"
-          echo "- Login browser digest: \`$LOGIN_BROWSER_DIGEST\`"
         } >> "$GITHUB_STEP_SUMMARY"

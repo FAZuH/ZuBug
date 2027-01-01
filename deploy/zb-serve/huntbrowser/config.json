@@ -1,7 +1,0 @@
-{
-  "browser": {
-    "launchOptions": {
-      "args": ["--disable-quic", "--disable-dev-shm-usage"]
-    }
-  }
-}

@@ -210,15 +210,6 @@ cmd_ci_web() {
             npm ci
             node --test
         )
-        (
-            cd deploy/zb-serve/egress-proxy
-            node --test
-        )
-        (
-            cd deploy/zb-serve/huntbrowser-relay
-            npm ci
-            node --test
-        )
         # The ZuBug plugin has no dependencies: bun alone runs its suites.
         (
             cd configs/plugins/zubug
@@ -344,10 +335,6 @@ PYEOF
         )
         docker build -t zb-board:ci deploy/zb-serve/board
         docker build -t zb-proxy:ci deploy/zb-serve/proxy
-        docker build -t zb-huntbrowser:ci deploy/zb-serve/huntbrowser
-        docker build -t zb-huntbrowser-relay:ci deploy/zb-serve/huntbrowser-relay
-        docker build -t zb-egress-proxy:ci deploy/zb-serve/egress-proxy
-        docker build -t zb-login-browser:ci deploy/zb-serve/login-browser
         ZB_SERVE_IMAGE_TAG=ci deploy/zb-serve/test-compose-up.sh
     )
     scs "Docker build and smoke tests completed"
