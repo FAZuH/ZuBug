@@ -41,3 +41,4 @@ Preconditions:
 - The probe drives the server directly on its Unix socket. It does not start Docker, Compose, the proxy or a `zb serve` store, and does not open `/board/` in a browser; those surfaces are not verified by this probe.
 - The tests are checked by name as `server.test.mjs` and `block-expiry.test.mjs` and run in separate explicit `node --test` calls, each required to report at least one pass. Node 22 can exit 0 with zero tests (and ignores a missing side argument when other files run), so exit code alone is not proof; a missing file, a renamed test file or an empty suite fails the probe.
 - `BOARD_CLOCK_FILE` is a test-only hook; inherited values are unset for the probe's children, so the server uses the real clock.
+- `./dev.sh ci-web` runs the board tests on the `PATH` Node, not the pinned Node 22; a local pass there does not replace `board-probe` on Node 22.
