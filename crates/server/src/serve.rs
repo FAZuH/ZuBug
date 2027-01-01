@@ -1188,7 +1188,6 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         method,
         &segments,
         &query,
-        &request.body,
     );
     let _ = httpd::write_response(stream, &response);
 }

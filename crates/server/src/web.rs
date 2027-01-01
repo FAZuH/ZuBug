@@ -2744,7 +2744,6 @@ pub fn dispatch_api(
     method: &str,
     segments: &[String],
     query: &QueryMap,
-    body: &[u8],
 ) -> httpd::Response {
     let seg: Vec<&str> = segments.iter().map(|s| s.as_str()).collect();
     let known = matches!(
