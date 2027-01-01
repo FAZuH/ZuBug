@@ -471,6 +471,14 @@ This version removes the hosted browser services and OptMem. After upgrading,
 `login-profile` volume, if you had one, stays on the host until you remove it
 with `docker volume rm`.
 
+This version also moves the store to schema 11. The first `zb init` (or store
+bootstrap) archives the old store to `/data/store.db.archive-v10-<UTC
+stamp>.db` (mode `0600`, never overwritten, a counter suffix if the name is
+taken) before dropping the campaign, presence and agent-event tables, but only
+when one of those tables holds rows; an empty store archives nothing. A failed
+archive fails the migration and drops nothing. Read the archive with `sqlite3`
+inside `zb-serve` or copy it out of the `data` volume.
+
 ## Rollback
 
 To go back to a version without the board, run
@@ -487,6 +495,14 @@ binary accepts the current admin password and has no reviewer sessions. The
 `assignments` table stays in `auth.db` and is ignored by the old binary. It may
 also have created the web snapshot under the web state dir, which the old
 binary ignores.
+
+The previous binary refuses a schema 11 store: `zb init` fails with `store
+schema version 11 is newer than this zb supports (10); update zb`, and
+`zb doctor` reports the schema as newer than it supports. To roll back to it,
+stop the server and restore the pre-migration archive
+(`/data/store.db.archive-v10-*.db`) over `/data/store.db` (and remove
+`store.db-wal`/`store.db-shm`), or restore a backup, before starting the old
+binary.
 
 ## Contract
 

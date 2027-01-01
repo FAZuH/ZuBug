@@ -38,7 +38,7 @@ fn make_repo(t: &T) -> PathBuf {
         &repo.join("configs/AGENTS.md"),
         "data={{ZUBUG_DATA}} cache={{ZUBUG_CACHE}} ws={{ZUBUG_WORKSPACE}}\n",
     );
-    t.write_text(&repo.join("configs/plugins/discord-notify.ts"), "plugin\n");
+    t.write_text(&repo.join("configs/plugins/demo.ts"), "plugin\n");
     t.write_text(&repo.join("configs/skills/zubug-data/SKILL.md"), "data\n");
     t.write_text(
         &repo.join("configs/skills/poc-video-production/SKILL.md"),

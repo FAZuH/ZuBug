@@ -231,7 +231,6 @@ fn test_install_sh_without_skip_registers_workspace_project_config_only() {
         &[workspace.to_str().unwrap()],
         &[
             ("ZB_SKIP_MCP_CONNECT", ""),
-            ("ZB_SKIP_DISCORD_SECRETS", "1"),
             ("PATH", &path_var),
             ("XDG_CONFIG_HOME", &sentinel_xdg.display().to_string()),
             ("OPENCODE_CONFIG_DIR", &sentinel_oc.display().to_string()),
@@ -240,7 +239,7 @@ fn test_install_sh_without_skip_registers_workspace_project_config_only() {
     assert_eq!(code, 0, "{} {}", out, err);
     assert!(
         out.contains("zb MCP server registered"),
-        "step 6 must actually run mcp connect: {}",
+        "step 5 must actually run mcp connect: {}",
         out
     );
     let project = workspace.join(".opencode/opencode.json");
@@ -279,31 +278,6 @@ fn test_install_sh_without_skip_registers_workspace_project_config_only() {
         !sentinel_oc.exists(),
         "OPENCODE_CONFIG_DIR sentinel must never be created"
     );
-}
-
-#[test]
-fn test_install_sh_scaffolds_discord_secrets_readme_once() {
-    let mut t = T::new();
-    let repo = t.make_repo();
-    let workspace = t.tmp.join("ws");
-    t.install_ok(&repo, &[workspace.to_str().unwrap()]);
-    let dir = t.home.join(".config/zubug/secrets/discord");
-    let readme = dir.join("README.md");
-    assert!(
-        readme.is_file(),
-        "README scaffolded at {}",
-        readme.display()
-    );
-    let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700, "secrets dir must be 0700");
-    let text = fs::read_to_string(&readme).unwrap();
-    assert!(text.contains("notify.key"), "{}", text);
-    assert!(text.contains("DISCORD_NOTIFY_SECRETS_FILE"), "{}", text);
-    // A reinstall never overwrites the user's edits.
-    t.write_text(&readme, "mine\n");
-    t.commit_config_change(&repo);
-    t.install_ok(&repo, &[]);
-    assert_eq!(fs::read_to_string(&readme).unwrap(), "mine\n");
 }
 
 #[test]
@@ -537,7 +511,7 @@ fn test_init_rollback_across_plugins_boundary_removes_link() {
     let repo = t.make_repo();
     let workspace = t.tmp.join("ws");
     let plugins_dir = repo.join("configs/plugins");
-    fs::remove_file(plugins_dir.join("discord-notify.ts")).unwrap();
+    fs::remove_file(plugins_dir.join("demo.ts")).unwrap();
     fs::remove_dir(&plugins_dir).unwrap();
     run_git(&repo, &["add", "-A"]);
     run_git(
@@ -554,7 +528,7 @@ fn test_init_rollback_across_plugins_boundary_removes_link() {
     );
     t.install_ok(&repo, &[workspace.to_str().unwrap()]);
     fs::create_dir_all(&plugins_dir).unwrap();
-    t.write_text(&plugins_dir.join("discord-notify.ts"), "plugin\n");
+    t.write_text(&plugins_dir.join("demo.ts"), "plugin\n");
     t.install_ok(&repo, &["--allow-dirty"]);
     let plugins_link = workspace.join(".opencode/plugins");
     assert!(plugins_link
@@ -624,7 +598,7 @@ fn test_workspace_check_catches_missing_plugins_link_and_reinstall_restores_it()
     assert_eq!(code, 1, "{}", out);
     assert!(out.contains("plugins: missing or not a symlink"), "{}", out);
     f.t.write_text(
-        &f.repo.join("configs/plugins/discord-notify.ts"),
+        &f.repo.join("configs/plugins/demo.ts"),
         "plugin v2\n",
     );
     f.t.install_ok(&f.repo, &["--allow-dirty"]);

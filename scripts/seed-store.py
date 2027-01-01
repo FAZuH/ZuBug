@@ -69,7 +69,6 @@ SCALES = {
         "hunts": 5,
         "findings": 13,
         "ledger": 4,
-        "agents": 2,
     },
     "small": {
         "platforms": 3,
@@ -78,7 +77,6 @@ SCALES = {
         "hunts": 8,
         "findings": 26,
         "ledger": 7,
-        "agents": 3,
     },
     "large": {
         "platforms": 3,
@@ -87,7 +85,6 @@ SCALES = {
         "hunts": 16,
         "findings": 60,
         "ledger": 14,
-        "agents": 4,
     },
 }
 
@@ -731,20 +728,6 @@ def seed(scale: str, root: Path) -> dict:
             )
         zb.mcp("add_ledger_entry", ledger_args)
 
-    # ---- agent presence ----
-    for n in range(cfg["agents"]):
-        state = ["idle", "busy", "paused"][n % 3]
-        zb.mcp(
-            "report_presence",
-            {
-                "agent": f"seed-agent-{chr(ord('a') + n)}",
-                "machine": f"seedbox-{n + 1}",
-                "session": f"seed-session-{n + 1}",
-                "project": "synthetic-demo",
-                "state": state,
-            },
-        )
-
     # ---- gate checks: a subset must pass, a non-open program must block ----
     gate_pass = 0
     gate_blocked = 0
@@ -798,7 +781,6 @@ def db_counts(root: Path) -> dict:
         out: dict = {}
         for table in ("platforms", "vendors", "programs", "hunts", "findings", "events", "ledger"):
             out[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-        out["agent_presence"] = conn.execute("SELECT COUNT(*) FROM agent_presence").fetchone()[0]
         out["programs_by_state"] = dict(
             conn.execute(
                 "SELECT json_extract(data,'$.state'), COUNT(*) FROM programs GROUP BY 1 ORDER BY 1"
@@ -837,7 +819,7 @@ def summarize(root: Path, state: dict) -> None:
     print(f"scale: {cfg}")
     print(
         "platforms: {platforms}  vendors: {vendors}  programs: {programs}  "
-        "hunts: {hunts}  findings: {findings}  ledger: {ledger}  agents: {agent_presence}".format(
+        "hunts: {hunts}  findings: {findings}  ledger: {ledger}".format(
             **counts
         )
     )

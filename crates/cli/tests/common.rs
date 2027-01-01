@@ -175,7 +175,6 @@ static CTR: AtomicU64 = AtomicU64::new(0);
 
 const ENV_SCRUB_EXACT: &[&str] = &[
     "TMPDIR",
-    "DISCORD_NOTIFY_SECRETS_FILE",
     "ZB_BUGCROWD_TOKEN_FILE",
     "ZB_BUGCROWD_API_TOKEN",
     "ZB_YESWEHACK_API_BASE",
@@ -183,9 +182,7 @@ const ENV_SCRUB_EXACT: &[&str] = &[
     "ZB_AGENT_ID",
     "ZB_BINARY_PATH",
     "ZB_SKIP_MCP_CONNECT",
-    "ZB_SKIP_DISCORD_SECRETS",
     "ZB_SKIP_WIKI_INIT",
-    "ZB_SKIP_BOOT_SERVICE",
     "ZB_LOGIN_BROWSER_CDP_URL",
     "ZB_LOGIN_BROWSER_HOSTS",
     "ZB_LOGIN_BROWSER_CAP_MS",
@@ -234,8 +231,6 @@ pub fn isolate_zb_env(cmd: &mut Command, home: &Path) {
         .env("ZUBUG_ADMIN_TOKEN_FILE", "")
         .env("ZUBUG_WEB_SECURE_COOKIE", "")
         .env("USER", "tester")
-        // Existing install tests never reach a real user systemd or service.
-        .env("ZB_SKIP_BOOT_SERVICE", "1")
         // Nothing listens here: no test reaches the real GitHub API.
         .env("ZB_GITHUB_API_BASE", "http://127.0.0.1:9")
         .env("ZB_HTTP_ALLOW_PRIVATE", "1")
@@ -775,7 +770,7 @@ impl T {
         self.write_text(&repo.join("configs/agents/hunter.md"), "hunter\n");
         self.write_text(&repo.join("configs/skills/demo/SKILL.md"), "demo\n");
         self.write_text(&repo.join("configs/commands/check.md"), "command\n");
-        self.write_text(&repo.join("configs/plugins/discord-notify.ts"), "plugin\n");
+        self.write_text(&repo.join("configs/plugins/demo.ts"), "plugin\n");
         fs::copy(repo_root().join("install.sh"), repo.join("install.sh")).unwrap();
         run_git(&repo, &["init", "-q"]);
         run_git(&repo, &["add", "-A"]);

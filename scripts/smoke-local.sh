@@ -225,8 +225,6 @@ findings="$(get_json findings /api/findings "$COOKIE")"
 assert_gt0 "$findings" total "findings list"
 hunts="$(get_json hunts /api/hunts "$COOKIE")"
 assert_gt0 "$hunts" total "hunts list"
-agents="$(get_json agents /api/agents "$COOKIE")"
-assert_gt0 "$agents" count "agents presence"
 
 # ---- filter spot-checks: a matching value and an empty value each ----
 platform="$(jget "$programs" "programs.0.platform")"
