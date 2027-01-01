@@ -80,7 +80,7 @@ jobs:
             exit 1
           fi
           payload=$(jq -nc --arg content "Scheduled CI failed on $REPO at $SHA: $RUN_URL" '{content: $content}')
-          if ! curl -fsS -X POST -H 'Content-Type: application/json' --data-binary "$payload" "$WEBHOOK"; then
+          if ! curl -fsS --connect-timeout 10 --max-time 30 -X POST -H 'Content-Type: application/json' --data-binary "$payload" "$WEBHOOK"; then
             echo "::error::Failed to post scheduled CI failure to Discord"
             exit 1
           fi
