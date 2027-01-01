@@ -2,32 +2,28 @@
 import { errorMessage, nameOf, type InboxItem } from "../../lib/board.js"
 import { RUN_EVENTS, systemClock, type Clock, type Host, type Notification } from "../../lib/host.js"
 import type { SessionState } from "../../lib/state.js"
-import { postMessage } from "../../lib/tasks.js"
 import { RUNTIME_VERSION, startWatcher, type Watcher } from "../../lib/watcher.js"
 import { discoverConnection } from "../config.js"
-import { MAX_WAKES } from "../events.js"
 import { machineName } from "../identity.js"
 import { asRecord } from "../json.js"
 import { McpClient, type FetchLike } from "../mcp.js"
 import type { PluginContextLike } from "../server.js"
 import { zbToolName } from "../zb-tool.js"
-import { releaseOnly } from "./actions.js"
 import { moreNotices, type CheckContext } from "./checks.js"
-import { openFront, pausedNames, programState, type FrontSession } from "./front.js"
+import { openFront, programState, type FrontSession } from "./front.js"
 import { createClaimHooks } from "./late.js"
-import { releasedChange, writeLabels } from "./labels.js"
 import { startDoorbell, type Doorbell, type DoorbellSeams } from "./doorbell.js"
 import { explain } from "./errors.js"
 import { boardName } from "./names.js"
-import { createPrograms, involved, programChannel, validProgram } from "./program.js"
+import { createPrograms, programChannel } from "./program.js"
 import { isRunOut, POLL_INTERVAL_MS, RETRY_MS, SOURCE, wording } from "./settings.js"
-import { isReviewAssistant, label, listTasks, readTask } from "./tasks.js"
+import { isReviewAssistant, label } from "./tasks.js"
 import { DEFAULT_TIMES, parseTimes, TIMES_REFRESH_MS, type BoardTimes } from "./times.js"
-import { clearTie, endTie, releaseReservation, reservePending, storeTie, type TieContext } from "./ties.js"
+import { clearTie, releaseReservation, reservePending, storeTie, type TieContext } from "./ties.js"
 import { addTools } from "./tools.js"
 
-/** Campaign wakes in a row without work before a session is no longer woken. */
-const MAX_IDLE_WAKES = 3
+/** Wakes without a new prompt before a session stops being woken. */
+const MAX_WAKES = 10
 
 /** Test seams, under the plugin option `_board`. */
 export interface BoardSeams {
@@ -39,28 +35,12 @@ export interface BoardSeams {
 
 export interface BoardOptions {
   projectDir: string
-  /** Gives the session its presence identity under its board name. */
+  /** Gives the session its identity under its board name. */
   bind: (sessionID: string) => Promise<unknown>
   seams?: BoardSeams
   mcpFetch?: FetchLike
   log: (error: unknown) => void
-  /** Set on a machine that takes campaign work. */
-  campaignLabel?: CampaignLabel
-  /** The current campaign's programs, for a campaign root session. */
-  campaignPrograms?: (sessionID: string) => Promise<string[] | undefined>
-  /** Whether a campaign session's machine has a free subagent slot. */
-  hasSlot?: (sessionID: string) => Promise<boolean>
-  /** Whether a campaign session may be woken (not stopped or suspended). */
-  mayWake?: (sessionID: string) => Promise<boolean>
-  /** Whether a session is waiting for an operator answer (campaign requests). */
-  isWaiting?: (sessionID: string) => Promise<boolean>
 }
-
-/**
- * The label a campaign session's tasks carry, `undefined` for a session outside
- * any campaign. An empty key matches no task.
- */
-export type CampaignLabel = (sessionID: string) => Promise<{ key: string; value: string } | undefined>
 
 export type Board = NonNullable<Awaited<ReturnType<typeof startBoard>>>
 
@@ -160,11 +140,9 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       ...(facts ? { agent: facts.agent ?? "" } : {}),
       ...(facts?.parentID ? { parent: facts.parentID } : {}),
       wakes: 0,
-      idleWakes: 0,
       lastRun: now(),
       waits: [],
       announced: [],
-      held: [],
       stash: [],
       ...programState(),
     })
@@ -197,27 +175,10 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     return items.some((item) => item.thread === threadID && Number(item.last.id) >= Number(reply))
   }
 
-  const paused = async (sessionID: string): Promise<boolean> => {
-    const session = front.sessions[await route(sessionID)]
-    return session !== undefined && pausedNames().has(session.name)
-  }
-
-  /** Whether a session may be resumed: campaign sessions stop after 3 wakes without work. */
+  /** Whether a session may be resumed: it stops after 10 wakes without a new prompt. */
   const mayWake = async (sessionID: string): Promise<boolean> => {
-    if (options.mayWake && !(await options.mayWake(sessionID).catch(() => true))) return false
     const session = await create(sessionID)
-    const campaign = (await options.campaignLabel?.(sessionID).catch(() => undefined)) !== undefined
-    return campaign ? (session.idleWakes ?? 0) < MAX_IDLE_WAKES : session.wakes < MAX_WAKES
-  }
-
-  /** Work in a campaign session resets its consecutive wake count. */
-  const worked = async (sessionID: string): Promise<void> => {
-    const session = front.sessions[sessionID]
-    if (!session) return
-    if ((session.idleWakes ?? 0) === 0 && session.idleWakesAt === undefined) return
-    session.idleWakes = 0
-    delete session.idleWakesAt
-    await save()
+    return session.wakes < MAX_WAKES
   }
 
   const deliver = async (sessionID: string, notification: Notification): Promise<void> => {
@@ -237,11 +198,6 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     const warning = notification.metadata.warning === true
     // A subagent's claim warning stays with it; its parent hears only when the claim expires.
     if (warning && source?.parent !== undefined) {
-      if (await paused(sessionID)) {
-        source.held.push(notification)
-        await save()
-        return
-      }
       await ctx.session.synthetic({
         sessionID,
         description: notification.description,
@@ -256,19 +212,13 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     // News a parent wrote itself, seen through its stopped subagent's inbox.
     if (target !== sessionID && notification.metadata.peer === session?.name) return
     if (target !== sessionID && (await reached(session, target, notification.metadata).catch(() => false))) return
-    if (source && !warning && session && pausedNames().has(session.name)) {
-      source.held.push(notification)
-      await save()
-      return
-    }
     // Not busy means `route` went up to a main session.
     const ask = notification.metadata.ask === true && isReviewAssistant(session ?? {})
-    const campaign = (await options.campaignLabel?.(target).catch(() => undefined)) !== undefined
     const allowed = await mayWake(target)
     const resume =
       !watcher.isBusy(target) &&
       !isRunOut(notification.description) &&
-      (ask || (campaign ? (session?.idleWakes ?? 0) < MAX_IDLE_WAKES : (session?.wakes ?? 0) < MAX_WAKES)) &&
+      (ask || (session?.wakes ?? 0) < MAX_WAKES) &&
       allowed
     await ctx.session.synthetic({
       sessionID: target,
@@ -284,10 +234,6 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       // A parent that never used the board still has a budget.
       const woke = await create(target)
       woke.wakes += 1
-      if (campaign) {
-        woke.idleWakes = (woke.idleWakes ?? 0) + 1
-        if (woke.idleWakes >= MAX_IDLE_WAKES && woke.idleWakesAt === undefined) woke.idleWakesAt = now()
-      }
       await save()
     }
   }
@@ -318,7 +264,6 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     watcher: () => watcher,
     now,
     log: options.log,
-    ...(options.campaignPrograms ? { campaignPrograms: options.campaignPrograms } : {}),
   })
   let doorbell: Doorbell | undefined
   const checks: CheckContext = {
@@ -330,13 +275,9 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     now,
     times: () => refreshTimes(),
     machine,
-    paused,
     deliver,
     log: options.log,
     sessionsChanged: () => doorbell?.check(),
-    ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
-    ...(options.hasSlot ? { hasSlot: options.hasSlot } : {}),
-    ...(options.isWaiting ? { isWaiting: options.isWaiting } : {}),
   }
 
   const hooks = createClaimHooks({ client: () => watcher.client, machine, now })
@@ -415,7 +356,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     const cached = front.hunts.get(reference)
     if (cached) return cached
     const { url: endpoint, tokenSource } = connect()
-    // The presence client is limited to its toolset, which has no `get_record`.
+    // The board client is limited to its toolset, which has no `get_record`.
     const zb = new McpClient(endpoint!, secret, options.mcpFetch, undefined, tokenSource === "zb login")
     const record = asRecord(await zb.callTool("get_record", { kind: "hunt", ref: reference }))
     const { id, date, program } = record ?? {}
@@ -444,9 +385,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
     hooks,
     programs,
     log: options.log,
-    ...(options.campaignLabel ? { campaignLabel: options.campaignLabel } : {}),
     synthetic: (input) => ctx.session.synthetic(input),
-    worked,
     // To cut it out of errors, so this one never throws.
     token: () => connect().token,
   }).catch((error: unknown) => {
@@ -484,7 +423,6 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
   const subagentBefore = await ctx.tool.hook?.("execute.before", async (event) => {
     if (event.tool !== "subagent") return
     reservePending(front, event.sessionID, event.input, event.id ?? "")
-    await worked(event.sessionID)
   })
   const subagentAfter = await ctx.tool.hook?.("execute.after", async (event) => {
     if (event.tool !== "subagent") return
@@ -526,6 +464,7 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
         if (typeof sessionID !== "string") continue
         const session = front.sessions[sessionID]
         if (!session) continue
+        session.lastRun = now()
         if (event.type === "session.execution.started") {
           session.ended = false
           continue
@@ -587,179 +526,14 @@ export async function startBoard(ctx: PluginContextLike, options: BoardOptions) 
       const session = front.sessions[sessionID]
       if (!session) return
       session.wakes = 0
-      session.idleWakes = 0
-      delete session.idleWakesAt
       programs.prompted(session)
       session.lastRun = now()
       void save()
-    },
-    /** Whether a session may be resumed now. */
-    mayWake,
-    /** Consecutive wakes without work, and when the limit was reached. */
-    async idleWakes(sessionID: string): Promise<{ count: number; at?: number }> {
-      const session = await create(sessionID)
-      return {
-        count: session.idleWakes ?? 0,
-        ...(session.idleWakesAt !== undefined ? { at: session.idleWakesAt } : {}),
-      }
-    },
-    /** Records a campaign wake that resumed the session. */
-    async recordWake(sessionID: string): Promise<void> {
-      const session = await create(sessionID)
-      session.wakes += 1
-      session.idleWakes = (session.idleWakes ?? 0) + 1
-      if (session.idleWakes >= MAX_IDLE_WAKES && session.idleWakesAt === undefined) session.idleWakesAt = now()
-      await save()
-    },
-    /** Work in a campaign session resets its consecutive wake count. */
-    worked,
-    /** Ready tasks of the session's campaign. */
-    async readyCount(sessionID: string): Promise<number> {
-      const wanted = await options.campaignLabel?.(sessionID)
-      if (!wanted || wanted.key === "") return 0
-      const name = (await create(sessionID)).name
-      const tasks = await listTasks(watcher.client, name, "ready", { [wanted.key]: wanted.value })
-      return tasks.length
     },
     ran(sessionID: string): void {
       const session = front.sessions[sessionID]
       if (session) session.lastRun = now()
     },
     stop,
-    /** Blocks a task for a needs-you request, labelled as the session's; returns the blocker's board name. */
-    async blockTask(sessionID: string, task: string, detail: string): Promise<string> {
-      const { session, entry } = await join(sessionID)
-      const tie = front.sessions[sessionID]?.claim
-      const parentID = tie && tie.task === task ? tie.parent : undefined
-      const parentEntry = parentID === undefined ? undefined : watcher.sessions[parentID]
-      if (parentEntry && parentID !== undefined) {
-        await watcher.tasks(parentEntry).block(task, detail)
-        await endTie(ties(), parentID, task)
-      } else {
-        await watcher.tasks(entry).block(task, detail)
-        await endTie(ties(), sessionID, task)
-      }
-      const warning = await writeLabels(watcher.client, entry.name, task, {
-        set: { "blocked-by": entry.name },
-        unset: ["block-ended"],
-      })
-      if (warning) options.log(new Error(warning))
-      const holderSession = parentEntry && parentID !== undefined ? front.sessions[parentID] : session
-      const holderEntry = parentEntry && parentID !== undefined ? parentEntry : entry
-      if (involved(session) && holderSession && involved(holderSession)) {
-        try {
-          await programs.sync(holderSession, holderEntry).catch((error: unknown) => {
-            options.log(new Error(`program channel: ${explain(error)}`))
-          })
-          const blocked = await readTask(watcher.client, holderEntry.name, task)
-          const program = label(blocked, "program")
-          if (validProgram(program))
-            await programs.announce(holderEntry.name, programChannel(program), `${programs.taskName(blocked)} blocked.`)
-        } catch (error) {
-          options.log(new Error(`program channel: ${explain(error)}`))
-        }
-      }
-      return entry.name
-    },
-    /** Extends or unblocks a task as whoever blocked it (or the given board name). */
-    async extendBlock(task: string, by?: string): Promise<boolean> {
-      const message = await readTask(watcher.client, "observer", task)
-      if (message.task?.state !== "blocked") return false
-      const blocked = label(message, "blocked-by")
-      const actor = by ?? (blocked && /^[\w.-]{1,64}$/.test(blocked) ? blocked : undefined) ?? nameOf(message.task?.by)
-      if (!actor) throw new Error(`#${task} has no known agent to act for`)
-      await watcher.client.post(actor, `/tasks/${task}/block-until`, {})
-      return true
-    },
-    async unblockTask(task: string, by?: string): Promise<void> {
-      const message = await readTask(watcher.client, "observer", task)
-      if (message.task?.state !== "blocked") return
-      const blocked = label(message, "blocked-by")
-      const actor = by ?? (blocked && /^[\w.-]{1,64}$/.test(blocked) ? blocked : undefined) ?? nameOf(message.task?.by)
-      if (!actor) throw new Error(`#${task} has no known agent to act for`)
-      await watcher.client.post(actor, `/tasks/${task}/unblock`, {})
-    },
-    async postTask(task: string, by: string | undefined, text: string): Promise<void> {
-      if (!text.trim()) return
-      const message = await readTask(watcher.client, "observer", task)
-      const blocked = label(message, "blocked-by")
-      const actor = by ?? (blocked && /^[\w.-]{1,64}$/.test(blocked) ? blocked : undefined) ?? nameOf(message.task?.by)
-      if (!actor) throw new Error(`#${task} has no known agent to act for`)
-      await postMessage(watcher.client, actor, { re: task }, text)
-    },
-    /** Gives up the claims a session holds, for a campaign stop. */
-    async releaseClaims(sessionID: string, note: string): Promise<void> {
-      const entry = watcher.sessions[sessionID]
-      if (!entry) return
-      const session = front.sessions[sessionID]
-      const announceRelease = async (holderSession: FrontSession | undefined, holderEntry: SessionState, task: string): Promise<void> => {
-        if (!session || !involved(session) || !holderSession || !involved(holderSession)) return
-        try {
-          await programs.sync(holderSession, holderEntry).catch((error: unknown) => {
-            options.log(new Error(`program channel: ${explain(error)}`))
-          })
-          const released = await readTask(watcher.client, holderEntry.name, task)
-          const program = label(released, "program")
-          if (validProgram(program))
-            await programs.announce(holderEntry.name, programChannel(program), `${programs.taskName(released)} released.`)
-        } catch (error) {
-          options.log(new Error(`program channel: ${explain(error)}`))
-        }
-      }
-      for (const { task, lapsed } of [...entry.claims]) {
-        if (lapsed) continue
-        try {
-          await watcher.tasks(entry).release(task, note)
-        } catch (error) {
-          options.log(new Error(`release of #${task} failed: ${errorMessage(error)}`))
-          continue
-        }
-        await endTie(ties(), sessionID, task)
-        const warning = await writeLabels(watcher.client, entry.name, task, releasedChange(entry.name))
-        if (warning) options.log(new Error(warning))
-        await announceRelease(session, entry, task)
-      }
-      // A stopped subagent's claim is held by its parent: release that too.
-      const tie = front.sessions[sessionID]?.claim
-      if (!tie) return
-      const parentEntry = watcher.sessions[tie.parent]
-      const claim = parentEntry?.claims.find((one) => one.task === tie.task)
-      let released = false
-      if (parentEntry && claim && !claim.lapsed) {
-        try {
-          await watcher.tasks(parentEntry).release(tie.task, note)
-          const warning = await writeLabels(watcher.client, parentEntry.name, tie.task, releasedChange(parentEntry.name))
-          if (warning) options.log(new Error(warning))
-          released = true
-        } catch (error) {
-          options.log(new Error(`release of #${tie.task} failed: ${errorMessage(error)}`))
-        }
-      }
-      await endTie(ties(), tie.parent, tie.task)
-      if (released && parentEntry) await announceRelease(front.sessions[tie.parent], parentEntry, tie.task)
-    },
-    /** Reserves the pending claim a subagent call names, for a campaign slot. */
-    async reserveClaim(sessionID: string, input: unknown, callID: string): Promise<{ task: string; program?: string } | undefined> {
-      const pending = reservePending(front, sessionID, input, callID)
-      return pending ? { task: pending.task, ...(pending.program ? { program: pending.program } : {}) } : undefined
-    },
-    /** Drops a pending claim that never got a subagent, quietly. */
-    async releasePending(sessionID: string, task: string): Promise<void> {
-      const session = front.sessions[sessionID]
-      if (session?.pendingClaims) session.pendingClaims = session.pendingClaims.filter((one) => one.task !== task)
-      for (const [callID, reserved] of [...front.reservations]) if (reserved === task) front.reservations.delete(callID)
-      const entry = watcher.sessions[sessionID]
-      const claim = entry?.claims.find((one) => one.task === task)
-      if (entry && claim && !claim.lapsed) {
-        try {
-          await releaseOnly({ watcher, hooks }, entry, task)
-          const warning = await writeLabels(watcher.client, entry.name, task, releasedChange(entry.name))
-          if (warning) options.log(new Error(warning))
-        } catch (error) {
-          options.log(new Error(`release of #${task} failed: ${errorMessage(error)}`))
-        }
-      }
-      await save()
-    },
   }
 }

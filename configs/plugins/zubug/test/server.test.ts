@@ -11,13 +11,7 @@ test("setup registers its hooks and the whoami tool; cleanup disposes every regi
   const harness = await setupPlugin()
   expect(harness.tools.has("zubug_whoami")).toBe(true)
   await harness.stop()
-  expect(harness.disposed.sort()).toEqual([
-    "context",
-    "experimental.idle",
-    "prompt",
-    "tool",
-    "tool.execute.before",
-  ])
+  expect(harness.disposed.sort()).toEqual(["prompt", "tool"])
 })
 
 test("a prompt binds identity from ZB_AGENT_ID and whoami reports it", async () => {
@@ -63,11 +57,11 @@ test("identity is stable across a restart with the same storage", async () => {
   expect(whoami.metadata).toMatchObject({ agent: "hunter/one", project: repo })
 })
 
-test("state round-trips agent, project, cursor and wake count", async () => {
+test("state round-trips agent, project and last_active", async () => {
   const repo = scratchRepo()
   const storage = memoryStorage(
     new Map([
-      [STATE_KEY, { sessions: { ses_test_a: { agent: "hunter/one", project: repo, cursor: 42, wakes: 3 } } }],
+      [STATE_KEY, { sessions: { ses_test_a: { agent: "hunter/one", project: repo, last_active: 5 } } }],
     ]),
   )
   const harness = await setupPlugin({ storage, sessionDirectory: repo })
@@ -77,15 +71,10 @@ test("state round-trips agent, project, cursor and wake count", async () => {
 
   await harness.prompt("ses_test_a")
   const saved = storage.data.get(STATE_KEY) as
-    | {
-        sessions: Record<string, { agent: string; project: string; last_active: number }>
-        agents: Record<string, { cursor: number | null; wakes: number; notified: number[] }>
-      }
+    | { sessions: Record<string, { agent: string; project: string; last_active: number }> }
     | undefined
   expect(saved?.sessions.ses_test_a).toMatchObject({ agent: "hunter/one", project: repo })
-  expect(typeof saved?.sessions.ses_test_a.last_active).toBe("number")
-  // The prompt re-armed the agent's wake budget; the cursor survives it.
-  expect(saved?.agents["hunter/one"]).toEqual({ cursor: 42, wakes: 0, notified: [] })
+  expect(saved?.sessions.ses_test_a.last_active).toBeGreaterThan(5)
 })
 
 test("malformed stored sessions are dropped and the rest normalized", async () => {
@@ -96,7 +85,7 @@ test("malformed stored sessions are dropped and the rest normalized", async () =
         {
           sessions: {
             ses_bad: { agent: 42 },
-            ses_ok: { agent: "hunter/one", project: "/work/repo", cursor: "not-a-number", wakes: -2 },
+            ses_ok: { agent: "hunter/one", project: "/work/repo", last_active: "not-a-number" },
           },
         },
       ],

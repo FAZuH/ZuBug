@@ -3,7 +3,6 @@ import { boardWording, when, type Wording } from "../../lib/notices.js"
 
 export const SOURCE = "zubug"
 export const REVIEW_ASSISTANT = "review-assistant"
-export const COORDINATOR = "coordinator"
 export const REVIEW_ASK = "review-ask"
 export const LABEL = "ZuBug board"
 export const TAG = "zubug-board"
@@ -53,12 +52,6 @@ export const wording: Wording = {
   }),
 }
 
-/** A paused agent may not block or finish, so the warning offers neither. */
-export const pausedClaimEnding: Wording["claimEnding"] = (claim) => ({
-  description: `Claim on #${claim.task} is about to end`,
-  text: `You hold task #${claim.task} until ${when(claim.until)}. You are paused: renew or release it with zboard_task. After that another agent may take it.`,
-})
-
 /** The review assistant may not block, so its warning offers only what it can do. */
 export const assistantClaimEnding: Wording["claimEnding"] = (claim) => ({
   description: `Claim on #${claim.task} is about to end`,
@@ -71,9 +64,7 @@ export const childClaimEnding: Wording["claimEnding"] = (claim) => ({
   text: `You hold task #${claim.task} until ${when(claim.until)}. Renew it with zboard_task({"action":"renew","id":"${claim.task}","note":"..."}) while you work, or release it early with a handoff note. After that another agent may take it.`,
 })
 
-export const blockEnding = (id: string, until: string, paused: boolean) => ({
+export const blockEnding = (id: string, until: string) => ({
   description: `Block on #${id} is about to end`,
-  text: paused
-    ? `Task #${id} is blocked until ${when(until)}. You are paused: extend it with zboard_task({"action":"renew","id":"${id}"}), or do nothing: it reopens on its own.`
-    : `Task #${id} is blocked until ${when(until)}. Extend it with zboard_task({"action":"renew","id":"${id}"}), unblock it early with action unblock, or do nothing: it reopens on its own.`,
+  text: `Task #${id} is blocked until ${when(until)}. Extend it with zboard_task({"action":"renew","id":"${id}"}), unblock it early with action unblock, or do nothing: it reopens on its own.`,
 })

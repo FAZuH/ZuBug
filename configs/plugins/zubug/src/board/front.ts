@@ -1,7 +1,7 @@
 // What this front layer keeps about sessions, beside lib's own state. One copy
 // per process and server: lib polls with one instance, tools run in any.
 import type { Claim } from "../../lib/state.js"
-import type { Notification, Storage } from "../../lib/host.js"
+import type { Storage } from "../../lib/host.js"
 import type { Message } from "../../lib/board.js"
 import { asRecord } from "../json.js"
 import { parsePendingClaims, parseTie, type PendingClaim, type Tie } from "./ties.js"
@@ -28,17 +28,11 @@ export interface FrontSession {
   parent?: string
   /** Wakes since the last prompt. */
   wakes: number
-  /** Campaign wakes in a row without work since the last prompt or work. */
-  idleWakes?: number
-  /** When the idle wake count reached its limit, ms. */
-  idleWakesAt?: number
   /** When the session last ran or used a tool. */
   lastRun: number
   waits: Wait[]
   /** Ready tasks already named to a waiting session, as `<id>:<epoch>`. */
   announced: string[]
-  /** Notices a paused agent gets after it is resumed. */
-  held: Notification[]
   /** Ran-out claims of a session that left the watcher, for a late finish. */
   stash: Claim[]
   /** Program channels the session follows. */
@@ -105,12 +99,6 @@ export interface Front {
   reservations: Map<string, string>
 }
 
-/** Agents the operator paused, by name, across every instance in the process. */
-export function pausedNames(): Set<string> {
-  const realm = globalThis as { [key: symbol]: Set<string> | undefined }
-  return (realm[Symbol.for("zubug.paused.v1")] ??= new Set())
-}
-
 export const programState = () => ({
   following: [] as string[],
   news: [] as ProgramPost[],
@@ -138,11 +126,9 @@ function parse(raw: unknown, now: number): Record<string, FrontSession> {
       ...(typeof entry.agent === "string" ? { agent: entry.agent } : {}),
       ...(typeof entry.parent === "string" ? { parent: entry.parent } : {}),
       wakes: 0,
-      idleWakes: 0,
       lastRun,
       waits,
       announced: listOf<string>(entry.announced),
-      held: listOf<Notification>(entry.held),
       stash: listOf<Claim>(entry.stash),
       ...programState(),
       following: listOf<string>(entry.following),

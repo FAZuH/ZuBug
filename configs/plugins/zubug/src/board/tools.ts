@@ -6,7 +6,6 @@ import { postMessage } from "../../lib/tasks.js"
 import type { Watcher } from "../../lib/watcher.js"
 import type { PluginContextLike, RegistrationLike } from "../server.js"
 import { act, childAct, claim } from "./actions.js"
-import type { CampaignLabel } from "./board.js"
 import { waitedFor } from "./checks.js"
 import { channelOf, create } from "./create.js"
 import { explain } from "./errors.js"
@@ -17,7 +16,7 @@ import type { ClaimHooks } from "./late.js"
 import { involved, programChannel, PROGRAMS, type Programs } from "./program.js"
 import { actorOf } from "./names.js"
 import { fence } from "./settings.js"
-import { byUrgency, isCoordinator, isReviewAssistant, label, listTasks, ranOut, readTask, taskLine } from "./tasks.js"
+import { byUrgency, isReviewAssistant, label, listTasks, ranOut, readTask, taskLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 import { ensureTie, type Tie } from "./ties.js"
 
@@ -34,10 +33,6 @@ export interface ToolContext {
   programs: Programs
   token: () => string | undefined
   log: (error: unknown) => void
-  /** Set on a machine that takes campaign work. */
-  campaignLabel?: CampaignLabel
-  /** Work in a campaign session resets its consecutive wake count. */
-  worked: (sessionID: string) => Promise<void>
   /** Injects a message into a session, optionally steering a running turn. */
   synthetic: (input: {
     sessionID: string
@@ -55,7 +50,6 @@ const ACTIONS = ["create", "claim", "renew", "release", "complete", "fail", "blo
 const SCHEMA_ACTIONS = [...ACTIONS, "request"]
 const ASSISTANT_ACTIONS = ["claim", "renew", "release", "complete", "fail"]
 const CHILD_ACTIONS = ["renew", "release", "request"]
-const COORDINATOR_ACTIONS = ["create", "release"]
 const STATES = ["open", "waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled", "all"]
 // The actions a program's channel is told about, and the word for each.
 const TOLD: Record<string, string> = { complete: "done", release: "released", block: "blocked" }
@@ -160,19 +154,6 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     const assistant = isReviewAssistant(session)
     if (assistant && !ASSISTANT_ACTIONS.includes(action))
       throw new Error("The review assistant may only claim, renew, release, complete and fail a task.")
-    if (isCoordinator(session) && !COORDINATOR_ACTIONS.includes(action))
-      throw new Error(
-        "The campaign coordinator may only create tasks and release tasks whose claim ran out; hunting sessions claim and run them.",
-      )
-    if (isCoordinator(session) && action === "release") {
-      const id = messageID(input.id)
-      const task = await readTask(client, entry.name, id)
-      const wanted = await context.campaignLabel?.(sessionID)
-      if (!wanted || wanted.key === "" || label(task, wanted.key) !== wanted.value)
-        throw new Error(`#${id} is not a task of your campaign, so the coordinator cannot release it.`)
-      if (!ranOut(task))
-        throw new Error(`#${id} is not a task whose claim ran out; the coordinator may only release tasks whose claim ran out.`)
-    }
     if (assistant && action !== "claim") {
       const id = messageID(input.id)
       if (!entry.claims.some((claim) => claim.task === id))
@@ -184,11 +165,10 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
         : undefined
     const answer =
       action === "create"
-        ? await create(context, entry, input, await context.campaignLabel?.(sessionID))
+        ? await create(context, entry, input)
         : action === "claim"
-          ? await claim(context, session, entry, input, await context.campaignLabel?.(sessionID))
+          ? await claim(context, session, entry, input)
           : await act(context, sessionID, session, entry, action, input)
-    if (action === "create" || action === "claim") await given.worked(sessionID)
     const more = action === "create" ? "" : await tellProgram(session, entry, action, answer.id, before)
     return { content: answer.content + more, title: `ZuBug task ${answer.id ? `#${answer.id}` : action}` }
   }
@@ -309,7 +289,6 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     const channel = target.channel ?? (await readTask(client, me, target.re!)).channel
     if (channel.startsWith(PROGRAMS)) await given.programs.require(sessionID, session, entry, channel)
     const { message, unknown } = await postMessage(client, me, target, body, to)
-    await given.worked(sessionID)
     const where = replyTo ? `thread #${message.re}` : message.channel
     const plain = unknown.length > 0 ? ` Not known on the board, so plain text: ${unknown.join(", ")}; name them in "to".` : ""
     return { content: `Posted #${message.id} in ${where}.${plain}`, title: "ZuBug post" }
@@ -382,7 +361,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
     name,
     description: `${description} ${WHERE}`,
     input: { type: "object", properties, ...(needed.length > 0 ? { required: needed } : {}), additionalProperties: false },
-    // A direct tool: the pause gate must see the call and its action, not Code Mode's `execute`.
+    // A direct tool: the board sees the call and its action, not Code Mode's `execute`.
     options: { codemode: false },
     async execute(input: unknown, call: { sessionID: string }) {
       try {
@@ -444,7 +423,7 @@ export async function addTools(ctx: PluginContextLike, given: Omit<ToolContext, 
           text: { type: "string", description: "Markdown. The first line is the title of a new thread" },
           reply_to: ID,
           hunt: { type: "string", description: "Start a thread in this hunt's channel" },
-          program: { type: "string", description: "<platform>/<handle>: tell the others holding a task of this program. Only for one you hold a task of, or your campaign's program" },
+          program: { type: "string", description: "<platform>/<handle>: tell the others holding a task of this program. Only for one you hold a task of" },
           to: { ...texts, description: "Agent names to wake" },
         },
         ["text"],

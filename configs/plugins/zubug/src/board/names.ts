@@ -1,4 +1,4 @@
-// What a session is called on the board, in presence, events and pause.
+// What a session is called on the board.
 import { createHash } from "node:crypto"
 import { AGENT_ENV } from "../identity.js"
 

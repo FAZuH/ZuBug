@@ -99,8 +99,6 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
     /** Answer 404 for the ZuBug routes a server before step 5 did not have. */
     old: false,
     blockCalls: [] as Array<{ id: string; body: Record<string, unknown> }>,
-    /** Answers /plugin/*, as a `zb serve` with campaigns does. */
-    campaigns: undefined as ((request: globalThis.Request) => Promise<Response>) | undefined,
   }
   const aborted: string[] = []
   const server = Bun.serve({
@@ -111,8 +109,6 @@ export function startProxy(board: BoardServer, zb: FakeMcp = fakeZb()) {
     async fetch(request) {
       const url = new URL(request.url)
       request.signal.addEventListener("abort", () => aborted.push(url.pathname.replace("/board/api", "") + url.search), { once: true })
-      if (url.pathname.startsWith("/plugin/"))
-        return mode.campaigns ? mode.campaigns(request) : Response.json({ error: "not found" }, { status: 404 })
       if (url.pathname === "/mcp") {
         const headers = Object.fromEntries(request.headers)
         return zb.fetch(request.url, { method: "POST", headers, body: await request.text() }) as Promise<Response>
@@ -190,20 +186,13 @@ export interface AgentOptions {
   sessions?: HarnessOptions["sessions"]
   env?: Record<string, string | undefined>
   token?: string
-  events?: boolean
   /** Added to the plugin's clock, in ms. */
   skew?: { ms: number }
   storage?: HarnessOptions["storage"]
   project?: string
   failingTransform?: number
   sessionGetFails?: boolean
-  /** Pending permissions and question forms OpenCode already holds. */
-  permissions?: HarnessOptions["permissions"]
-  /** The machine takes campaign work; these are the plugin's `_campaign` seams. */
-  campaign?: Record<string, unknown>
-  /** The plugin's `_memory` test seams. */
-  memory?: Record<string, unknown>
-  /** Extra OpenCode context members, such as the agent domain. */
+  /** Extra OpenCode context members. */
   context?: Record<string, unknown>
   /** Runs inside session.get, to see or delay a lookup. */
   onSessionGet?: HarnessOptions["onSessionGet"]
@@ -222,27 +211,20 @@ export async function startPlugin(proxy: Proxy, options: AgentOptions = {}) {
     JSON.stringify({
       url: `${proxy.origin}/mcp`,
       token: options.token ?? TOKEN,
-      ...(options.campaign ? { campaigns: true } : {}),
     }),
   )
-  if (options.campaign) writeFileSync(join(project, ".zubug"), JSON.stringify({ role: "workspace" }))
   const sessions = options.sessions ?? new Map<string, { agent?: string; parentID?: string }>()
   const errors: string[] = []
   const plugin = await setupPlugin({
     sessionDirectory: project,
     sessions,
     storage: options.storage,
-    events: options.events,
     failingTransform: options.failingTransform,
     sessionGetFails: options.sessionGetFails,
     ...(options.onSessionGet ? { onSessionGet: options.onSessionGet } : {}),
-    ...(options.permissions ? { permissions: options.permissions } : {}),
     context: options.context,
     env: { HOSTNAME: "box-a", ...options.env },
-    ...(options.campaign ? { locationDirectory: project } : {}),
     options: {
-      ...(options.campaign ? { _campaign: options.campaign } : {}),
-      ...(options.memory ? { _memory: options.memory } : {}),
       _board: {
         pollMs: options.pollMs ?? 20,
         retryMs: 0,

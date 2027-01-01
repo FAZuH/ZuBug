@@ -1,23 +1,22 @@
 // What the plugin looks at in each round of lib's watcher: claims about to end,
-// left tasks, waited-for kinds, held notices, and who need not be watched.
+// left tasks, waited-for kinds, and who need not be watched.
 import { randomUUID } from "node:crypto"
 import { errorMessage, nameOf, type Message } from "../../lib/board.js"
+import type { Notification } from "../../lib/host.js"
 import type { SessionState } from "../../lib/state.js"
 import type { MoreNotice, Watcher } from "../../lib/watcher.js"
-import type { CampaignLabel } from "./board.js"
 import type { Programs } from "./program.js"
-import { pausedNames, type Front, type FrontSession, type Snapshot } from "./front.js"
+import type { Front, type FrontSession, type Snapshot } from "./front.js"
 import {
   assistantClaimEnding,
   blockEnding,
   childClaimEnding,
   fence,
   IDLE_BEFORE_LEAVE_MS,
-  pausedClaimEnding,
   UNTRUSTED,
   wording,
 } from "./settings.js"
-import { blockEnded, blockedKind, claimedBy, epochOf, isCoordinator, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
+import { blockEnded, blockedKind, claimedBy, epochOf, isOperatorAsk, isReviewAssistant, label, listTasks, ranOut, takeable, titleLine } from "./tasks.js"
 import type { BoardTimes } from "./times.js"
 import { endTie, isTied, prunePending, withClaimLock } from "./ties.js"
 
@@ -28,17 +27,9 @@ export interface CheckContext {
   now: () => number
   times: () => Promise<BoardTimes>
   machine: string
-  /** Whether a notice of this session would reach a paused agent. */
-  paused: (sessionID: string) => Promise<boolean>
-  deliver: (sessionID: string, held: FrontSession["held"][number]) => Promise<void>
+  deliver: (sessionID: string, held: Notification) => Promise<void>
   log: (error: unknown) => void
   programs: Programs
-  /** Set on a machine that takes campaign work. */
-  campaignLabel?: CampaignLabel
-  /** Whether a campaign session's machine has a free subagent slot. */
-  hasSlot?: (sessionID: string) => Promise<boolean>
-  /** Whether a session is waiting for an operator answer (campaign requests). */
-  isWaiting?: (sessionID: string) => Promise<boolean>
   /** Saves which agent the session is. */
   identify: (sessionID: string, session: FrontSession) => Promise<void>
   /** Tells the doorbell that the set of sessions changed. */
@@ -67,7 +58,6 @@ const leftKey = (task: Message): string => `left:${task.id}:${label(task, "claim
 
 function claimWarnings({ front, watcher, now }: CheckContext, sessionID: string, entry: SessionState, times: BoardTimes): MoreNotice[] {
   const session = front.sessions[sessionID]!
-  const paused = pausedNames().has(session.name)
   const warnBefore = times.claimWarnMinutes * 60_000
   const warnings: MoreNotice[] = []
   for (const claim of entry.claims) {
@@ -76,11 +66,7 @@ function claimWarnings({ front, watcher, now }: CheckContext, sessionID: string,
     if (claim.lapsed || left <= 0 || left >= Math.min(warnBefore, (claim.lease * 1000) / 3)) continue
     // A renewal changes `until`, so the new end is warned again.
     const key = `ending:${claim.task}:${claim.epoch}:${claim.until}`
-    const said = paused
-      ? pausedClaimEnding(claim)
-      : isReviewAssistant(session)
-        ? assistantClaimEnding(claim)
-        : wording.claimEnding(claim)
+    const said = isReviewAssistant(session) ? assistantClaimEnding(claim) : wording.claimEnding(claim)
     warnings.push({ key, ...said, metadata: { threadID: claim.task, warning: true } })
   }
   if (session.claim) {
@@ -113,8 +99,7 @@ async function renewTiedClaim(
   if (!claim || claim.lapsed) return
   const left = Date.parse(claim.until) - now()
   if (left <= 0) return
-  const waiting = await context.isWaiting?.(sessionID).catch(() => false)
-  if (!watcher().isBusy(sessionID) && !waiting) return
+  if (!watcher().isBusy(sessionID)) return
   if (left >= (claim.lease * 1000) / 2) return
   try {
     await withClaimLock(front, tie.task, () => watcher().tasks(parentEntry).renew(tie.task, claim.lease))
@@ -130,7 +115,6 @@ function blockWarnings(
   tasks: Message[],
   times: BoardTimes,
 ): MoreNotice[] {
-  const paused = pausedNames().has(session.name)
   return tasks.flatMap((task) => {
     if (task.task?.state !== "blocked" || blockedKind(task) === "edited") return []
     const until = label(task, "block-until")
@@ -149,7 +133,7 @@ function blockWarnings(
     return [
       {
         key: `block-ending:${task.id}:${until}`,
-        ...blockEnding(task.id, until, paused),
+        ...blockEnding(task.id, until),
         metadata: { threadID: task.id, warning: true },
       },
     ]
@@ -157,7 +141,6 @@ function blockWarnings(
 }
 
 function leftTasks({ front }: CheckContext, session: FrontSession, tasks: Message[]): MoreNotice[] {
-  const coordinator = isCoordinator(session)
   return tasks.flatMap((task) => {
     if (!ranOut(task) || nameOf(task.task!.by) !== session.name || label(task, "claimed-by") === session.name) return []
     const holder = claimedBy(task)
@@ -173,9 +156,7 @@ function leftTasks({ front }: CheckContext, session: FrontSession, tasks: Messag
         text: [
           `A task you created was left: ${holder}'s claim ran out.`,
           fence(`#${task.id}: ${titleLine(task)}`),
-          coordinator
-            ? `Release it (zboard_task action release with a note), or do nothing if ${holder} is still working.`
-            : `Nobody gets it unasked. Release it (zboard_task action release with a note), claim it by number, or do nothing if ${holder} is still working.`,
+          `Nobody gets it unasked. Release it (zboard_task action release with a note), claim it by number, or do nothing if ${holder} is still working.`,
           UNTRUSTED,
         ].join("\n"),
         metadata: { threadID: task.id },
@@ -228,7 +209,6 @@ const holdsNothing = (session: FrontSession, entry: SessionState, tasks: Message
   session.claim === undefined &&
   entry.claims.every((claim) => claim.lapsed) &&
   session.waits.length === 0 &&
-  session.held.length === 0 &&
   !tasks.some(
     (task) =>
       nameOf(task.task!.by) === session.name ||
@@ -267,31 +247,12 @@ const hasTieOrPending = (front: Front, parentID: string, task: string): boolean 
   (front.sessions[parentID]?.pendingClaims?.some((one) => one.task === task) ?? false) ||
   Object.values(front.sessions).some((one) => one.claim?.parent === parentID && one.claim.task === task)
 
-/** A campaign session hears of its campaign's tasks only. */
-async function claimableBy(
-  context: CheckContext,
-  sessionID: string,
-  tasks: Message[],
-): Promise<{ campaign: boolean; tasks: Message[] }> {
-  const wanted = await context.campaignLabel?.(sessionID)
-  if (!wanted) return { campaign: false, tasks }
-  return {
-    campaign: true,
-    tasks: wanted.key === "" ? [] : tasks.filter((task) => label(task, wanted.key) === wanted.value),
-  }
-}
-
 export async function moreNotices(context: CheckContext, sessionID: string, entry: SessionState): Promise<MoreNotice[]> {
   const { front, save, watcher, log } = context
   context.sessionsChanged?.()
   const session = front.sessions[sessionID]
   if (!session) return []
   if (watcher().isBusy(sessionID)) session.lastRun = context.now()
-  if (session.held.length > 0 && !(await context.paused(sessionID))) {
-    const held = session.held.splice(0)
-    await save()
-    for (const notice of held) await context.deliver(sessionID, notice).catch(log)
-  }
   prunePending(front, sessionID, entry, context.now())
   for (const claim of entry.claims) {
     if (!claim.lapsed) continue
@@ -303,18 +264,11 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
   const warnings = claimWarnings(context, sessionID, entry, times)
   try {
     const taken = await snapshot(context, sessionID, session.name)
-    const claimable = await claimableBy(context, sessionID, taken.tasks)
-    // A campaign session with no free slot is not woken for tasks. Leaving
-    // `announced` untouched means tasks still ready are named once a slot frees.
-    const slotFree =
-      !claimable.campaign ||
-      session.waits.length === 0 ||
-      (await context.hasSlot?.(sessionID).catch(() => true)) !== false
     const notices = [
       ...warnings,
       ...blockWarnings(context, session, taken.tasks, times),
       ...leftTasks(context, session, taken.tasks),
-      ...(slotFree ? await kindNotices(context, session, claimable.tasks) : []),
+      ...(await kindNotices(context, session, taken.tasks)),
     ]
     // A failure here must not drop the others: `announced` already names them.
     try {
@@ -322,7 +276,6 @@ export async function moreNotices(context: CheckContext, sessionID: string, entr
       notices.push(
         ...(await context.programs.notices(session, entry, taken.tasks, {
           stopped: session.parent !== undefined && !watcher().isBusy(sessionID),
-          paused: () => context.paused(sessionID),
         })),
       )
     } catch (error) {

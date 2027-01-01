@@ -3,7 +3,6 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { cleanupAll, memoryStorage, registerCleanup } from "../harness.ts"
-import { pausedNames } from "../../src/board/front.ts"
 import { boardTimeout, HUNT, onBoard, startBoard, startPlugin, startProxy, TOKEN, type AgentOptions, type Plugin, type Proxy } from "./world.ts"
 
 boardTimeout()
@@ -176,35 +175,6 @@ describe("a parent and its subagent", () => {
     expect(mentioning(plugin, "ses_parent", "only once please")).toHaveLength(1)
   })
 
-  test("a notice held for a paused parent is not handled again at every poll", async () => {
-    // Arrange
-    let writes = 0
-    const storage = memoryStorage()
-    const set = storage.set
-    storage.set = async (key, value) => {
-      if (key.startsWith("zubug.board.front")) writes++
-      return set(key, value)
-    }
-    const { plugin } = await world({ sessions: family(), storage })
-    const id = await plugin.create("ses_other")
-    await plugin.startChild("ses_parent", "ses_child", id)
-    plugin.emit("session.execution.started", "ses_child")
-    const parent = await plugin.nameOf("ses_parent")
-    plugin.emit("session.execution.succeeded", "ses_child")
-    pausedNames().add(parent)
-    registerCleanup(() => void pausedNames().delete(parent))
-    await plugin.call("ses_other", "zboard_post", { reply_to: id, text: "held for later" })
-    await settle()
-
-    // Act
-    const before = writes
-    await settle()
-
-    // Assert
-    expect(writes - before).toBe(0)
-    pausedNames().delete(parent)
-    await plugin.notice("ses_parent", /held for later/)
-  })
 })
 
 describe("a changed server address", () => {

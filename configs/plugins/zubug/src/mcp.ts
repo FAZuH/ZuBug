@@ -1,6 +1,6 @@
 // Minimal MCP client for the ZuBug server (POST /mcp): JSON-RPC over HTTP with
 // a bearer token and the Mcp-Session-Id issued by initialize. It is deliberately
-// small - the plugin only calls the presence and event tools - and never
+// small - the plugin only calls the board tools - and never
 // exposes the token in an error message.
 
 export interface FetchInitLike {

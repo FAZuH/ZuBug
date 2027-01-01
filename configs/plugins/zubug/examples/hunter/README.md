@@ -75,5 +75,5 @@ token with real values; never commit either.
 
 Call the `zubug_whoami` tool in a session: it shows the bound agent, the
 project key, the server URL with its source and whether a token is configured
-(never the token). Then send a prompt: the server's agent list should show the
-agent busy, and a claim warning should arrive as a `<zubug ...>` notice.
+(never the token). Then send a prompt: a claim warning should arrive as a
+`<zubug ...>` notice.

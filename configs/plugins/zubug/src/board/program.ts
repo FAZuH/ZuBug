@@ -31,8 +31,6 @@ export interface ProgramContext {
   watcher: () => Watcher
   now: () => number
   log: (error: unknown) => void
-  /** The current campaign's programs, for a campaign root session. */
-  campaignPrograms?: (sessionID: string) => Promise<string[] | undefined>
 }
 
 /** Reviewers stay out, so their verdict stays their own. An agent not yet known stays out too. */
@@ -62,7 +60,7 @@ const remember = (ring: string[], id: string): void => {
   if (ring.length > SEEN_MAX) ring.splice(0, ring.length - SEEN_MAX)
 }
 
-export function createPrograms({ front, save, watcher, now, log, campaignPrograms }: ProgramContext) {
+export function createPrograms({ front, save, watcher, now, log }: ProgramContext) {
   const client = (): BoardClient => watcher().client
 
   /** The tasks this session holds now, by the claims it saved and what the board says, with their channel. */
@@ -261,7 +259,7 @@ export function createPrograms({ front, save, watcher, now, log, campaignProgram
     },
 
     /** What a session is told at this poll: at most one notice. */
-    async notices(session: FrontSession, entry: SessionState, tasks: Message[], quiet: { stopped: boolean; paused: () => Promise<boolean> }): Promise<MoreNotice[]> {
+    async notices(session: FrontSession, entry: SessionState, tasks: Message[], quiet: { stopped: boolean }): Promise<MoreNotice[]> {
       if (front.acting.get(session.name)) return []
       const { channels, posts } = await sync(session, entry, tasks)
       for (const post of posts) queue(session, post)
@@ -271,7 +269,7 @@ export function createPrograms({ front, save, watcher, now, log, campaignProgram
         session.unshown = 0
         return []
       }
-      if ((session.news.length === 0 && (session.unshown === 0 || session.counted)) || (await quiet.paused())) return []
+      if (session.news.length === 0 && (session.unshown === 0 || session.counted)) return []
       const waiting = session.news.filter((post) => channels.has(post.channel)).sort(byWeight)
       session.news = []
       const shown = waiting.splice(0, Math.max(0, LIMIT - session.shown))
@@ -308,15 +306,13 @@ export function createPrograms({ front, save, watcher, now, log, campaignProgram
       session.counted = false
     },
 
-    /** Posts to a program channel, only for a session that holds a task of it or is a campaign root for it. */
-    async require(sessionID: string, session: FrontSession, entry: SessionState, channel: string): Promise<void> {
+    /** Posts to a program channel, only for a session that holds a task of it. */
+    async require(_sessionID: string, session: FrontSession, entry: SessionState, channel: string): Promise<void> {
       // Not `sync`: a failing follow or unfollow must not refuse a holder's post.
       const channels = await held(session, entry)
       if (channels.has(channel)) return
-      const programs = await campaignPrograms?.(sessionID)
-      if (programs?.some((program) => programChannel(program) === channel)) return
       throw new Error(
-        "You can post only to the channel of a program you hold a task of, or of your campaign's program. Claim one of its tasks first.",
+        "You can post only to the channel of a program you hold a task of. Claim one of its tasks first.",
       )
     },
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { cleanupAll, fakeAgentEvents } from "../harness.ts"
+import { cleanupAll } from "../harness.ts"
 import { boardTimeout, startBoard, startPlugin, startProxy, taskOf, until, type AgentOptions, type Plugin } from "./world.ts"
 
 boardTimeout()
@@ -213,42 +213,3 @@ describe("subagents", () => {
   })
 })
 
-describe("pause", () => {
-  test("a paused agent is woken only for its claim, may renew and release, and gets the rest after resume", async () => {
-    // Arrange
-    const skew = { ms: 0 }
-    const { proxy, plugin } = await world({ skew, events: true })
-    const id = await plugin.create("ses_one")
-    await plugin.prompt("ses_two")
-    await plugin.task("ses_two", { action: "claim", id })
-    const name = await plugin.nameOf("ses_two")
-    const events = fakeAgentEvents(name)
-    proxy.zb.onTool("poll_events", (args) =>
-      args.agent === name ? events.handler(args) : { agent: args.agent, events: [], next_cursor: 0, latest_cursor: 0 },
-    )
-    events.append("control", { action: "pause" })
-    await until("the pause", () => plugin.told("ses_two").some((one) => /control: pause/i.test(one.description)), 12_000)
-    const gate = (tool: string, input: unknown) => plugin.executeBefore({ sessionID: "ses_two", tool, input })
-
-    // Act
-    await plugin.call("ses_one", "zboard_post", { reply_to: id, text: "news while paused", to: [name] })
-    await rounds(plugin, proxy, "ses_two")
-    skew.ms = 41 * MINUTE
-    const warning = await plugin.notice("ses_two", /is about to end/)
-
-    // Assert
-    expect(warning.resume).toBe(true)
-    expect(plugin.told("ses_two").some((one) => one.text.includes("news while paused"))).toBe(false)
-    await gate("zboard_read", { id })
-    await gate("zboard_tasks", {})
-    await gate("zboard_inbox", {})
-    await gate("zboard_task", { action: "renew", id })
-    await gate("zboard_task", { action: "release", id })
-    await expect(gate("zboard_task", { action: "claim", id })).rejects.toThrow(/paused/)
-    await expect(gate("zboard_task", { action: "complete", id })).rejects.toThrow(/paused/)
-    await expect(gate("zboard_post", { text: "x" })).rejects.toThrow(/paused/)
-    events.append("control", { action: "resume" })
-    const later = await until("the held news", () => plugin.told("ses_two").find((one) => one.text.includes("news while paused")), 12_000)
-    expect(later.resume).toBe(true)
-  }, 30_000)
-})

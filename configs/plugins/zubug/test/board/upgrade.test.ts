@@ -2,16 +2,14 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { cleanupAll, fakeAgentEvents, memoryStorage, scratchRepo, setupPlugin, type FakeAgentEvents } from "../harness.ts"
-import { pausedNames } from "../../src/board/front.ts"
+import { cleanupAll, memoryStorage, scratchRepo, setupPlugin } from "../harness.ts"
 import { STATE_KEY } from "../../src/state.ts"
-import { boardTimeout, HUNT, startBoard, startPlugin, startProxy, until, type AgentOptions, type Proxy } from "./world.ts"
+import { boardTimeout, HUNT, startBoard, startPlugin, startProxy, until, type AgentOptions } from "./world.ts"
 
 boardTimeout()
 
 afterEach(cleanupAll)
 
-const MINUTE = 60_000
 const OLD = "hunter/one"
 
 async function world(options: AgentOptions = {}) {
@@ -22,40 +20,28 @@ async function world(options: AgentOptions = {}) {
 }
 
 /** A session saved before the board was turned on. */
-function before(project: string, events: { cursor?: number; wakes?: number; notified?: number[] } = {}) {
+function before(project: string) {
   return memoryStorage(
     new Map<string, unknown>([
       [
         STATE_KEY,
         {
           sessions: { ses_one: { agent: OLD, project, last_active: Date.now() } },
-          agents: { [OLD]: { cursor: null, wakes: 0, notified: [], ...events } },
         },
       ],
     ]),
   )
 }
 
-type Saved = { sessions: Record<string, { agent: string }>; agents: Record<string, { wakes: number; notified: number[] }> }
+type Saved = { sessions: Record<string, { agent: string; project: string }> }
 
-async function upgraded(options: AgentOptions & { events?: boolean } = {}, state: Parameters<typeof before>[1] = {}) {
+async function upgraded(options: AgentOptions = {}) {
   const project = scratchRepo()
-  const storage = before(project, state)
+  const storage = before(project)
   const made = await world({ ...options, project, storage })
   const saved = () => storage.data.get(STATE_KEY) as Saved
   return { ...made, saved }
 }
-
-/** The events the server holds, by the agent they are addressed to. */
-function addressed(proxy: Proxy, queues: Record<string, FakeAgentEvents>) {
-  proxy.zb.onTool("poll_events", (args) =>
-    queues[String(args.agent)]?.handler(args) ?? { agent: args.agent, events: [], next_cursor: 0, latest_cursor: 0 },
-  )
-}
-
-/** Events are polled every 5 s. */
-const injected = (plugin: Awaited<ReturnType<typeof world>>["plugin"], sessionID: string, pattern: RegExp) =>
-  until(`${pattern} to ${sessionID}`, () => plugin.told(sessionID).find((one) => pattern.test(`${one.description}\n${one.text}`)), 12_000)
 
 const named = async (plugin: Awaited<ReturnType<typeof world>>["plugin"]) =>
   (await plugin.callTool("zubug_whoami", "ses_one")).metadata!.agent as string
@@ -93,56 +79,14 @@ describe("a board that cannot start", () => {
 })
 
 describe("a session saved under its old name", () => {
-  test("is never reported under it", async () => {
-    const { proxy, plugin } = await upgraded()
+  test("is renamed to its board name and the old entry goes", async () => {
+    const { plugin, saved } = await upgraded()
 
-    await plugin.context("ses_one")
     const name = await named(plugin)
-    await plugin.prompt("ses_one")
-    await until("a beat", () => proxy.zb.toolArgs("report_presence").some((args) => args.agent === name))
 
-    expect(proxy.zb.toolArgs("report_presence").map((args) => args.agent)).not.toContain(OLD)
+    expect(name).not.toBe(OLD)
+    expect(saved().sessions.ses_one).toMatchObject({ agent: name })
   })
-
-  test("keeps its wake budget and dedupe ring, and the old entry goes", async () => {
-    const { proxy, plugin, saved } = await upgraded({ events: true }, { cursor: 3, wakes: 4, notified: [3] })
-    addressed(proxy, {})
-
-    await plugin.idle("ses_one")
-    const name = await named(plugin)
-    await until("the old entry gone", () => !(OLD in saved().agents), 12_000)
-
-    expect(saved().agents[name]).toMatchObject({ wakes: 4, notified: [3] })
-    expect(saved().sessions.ses_one!.agent).toBe(name)
-  }, 20_000)
-
-  test("gets what was queued for the old name, then stops asking for it", async () => {
-    const queue = fakeAgentEvents(OLD)
-    queue.append("control", { action: "message", text: "queued before the upgrade" })
-    const { proxy, plugin, saved } = await upgraded({ events: true })
-    addressed(proxy, { [OLD]: queue })
-
-    await named(plugin)
-    await injected(plugin, "ses_one", /queued before the upgrade/)
-    await until("the old entry gone", () => !(OLD in saved().agents), 20_000)
-
-    expect(queue.pending()).toEqual([])
-  }, 30_000)
-
-  test("stays paused", async () => {
-    const queue = fakeAgentEvents(OLD)
-    queue.append("control", { action: "pause" })
-    const { proxy, plugin } = await upgraded({ events: true })
-    addressed(proxy, { [OLD]: queue })
-    await injected(plugin, "ses_one", /control: pause/)
-
-    const name = await named(plugin)
-
-    await expect(plugin.executeBefore({ sessionID: "ses_one", tool: "write" })).rejects.toThrow(/paused/)
-    expect(pausedNames().has(name)).toBe(true)
-    expect(pausedNames().has(OLD)).toBe(false)
-    pausedNames().delete(name)
-  }, 20_000)
 
   test("is still usable when the session cannot be read", async () => {
     const { plugin } = await upgraded({ sessionGetFails: true })
@@ -151,46 +95,6 @@ describe("a session saved under its old name", () => {
 
     expect(await named(plugin)).toBe(OLD)
   })
-})
-
-describe("while paused", () => {
-  async function paused(options: AgentOptions = {}) {
-    const made = await world({ ...options, events: true })
-    const { proxy, plugin } = made
-    const id = await plugin.create("ses_one")
-    await plugin.task("ses_two", { action: "claim", id })
-    const name = await plugin.nameOf("ses_two")
-    const queue = fakeAgentEvents(name)
-    queue.append("control", { action: "pause" })
-    addressed(proxy, { [name]: queue })
-    await injected(plugin, "ses_two", /control: pause/)
-    return { ...made, id, name }
-  }
-
-  test("wake and follow are refused, reading is not", async () => {
-    const { plugin, id, name } = await paused()
-    const gate = (tool: string, input: unknown) => plugin.executeBefore({ sessionID: "ses_two", tool, input })
-
-    await gate("zboard_read", { id })
-    await gate("zboard_tasks", { kind: "audit" })
-    for (const value of [true, false]) {
-      await expect(gate("zboard_tasks", { kind: "audit", wake: value })).rejects.toThrow(/paused/)
-      await expect(gate("zboard_read", { id, follow: value })).rejects.toThrow(/paused/)
-    }
-    pausedNames().delete(name)
-  }, 20_000)
-
-  test("the claim warning does not offer block", async () => {
-    const skew = { ms: 0 }
-    const { plugin, name } = await paused({ skew })
-
-    skew.ms = 41 * MINUTE
-    const warning = await plugin.notice("ses_two", /is about to end/)
-
-    expect(warning.text).not.toContain("block")
-    expect(warning.text).toContain("renew or release")
-    pausedNames().delete(name)
-  }, 20_000)
 })
 
 describe("tidying", () => {
