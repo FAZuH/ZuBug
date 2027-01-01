@@ -128,9 +128,13 @@ ZB_TEST_CHROMIUM_CDP_URL=http://127.0.0.1:<port> \
 (Mermaid diagrams), and the CI slices. `./dev.sh ci` runs every slice in order:
 `ci-version-guard`, `ci-cargo-test`, `ci-tear-model`, `ci-web` and
 `ci-docker-smoke`, mirroring the check steps of `.github/workflows/ci.yml`.
-CI runs hourly on `main` via `.github/workflows/ci-scheduled.yml` (there are no
-PR or push triggers) and from the release workflow via `workflow_call`; run
-`./dev.sh ci` locally before opening or reviewing a PR. Each slice prints the
+CI runs hourly on `main` (and on `workflow_dispatch`) via
+`.github/workflows/ci-scheduled.yml`, which skips the run when `main`'s head
+matches the last completed run of that workflow, calls `.github/workflows/ci.yml`
+via `workflow_call`, and posts a failure to Discord through
+`DISCORD_RELEASE_WEBHOOK_URL` (there are no PR or push triggers); the release
+workflow also calls `ci.yml` via `workflow_call`. Run `./dev.sh ci` locally
+before opening or reviewing a PR. Each slice prints the
 tools it needs and fails clearly when one is missing: cargo/rust, python3,
 node/npm, bun, tear and docker (plus git, curl and openssl for the docker
 smoke). Use `scripts/local-dev.sh` for the local stack.

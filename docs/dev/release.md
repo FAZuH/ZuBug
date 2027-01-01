@@ -97,7 +97,10 @@ major one, and everything else is a patch. The preview script is documented in
 `.github/workflows/ci.yml` has no `pull_request` or `push` trigger. It runs
 only:
 
-- hourly on `main` via `.github/workflows/ci-scheduled.yml`;
+- hourly on `main` at minute 17 (and on `workflow_dispatch`) via
+  `.github/workflows/ci-scheduled.yml`, which skips when `main`'s head matches
+  the last completed run of that workflow, calls `ci.yml` via `workflow_call`,
+  and posts a failure to Discord through `DISCORD_RELEASE_WEBHOOK_URL`;
 - via `workflow_call` from the release workflow, which re-runs full CI before
   publishing.
 
