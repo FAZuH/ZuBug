@@ -199,9 +199,13 @@ initialize it: `zb doctor` reports the schema as newer than it supports, and
 `zb init` fails with `store schema version 11 is newer than this zb supports
 (10); update zb`. An older binary that opens the database without that check
 can still read the kept tables, but its removed-feature routes and commands
-fail because their tables are gone. To go back to an older binary, restore
-the archive over `store.db` (or restore a backup) after stopping every `zb`
-that uses the store.
+fail because their tables are gone. To go back to an older binary, stop every
+`zb` process that uses the store, remove (or move aside) `store.db-wal` and
+`store.db-shm`, then copy the archive over `store.db` (or restore a backup)
+before starting the old binary. Leaving a stale `store.db-wal` beside the
+restored file can corrupt it or replay newer writes. Restoring the archive
+discards everything written after the migration (new or changed records,
+events, hunts and findings).
 
 ## Records
 

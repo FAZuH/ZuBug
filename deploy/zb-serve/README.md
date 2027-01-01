@@ -499,10 +499,12 @@ binary ignores.
 The previous binary refuses a schema 11 store: `zb init` fails with `store
 schema version 11 is newer than this zb supports (10); update zb`, and
 `zb doctor` reports the schema as newer than it supports. To roll back to it,
-stop the server and restore the pre-migration archive
-(`/data/store.db.archive-v10-*.db`) over `/data/store.db` (and remove
-`store.db-wal`/`store.db-shm`), or restore a backup, before starting the old
-binary.
+stop the server (`docker compose down`, keep the volume) and every other `zb`
+that uses the store, remove `/data/store.db-wal` and `/data/store.db-shm`,
+then copy `/data/store.db.archive-v10-*.db` over `/data/store.db` (or restore a
+backup) before starting the old binary. Leaving a stale WAL beside the restored
+file can corrupt it or replay newer writes, and restoring the archive discards
+everything written after the migration.
 
 ## Contract
 
