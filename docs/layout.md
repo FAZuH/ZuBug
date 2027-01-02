@@ -3,9 +3,9 @@
 | Path | Purpose |
 |---|---|
 | `configs/AGENTS.md` | Installed agent rules: hard rules, agent map, skill map. |
-| `configs/agents/` | The nine subagents: scout (discovery, scope, novelty), environment (environment prep), hunter, poc, poc-video, video-review, drafter, critic and research-synthesis (read-only research for invalidating a finding's axes). Separately, `foreman`, `review-desk` and `review-assistant` are primary agents (`mode: primary`): foreman is the main hunting session (routes hunts, approves gates, verifies receipts, records stage state), the user talks to review-desk directly to review findings before submitting, and review-assistant answers the review page's `review-ask` questions about one finding from the saved store copy (read-only). |
-| `configs/skills/` | zubug-workflow, triage-findings, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format, poc-video-production. |
-| `configs/commands/` | Slash commands for the workspace: best-finding, check-scope, invalidate-finding, report-stats. |
+| `configs/agents/` | The nine subagents: scout (discovery, scope, HuntDeck sync, novelty), environment (environment prep), worker, strategist (read-only oversight and exhaustion votes), escalator (Pass 1.5 verification), writer (Pass 2 packet), triage-gate (Pass 2.5 pre-submit review), and optional poc-video and video-review. Separately, `planner`, `review-desk` and `review-assistant` are primary agents (`mode: primary`): planner is the main hunting session (owns the frontier loop, gates, `zboard_*` tasks, and `zb` stage state), the user talks to review-desk directly to review findings before submitting, and review-assistant answers the review page's `review-ask` questions about one finding from the saved store copy (read-only). |
+| `configs/skills/` | zubug-workflow, triage-findings, zubug-hunting, zubug-scope, zubug-data, zubug-environment, submit-report, hackerone-report-format, poc-video-production, hunter-wiki. |
+| `configs/commands/` | Slash commands for the workspace: hunt, chain, best-finding, check-scope, invalidate-finding, report-stats. |
 | `configs/plugins/` | The zubug OpenCode plugin (`zubug/`), hot-loaded from the workspace `.opencode/plugins/`. |
 | `configs/systemd/` | Templates for `zb-gc.service`/`zb-gc.timer`. |
 | `crates/cli/` | Store CLI: a Rust crate (binary `zb`) in the root workspace. Build and test with `cargo test --workspace --manifest-path Cargo.toml`. |

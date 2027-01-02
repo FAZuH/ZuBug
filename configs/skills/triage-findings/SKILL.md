@@ -13,11 +13,10 @@ description: >-
 
 Triage answers one question: which finding is worth submitting next, and why.
 It is not report writing (@submit-report), a new hunt (@zubug-hunting) or a
-scope decision (@zubug-scope). The command reference is
-[docs/zb.md](../../../docs/zb.md) in the ZuBug repo (it is not installed in
-the workspace); the MCP tools answer `tools/list`, and the remaining CLI
+scope decision (@zubug-scope). MCP tools answer `tools/list`, and remaining CLI
 commands answer `zb --help` and `zb <command> --help`. This skill gives the
-workflow and the judgment on top of it.
+workflow and judgment on top of it (prioritizing **auth bypass / BAC / IDOR**,
+**criticals**, **low dupe lag**, and **HuntScore**).
 
 ## When to use
 
@@ -43,7 +42,7 @@ Each list is one page: follow `next_offset` until it is gone before ranking.
 `duplicate` and `resolved` are history. `stats` counts every finding into
 exactly one bucket, so the totals are the honest picture of the pipeline.
 
-State is the foreman's claim, not proof the artifacts exist. For the
+State is the `planner`'s claim, not proof the artifacts exist. For the
 winner, confirm the package on disk: `get_path(finding: <ref>)` (server
 workspace: `zb file pull --finding <ref>`),
 `read_artifact(ref: <ref>)` (lists `FORM.md` and `NOTES.md`; pass `path` to

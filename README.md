@@ -36,7 +36,7 @@ Run `./install.sh` again from the repo checkout to install a new release. `zb in
 
 ## Usage
 
-For hunting in OpenCode by hand, pick the `foreman` agent: it reads the workspace `AGENTS.md` and skills and delegates to the shipped agents.
+For hunting in OpenCode by hand, pick the `planner` agent: it reads the workspace `AGENTS.md` and skills and delegates to the shipped agents.
 
 Open `<workspace>` in OpenCode, then check the install:
 

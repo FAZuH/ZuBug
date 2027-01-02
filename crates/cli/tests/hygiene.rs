@@ -470,98 +470,10 @@ fn first_difference(expected: &str, actual: &str) -> String {
 }
 
 // Normalized `action | resource | effect` lines per agent, in file order,
-// captured from the tree on 2026-01-02 (519 entries, 12 agents). This snapshot encodes
+// captured from the tree on 2027-01-02 (483 entries, 12 agents). This snapshot encodes
 // current state only -- update it in the same change as any intentional
 // permission edit, after review.
-const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# critic.md
-* | * | ask
-external_directory | {{ZUBUG_DATA}}/* | allow
-external_directory | {{ZUBUG_CACHE}}/* | allow
-read | * | allow
-read | *.env | ask
-read | *.env.* | ask
-read | *.env.example | allow
-glob | * | allow
-grep | * | allow
-skill | zubug-hunting | allow
-skill | submit-report | allow
-skill | hackerone-report-format | allow
-skill | zubug-data | allow
-skill | zubug-scope | allow
-write | {{ZUBUG_DATA}}/findings/**/.scratch/critic/** | allow
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/critic/** | allow
-write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/critic/** | allow
-edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/critic/** | allow
-shell | sha256sum * | allow
-shell | unzip -l * | allow
-shell | wc * | allow
-shell | rg * | allow
-shell | jq * | allow
-shell | zb file * | allow
-shell | zb init * | deny
-shell | zb config * | deny
-shell | zb import * | deny
-zb*_* | * | deny
-zb*_add_program | * | deny
-zb*_update_program | * | deny
-zb*_save_snapshot | * | deny
-zb*_fetch_snapshot | * | deny
-zb*_get_path | * | allow
-zb*_get_record | * | allow
-zb*_list_records | * | allow
-zb*_search_records | * | allow
-zb*_read_artifact | * | allow
-zb*_check_finding | * | allow
-zb*_score_cvss | * | allow
-zb*_run_gate | * | allow
-question | * | allow
-# drafter.md
-* | * | ask
-external_directory | {{ZUBUG_DATA}}/* | allow
-external_directory | {{ZUBUG_CACHE}}/* | allow
-read | * | allow
-read | *.env | ask
-read | *.env.* | ask
-read | *.env.example | allow
-glob | * | allow
-grep | * | allow
-skill | submit-report | allow
-skill | hackerone-report-format | allow
-skill | zubug-data | allow
-skill | zubug-scope | allow
-write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md | allow
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md | allow
-write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT.md | allow
-edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT.md | allow
-shell | sha256sum * | allow
-shell | wc * | allow
-shell | rg * | allow
-shell | curl * | allow
-shell | jq * | allow
-shell | find * | allow
-shell | zb file * | allow
-shell | zb init * | deny
-shell | zb config * | deny
-shell | zb import * | deny
-zb*_* | * | deny
-zb*_add_program | * | deny
-zb*_update_program | * | deny
-zb*_save_snapshot | * | deny
-zb*_fetch_snapshot | * | deny
-zb*_get_path | * | allow
-zb*_get_record | * | allow
-zb*_list_findings | * | allow
-zb*_search_records | * | allow
-zb*_read_artifact | * | allow
-zb*_check_finding | * | allow
-zb*_score_cvss | * | allow
-zb*_run_gate | * | allow
-zb*_set_receipt | * | allow
-zb*_render_stages | * | allow
-zb*_package_evidence | * | allow
-zb*_attach_file | * | allow
-question | * | allow
-# environment.md
+const EXPECTED_PERMISSION_SNAPSHOT: &str = r##"# environment.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
@@ -575,27 +487,26 @@ skill | zubug-environment | allow
 skill | zubug-data | allow
 write | {{ZUBUG_CACHE}}/** | allow
 edit | {{ZUBUG_CACHE}}/** | allow
-write | {{ZUBUG_CACHE}}/work/** | ask
-edit | {{ZUBUG_CACHE}}/work/** | ask
+shell | python3 * | allow
+shell | mitmdump * | allow
+shell | chromium * | allow
+shell | camoufox * | allow
+shell | zbarimg * | allow
+shell | oathtool * | allow
+shell | docker * | allow
+shell | git * | allow
 shell | rg * | allow
 shell | jq * | allow
-shell | find * | allow
-shell | sha256sum * | allow
-shell | git clone * | allow
-shell | git -C {{ZUBUG_CACHE}}/* fetch * | allow
-shell | git -C {{ZUBUG_CACHE}}/* checkout * | allow
-shell | git -C {{ZUBUG_CACHE}}/* log | allow
-shell | git -C {{ZUBUG_CACHE}}/* log * | allow
-shell | git -C {{ZUBUG_CACHE}}/* status | allow
-shell | git -C {{ZUBUG_CACHE}}/* status * | allow
-shell | zb file pull * | allow
-shell | zb file status | allow
-shell | zb file status * | allow
 shell | zb gc register * | allow
+shell | zb file pull * | allow
+shell | zb file status* | allow
 shell | zb init * | deny
 shell | zb config * | deny
-shell | zb init * | deny
 shell | zb import * | deny
+shell | zb file push * | deny
+browse_status | * | allow
+browse_tabs | * | allow
+browse_execute | * | allow
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
@@ -606,13 +517,7 @@ zb*_get_record | * | allow
 zb*_list_records | * | allow
 zb*_register_gc | * | allow
 question | * | allow
-# foreman.md
-* | * | allow
-zb*_add_program | * | deny
-zb*_update_program | * | deny
-zb*_save_snapshot | * | deny
-zb*_fetch_snapshot | * | deny
-# hunter.md
+# escalator.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
 external_directory | {{ZUBUG_CACHE}}/* | allow
@@ -628,63 +533,34 @@ skill | zubug-hunting | allow
 skill | zubug-data | allow
 skill | zubug-workflow | allow
 skill | zubug-scope | allow
-skill | hunter-wiki | allow
-write | {{ZUBUG_DATA}}/findings/**/FORM.md | allow
-edit | {{ZUBUG_DATA}}/findings/**/FORM.md | allow
-write | {{ZUBUG_DATA}}/findings/**/NOTES.md | allow
-edit | {{ZUBUG_DATA}}/findings/**/NOTES.md | allow
-write | {{ZUBUG_DATA}}/findings/**/.scratch/** | allow
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/** | allow
-write | {{ZUBUG_DATA}}/hunts/*/notes.md | allow
-edit | {{ZUBUG_DATA}}/hunts/*/notes.md | allow
+skill | hackerone-report-format | allow
+write | {{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md | allow
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md | allow
 write | {{ZUBUG_CACHE}}/** | allow
 edit | {{ZUBUG_CACHE}}/** | allow
 write | {{ZUBUG_CACHE}}/work/** | ask
 edit | {{ZUBUG_CACHE}}/work/** | ask
-write | {{ZUBUG_CACHE}}/work/findings/**/FORM.md | allow
-edit | {{ZUBUG_CACHE}}/work/findings/**/FORM.md | allow
-write | {{ZUBUG_CACHE}}/work/findings/**/NOTES.md | allow
-edit | {{ZUBUG_CACHE}}/work/findings/**/NOTES.md | allow
-write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/** | allow
-edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/** | allow
-write | {{ZUBUG_CACHE}}/work/hunts/*/notes.md | allow
-edit | {{ZUBUG_CACHE}}/work/hunts/*/notes.md | allow
-write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/stages/** | deny
-edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/stages/** | deny
-write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/POC.md | deny
-edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/POC.md | deny
-write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/POC-RECEIPT.md | deny
-edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/POC-RECEIPT.md | deny
-write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT-RECEIPT.md | deny
-edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT-RECEIPT.md | deny
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/approval-packet.md | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/approval-packet.md | allow
 shell | sha256sum * | allow
 shell | wc * | allow
-shell | unzip * | allow
-shell | tar * | allow
-shell | rg * | allow
-shell | jq * | allow
 shell | curl * | allow
+shell | docker * | allow
 shell | python3 * | allow
 shell | node * | allow
-shell | npm * | allow
-shell | docker * | allow
-shell | file * | allow
-shell | strings * | allow
+shell | mitmdump * | allow
+shell | rg * | allow
+shell | jq * | allow
+shell | find * | allow
+shell | diff * | allow
 shell | bash * | allow
-shell | go version* | allow
-shell | git clone * | allow
 shell | zb file * | allow
 shell | zb init * | deny
 shell | zb config * | deny
 shell | zb import * | deny
-write | {{ZUBUG_DATA}}/findings/**/.scratch/stages/** | deny
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/stages/** | deny
-write | {{ZUBUG_DATA}}/findings/**/.scratch/POC.md | deny
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC.md | deny
-write | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/POC-RECEIPT.md | deny
-write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT-RECEIPT.md | deny
+browse_status | * | allow
+browse_tabs | * | allow
+browse_execute | * | allow
 zb*_* | * | deny
 zb*_add_program | * | deny
 zb*_update_program | * | deny
@@ -701,25 +577,15 @@ zb*_get_status | * | allow
 zb*_score_cvss | * | allow
 zb*_check_repo | * | allow
 zb*_run_gate | * | allow
-zb*_add_ledger_entry | * | allow
-zb*_add_hunt | * | allow
-zb*_update_hunt | * | allow
-zb*_create_finding | * | allow
-zb*_update_finding | * | allow
-zb*_commit_finding | * | allow
-zboard_task | * | allow
-zboard_tasks | * | allow
-zboard_post | * | allow
-zboard_read | * | allow
-zboard_inbox | * | allow
-zb*_set_report | * | allow
-zb*_set_compliance | * | allow
+zb*_set_poc | * | allow
 zb*_render_stages | * | allow
-zb*_package_evidence | * | allow
-zb*_read_wiki | * | allow
-zb*_add_wiki_note | * | allow
-zb*_plan_gc | * | allow
 question | * | allow
+# planner.md
+* | * | allow
+zb*_add_program | * | deny
+zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
 # poc-video.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -788,110 +654,6 @@ zboard_inbox | * | allow
 zb*_set_video | * | allow
 zb*_attach_file | * | allow
 question | * | allow
-# poc.md
-* | * | ask
-external_directory | {{ZUBUG_DATA}}/* | allow
-external_directory | {{ZUBUG_CACHE}}/* | allow
-read | * | allow
-read | *.env | ask
-read | *.env.* | ask
-read | *.env.example | allow
-glob | * | allow
-grep | * | allow
-webfetch | * | allow
-websearch | * | allow
-skill | zubug-data | allow
-skill | zubug-workflow | allow
-skill | hackerone-report-format | allow
-skill | zubug-scope | allow
-write | {{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md | allow
-edit | {{ZUBUG_DATA}}/findings/**/.scratch/approval-packet.md | allow
-write | {{ZUBUG_CACHE}}/** | allow
-edit | {{ZUBUG_CACHE}}/** | allow
-write | {{ZUBUG_CACHE}}/work/** | ask
-edit | {{ZUBUG_CACHE}}/work/** | ask
-write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/approval-packet.md | allow
-edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/approval-packet.md | allow
-shell | sha256sum * | allow
-shell | wc * | allow
-shell | curl * | allow
-shell | docker * | allow
-shell | python3 * | allow
-shell | node * | allow
-shell | npm * | allow
-shell | tar * | allow
-shell | unzip * | allow
-shell | zip * | allow
-shell | file * | allow
-shell | strings * | allow
-shell | rg * | allow
-shell | jq * | allow
-shell | find * | allow
-shell | diff * | allow
-shell | bash * | allow
-shell | go version* | allow
-shell | git clone * | allow
-shell | zb file * | allow
-shell | zb init * | deny
-shell | zb config * | deny
-shell | zb import * | deny
-zb*_* | * | deny
-zb*_add_program | * | deny
-zb*_update_program | * | deny
-zb*_save_snapshot | * | deny
-zb*_fetch_snapshot | * | deny
-zb*_get_path | * | allow
-zb*_get_record | * | allow
-zb*_list_records | * | allow
-zb*_list_findings | * | allow
-zb*_search_records | * | allow
-zb*_read_artifact | * | allow
-zb*_check_finding | * | allow
-zb*_get_status | * | allow
-zb*_score_cvss | * | allow
-zb*_check_repo | * | allow
-zb*_run_gate | * | allow
-zb*_set_poc | * | allow
-zb*_render_stages | * | allow
-question | * | allow
-# research-synthesis.md
-* | * | ask
-external_directory | {{ZUBUG_DATA}}/* | allow
-external_directory | {{ZUBUG_CACHE}}/* | allow
-read | * | allow
-read | *.env | ask
-read | *.env.* | ask
-read | *.env.example | allow
-glob | * | allow
-grep | * | allow
-webfetch | * | allow
-websearch | * | allow
-skill | zubug-data | allow
-skill | zubug-scope | allow
-shell | rg * | allow
-shell | jq * | allow
-shell | find * | allow
-shell | sort * | allow
-zb*_* | * | deny
-zb*_add_program | * | deny
-zb*_update_program | * | deny
-zb*_save_snapshot | * | deny
-zb*_fetch_snapshot | * | deny
-zb*_get_path | * | allow
-zb*_get_record | * | allow
-zb*_list_records | * | allow
-zb*_list_findings | * | allow
-zb*_search_records | * | allow
-zb*_read_artifact | * | allow
-zb*_get_status | * | allow
-shell | zb file pull * | allow
-shell | zb file status | allow
-shell | zb file status * | allow
-shell | zb init * | deny
-shell | zb config * | deny
-shell | zb import * | deny
-shell | zb file push * | deny
-question | * | allow
 # review-assistant.md
 * | * | deny
 zb*_add_program | * | deny
@@ -906,16 +668,11 @@ zboard_task | * | allow
 zboard_read | * | allow
 zboard_post | * | allow
 # review-desk.md
-zboard_task | * | deny
-zboard_tasks | * | deny
-zboard_post | * | deny
-zboard_read | * | deny
-zboard_inbox | * | deny
+* | * | allow
 zb*_add_program | * | deny
 zb*_update_program | * | deny
 zb*_save_snapshot | * | deny
 zb*_fetch_snapshot | * | deny
-shell | zb file * | allow
 # scout.md
 * | * | ask
 external_directory | {{ZUBUG_DATA}}/* | allow
@@ -932,25 +689,13 @@ skill | zubug-hunting | allow
 skill | zubug-data | allow
 skill | zubug-workflow | allow
 skill | zubug-scope | allow
+shell | curl * | allow
+shell | httpx * | allow
 shell | rg * | allow
 shell | jq * | allow
 shell | find * | allow
 shell | sort * | allow
-zb*_* | * | deny
-zb*_get_path | * | allow
-zb*_get_record | * | allow
-zb*_list_records | * | allow
-zb*_list_findings | * | allow
-zb*_search_records | * | allow
-zb*_read_artifact | * | allow
-zb*_get_status | * | allow
-zb*_fetch_policy | * | allow
-zb*_list_snapshots | * | allow
-zb*_read_snapshot | * | allow
-zb*_save_snapshot | * | allow
-zb*_fetch_snapshot | * | allow
-zb*_add_program | * | allow
-zb*_update_program | * | allow
+shell | strings * | allow
 shell | zb file pull * | allow
 shell | zb file status | allow
 shell | zb file status * | allow
@@ -958,6 +703,106 @@ shell | zb init * | deny
 shell | zb config * | deny
 shell | zb import * | deny
 shell | zb file push * | deny
+zb*_* | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_list_snapshots | * | allow
+zb*_read_snapshot | * | allow
+zb*_get_status | * | allow
+zb*_check_repo | * | allow
+zb*_fetch_policy | * | allow
+zb*_save_snapshot | * | allow
+zb*_fetch_snapshot | * | allow
+zb*_add_program | * | allow
+zb*_update_program | * | allow
+question | * | allow
+# strategist.md
+* | * | ask
+external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
+read | * | allow
+read | *.env | ask
+read | *.env.* | ask
+read | *.env.example | allow
+glob | * | allow
+grep | * | allow
+webfetch | * | allow
+websearch | * | allow
+skill | zubug-hunting | allow
+skill | zubug-data | allow
+skill | zubug-scope | allow
+shell | sha256sum * | allow
+shell | rg * | allow
+shell | jq * | allow
+shell | find * | allow
+shell | sort * | allow
+shell | zb file pull * | allow
+shell | zb file status | allow
+shell | zb file status * | allow
+shell | zb init * | deny
+shell | zb config * | deny
+shell | zb import * | deny
+shell | zb file push * | deny
+zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_get_status | * | allow
+question | * | allow
+# triage-gate.md
+* | * | ask
+external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
+read | * | allow
+read | *.env | ask
+read | *.env.* | ask
+read | *.env.example | allow
+glob | * | allow
+grep | * | allow
+webfetch | * | allow
+websearch | * | allow
+skill | zubug-hunting | allow
+skill | submit-report | allow
+skill | hackerone-report-format | allow
+skill | zubug-data | allow
+skill | zubug-scope | allow
+write | {{ZUBUG_DATA}}/findings/**/.scratch/critic/** | allow
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/critic/** | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/critic/** | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/critic/** | allow
+shell | sha256sum * | allow
+shell | unzip -l * | allow
+shell | wc * | allow
+shell | rg * | allow
+shell | jq * | allow
+shell | zb file * | allow
+shell | zb init * | deny
+shell | zb config * | deny
+shell | zb import * | deny
+zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
+zb*_score_cvss | * | allow
+zb*_run_gate | * | allow
 question | * | allow
 # video-review.md
 * | * | ask
@@ -1003,6 +848,125 @@ zb*_get_path | * | allow
 zb*_get_record | * | allow
 zb*_read_artifact | * | allow
 zb*_check_finding | * | allow
+question | * | allow
+# worker.md
+* | * | ask
+external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
+read | * | allow
+read | *.env | ask
+read | *.env.* | ask
+read | *.env.example | allow
+glob | * | allow
+grep | * | allow
+webfetch | * | allow
+websearch | * | allow
+skill | zubug-hunting | allow
+skill | zubug-data | allow
+skill | zubug-workflow | allow
+skill | zubug-scope | allow
+skill | hunter-wiki | allow
+skill | submit-report | allow
+write | {{ZUBUG_DATA}}/findings/** | allow
+edit | {{ZUBUG_DATA}}/findings/** | allow
+write | {{ZUBUG_DATA}}/findings/**/.scratch/stages/** | deny
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/stages/** | deny
+write | {{ZUBUG_CACHE}}/** | allow
+edit | {{ZUBUG_CACHE}}/** | allow
+write | {{ZUBUG_CACHE}}/work/** | ask
+edit | {{ZUBUG_CACHE}}/work/** | ask
+write | {{ZUBUG_CACHE}}/work/findings/** | allow
+edit | {{ZUBUG_CACHE}}/work/findings/** | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/stages/** | deny
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/stages/** | deny
+shell | curl * | allow
+shell | python3 * | allow
+shell | node * | allow
+shell | mitmdump * | allow
+shell | docker * | allow
+shell | jq * | allow
+shell | rg * | allow
+shell | find * | allow
+shell | sha256sum * | allow
+shell | wc * | allow
+shell | strings * | allow
+shell | zb file * | allow
+shell | zb init * | deny
+shell | zb config * | deny
+shell | zb import * | deny
+browse_status | * | allow
+browse_tabs | * | allow
+browse_execute | * | allow
+zboard_task | * | allow
+zboard_tasks | * | allow
+zboard_post | * | allow
+zboard_read | * | allow
+zboard_inbox | * | allow
+zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_list_findings | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
+zb*_get_status | * | allow
+zb*_score_cvss | * | allow
+zb*_read_wiki | * | allow
+zb*_add_wiki_note | * | allow
+zb*_create_finding | * | allow
+zb*_update_finding | * | allow
+zb*_add_ledger_entry | * | allow
+zb*_set_report | * | allow
+zb*_set_compliance | * | allow
+zb*_package_evidence | * | allow
+zb*_render_stages | * | allow
+question | * | allow
+# writer.md
+* | * | ask
+external_directory | {{ZUBUG_DATA}}/* | allow
+external_directory | {{ZUBUG_CACHE}}/* | allow
+read | * | allow
+read | *.env | ask
+read | *.env.* | ask
+read | *.env.example | allow
+glob | * | allow
+grep | * | allow
+skill | submit-report | allow
+skill | hackerone-report-format | allow
+skill | zubug-data | allow
+skill | zubug-scope | allow
+write | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md | allow
+edit | {{ZUBUG_DATA}}/findings/**/.scratch/DRAFT.md | allow
+write | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT.md | allow
+edit | {{ZUBUG_CACHE}}/work/findings/**/.scratch/DRAFT.md | allow
+shell | sha256sum * | allow
+shell | wc * | allow
+shell | rg * | allow
+shell | jq * | allow
+shell | zb file * | allow
+shell | zb init * | deny
+shell | zb config * | deny
+shell | zb import * | deny
+zb*_* | * | deny
+zb*_add_program | * | deny
+zb*_update_program | * | deny
+zb*_save_snapshot | * | deny
+zb*_fetch_snapshot | * | deny
+zb*_get_path | * | allow
+zb*_get_record | * | allow
+zb*_list_records | * | allow
+zb*_search_records | * | allow
+zb*_read_artifact | * | allow
+zb*_check_finding | * | allow
+zb*_score_cvss | * | allow
+zb*_run_gate | * | allow
+zb*_attach_file | * | allow
+zb*_set_receipt | * | allow
 question | * | allow
 "##;
 
@@ -1119,13 +1083,7 @@ fn configs_never_reference_old_browse_or_removed_automation_tools() {
     for path in &files {
         let rel = rel_display(&root, path);
         let text = fs::read_to_string(path).unwrap_or_default();
-        for needle in [
-            "browse_execute",
-            "browse_status",
-            "browse_tabs",
-            "tabs_cleanup",
-            "session_reset",
-        ] {
+        for needle in ["tabs_cleanup", "session_reset"] {
             if text.contains(needle) {
                 browse_hits.push(format!("{}: {}", rel, needle));
             }
