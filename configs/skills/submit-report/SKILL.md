@@ -55,9 +55,9 @@ Record the evidence, not a memory of it:
 
 ## 2. Compose from evidence
 
-- Open the package: report, evidence, hashes, the generated compliance view. On a rework
+- Read the package: report, evidence, hashes, generated compliance view. On a rework
   round, read the latest `.scratch/critic/<round>/CRITIQUE.md` and address its
-  blocking defects; only a first-round drafter has no critic verdict.
+  blocking defects; only a first-round `writer` run has no `triage-gate` verdict.
 - Apply `DRAFT_GUIDELINES.md` sentence by sentence: it owns the form-text
   rules, including introducing every test before referring to it, keeping
   impact demonstrated, and stripping lab identifiers.
@@ -90,20 +90,24 @@ Record the evidence, not a memory of it:
 
 ## 3. Build the local packet
 
-- The drafter never opens the platform. `FORM.md` is the only form text; the
-  drafter validates it and writes `DRAFT.md` with the gate state, form hash,
-  lengths, target and weakness (VRT on Bugcrowd) from the `FORM.md` front
-  matter, attachment hashes, scan result, and checklist.
-- Submission-day live recheck is @zubug-scope (drafter owns it): bind from
-  the finding with
-  `run_gate(program: <program>, assetFrom: "finding:<ref>", live: true)`
-  (zb blocks first on an empty asset; never pass `null`); the dated evidence,
-  or the pending by-hand check, goes in `DRAFT.md`.
-- No browser session, no draft, no form fill. The user pastes `FORM.md` and
-  submits.
-- The drafter records the receipt with `set_receipt` (generated view
-  at `.scratch/stages/60_DRAFTER_RECEIPT.md`) and returns it; the packet
-  path and form hash go back to the foreman.
+- **Build the local packet (`writer`).** `FORM.md` is the only form text; `writer` validates it, runs `run_gate(program, assetFrom: "finding:<ref>", live: true)`, writes `DRAFT.md`, and records `set_receipt`. **PoC video is optional by default** (attach `POC.mp4` only when a passed video exists or program rules mandate video).
+- **15 triage-replicability checks (P09 Stage 5):**
+  1. Fastest proof first and actually runnable.
+  2. Prerequisites block ≤150 words (accounts, tooling, env/geo/WAF, timing, side effects, what attacker doesn't need).
+  3. Every step is an action.
+  4. Every claim-bearing step carries a command.
+  5. ≤60 words prose per step.
+  6. Substitution noted per researcher-owned value.
+  7. No perishable state without fallback.
+  8. No blind write-back.
+  9. Screenshots render cleanly (≤6 default, 7–10 justified exception, >10 fails; zero placeholders; clean full browser UI).
+  10. Attachment names match disk exactly.
+  11. Current desktop browser UA.
+  12. Attached script is co-equal (prompts for creds/host overrides, unmasked ≤3 default + opt-in local masking; >3 shell blocks alongside attached PoC fails).
+  13. Durable repro runbook (`0600` locally, no secrets in `FORM.md`).
+  14. Plain triage language (no `fixture`, no internal phase IDs/agent names, no em dashes, no first person).
+  15. Sizing: **500–1,000 target words, 1,500 hard max**; Summary / Business Impact / H1 Impact ≤130 words each; strip any internal TLDR markers.
+- **Conservative severity & `should-i-submit` discipline:** downgrades outnumber upgrades >6:1 — prove concrete impact, never inflate severity. Read the **full policy (up to 30,000 chars)** + asset notes, quote exclusions verbatim, and run `triage-gate` (Pass 2.5) before user review.
 
 ## 4. Compliance re-check (separate pass)
 

@@ -1,14 +1,14 @@
 # Draft guidelines: submission text
 
-Binding for the `hunter` who writes `FORM.md` and the `drafter` who validates
+Binding for the `worker` who writes `FORM.md` and the `writer` who validates
 it. The triager reads only the form text and the attachments. Anything else
 does not exist for them.
 
 ## 0. Hard stop
 
 - The user always clicks Submit. No agent clicks it, ever, even when a task
-  says to. The drafter returns `Refused: the user performs the final submit.`
-- The drafter never edits the package. Defects go back to the hunter.
+  says to. `writer` returns `Refused: the user performs the final submit.`
+- `writer` never edits the package. Defects go back to `worker`.
 
 ## 1. Introduce every test before referring to it
 

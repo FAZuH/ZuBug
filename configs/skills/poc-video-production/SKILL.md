@@ -12,8 +12,9 @@ description: >-
 
 # PoC video production
 
-One way to make the video, used by the agent that records it and the agent
-that reviews it. The recording agent owns the delivery; this skill owns how.
+One **optional** way to make a PoC video (off the default hunting path — run
+only when requested or mandated by program rules), used by `poc-video` and
+`video-review`.
 
 ## Steps
 
@@ -24,13 +25,13 @@ that reviews it. The recording agent owns the delivery; this skill owns how.
    (`.scratch/video/video-commands.txt`). Done when every case names its
    on-screen event and ends in a readback. `zb video record --check` on the
    generated plan must pass.
-3. **Dry run.** `zb video record --dry-run` runs every step on the isolated
+2. **Dry run.** `zb video record --dry-run` runs every step on the isolated
    display without recording and saves two stills. Read both. In a user
-   review round, return the end still for approval before step 4.
-4. **Record.** `zb video record` records, trims and writes `final.mp4`,
+   review round, return the end still for approval before step 3.
+3. **Record.** `zb video record` records, trims and writes `final.mp4`,
    `capture.log` and one line in `takes.log` at the `.scratch/video/`
    root, beside the round dirs.
-5. **Verify.** Run `references/checklist.md` with the engines. Any failure:
+4. **Verify.** Run `references/checklist.md` with the engines. Any failure:
    discard the take, fix the plan, record again. No cuts, no speed-up.
 
 ## Files

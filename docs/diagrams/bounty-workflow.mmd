@@ -1,57 +1,53 @@
 flowchart TD
+    HD["HuntDeck (read-only ?ask=0)<br/>30d scope diffs, HuntScore, dupe lag"]
     Start(("Start"))
     End((("Submitted")))
 
-    Scout["scout<br/>Discovery, scope, novelty"]
-    Gate1{"Novel and<br/>approved to test?"}
-    Prep["environment<br/>Prep and mission brief"]
-    Gate2{"Mission<br/>approved?"}
-
-    Hunter[["hunter<br/>package, FORM.md, NOTES.md, PoC candidate"]]
-    Poc[["poc<br/>rules gate, fresh rerun, negative control"]]
+    Scout["scout (P00)<br/>Sync zb, full policy <=30k, 3-5 hosts"]
+    Gate1{"run_gate PASS?"}
+    Prep["environment (P01)<br/>A/B (zele, deadbolt), 7-cat graph,<br/>scope_proxy + browser / browse MCP"]
+    Worker[["worker<br/>frontier: 8 classes, P02 matrix,<br/>A<->B IDOR, tail, Stage C, P04b/P05b"]]
+    Strat["strategist (read-only)<br/>watch, <=5 tests, exhaustion vote"]
+    Esc[["escalator (Pass 1.5)<br/>cold-start, <=3 cross-entity,<br/>prereq ledger, counterevidence"]]
     Verdict{"Verdict?"}
-    Approval{"Approval<br/>obtained?"}
-
-    Video[["poc-video<br/>capture, self-check, receipt"]]
-    Draft[["drafter<br/>local packet and receipt"]]
-    Critic[["critic<br/>counterarguments, claims, receipts"]]
+    Pass16[["strategist (Pass 1.6)<br/>SHA-locked disagreement note"]]
+    Video[["poc-video -> video-review<br/>(optional)"]]
+    Writer[["writer (Pass 2)<br/>15 checks, <=1500w, live recheck"]]
+    TG[["triage-gate (Pass 2.5)<br/>should-i-submit + P09/P10"]]
     Ready{"READY?"}
-    Rework[["Rework: re-run hunter / poc / video<br/>depending on finding"]]
-    User{"User review:<br/>submit?"}
+    User{"review-desk / Human<br/>submit? (14-day retest)"}
 
-    X1(["Stop"])
-    X2(["Stop"])
-    X3(["Discard"])
-    X4(["Discard"])
-    X5(["Discard"])
+    X1(["Stop / Hold"])
+    X2(["Closed negative"])
+    X3(["30m timeout / auto-decline<br/>money, ID/KYC, DNS"])
+    X4(["Discard / Rework"])
 
+    HD --> Scout
     Start --> Scout --> Gate1
-    Gate1 -->|"duplicate / no"| X1
-    Gate1 -->|yes| Prep --> Gate2
-    Gate2 -->|no| X2
-    Gate2 -->|yes| Hunter --> Poc --> Verdict
-
-    Verdict -->|"FAIL / no impact"| X3
-    Verdict -->|"rule conflict"| Approval
-    Approval -->|yes| Poc
-    Approval -->|denied| X4
-    Verdict -->|PASS| Video
-
-    Video -->|"checklist fail (max 2)"| Video
-    Video -->|"checklist pass"| Draft --> Critic --> Ready
-    Ready -->|no| Rework
-    Ready -->|yes| User
-    User -->|no| X5
+    Gate1 -->|no| X1
+    Gate1 -->|yes| Prep --> Worker
+    Strat -.-> Worker
+    Worker --> Esc --> Verdict
+    Verdict -->|NEGATIVE| X2
+    Verdict -->|"BLOCKED / NEEDS_APPROVAL"| X3
+    X3 --> Esc
+    Verdict -->|PASS| Pass16 --> Writer
+    Verdict -.->|"optional"| Video
+    Video -.-> Writer
+    Writer --> TG --> Ready
+    Ready -->|REWORK| Worker
+    Ready -->|READY| User
+    User -->|no| X4
     User -->|yes| End
 
     classDef terminal fill:#e8eaf6,stroke:#3949ab,color:#1a237e
     classDef agent fill:#e8f5e9,stroke:#2e7d32,color:#1b5e20
     classDef decision fill:#fff3e0,stroke:#ef6c00,color:#e65100
     classDef stop fill:#ffebee,stroke:#c62828,color:#b71c1c
-    classDef loop fill:#f1f3f5,stroke:#adb5bd,color:#495057,stroke-dasharray:4
+    classDef opt fill:#f1f3f5,stroke:#adb5bd,color:#495057,stroke-dasharray:4
 
     class Start,End terminal
-    class Scout,Prep,Hunter,Poc,Video,Draft,Critic agent
-    class Gate1,Gate2,Verdict,Approval,Ready,User decision
-    class X1,X2,X3,X4,X5 stop
-    class Rework loop
+    class HD,Scout,Prep,Worker,Strat,Esc,Pass16,Writer,TG agent
+    class Gate1,Verdict,Ready,User decision
+    class X1,X2,X3,X4 stop
+    class Video opt
