@@ -337,30 +337,6 @@ pub fn atomic_copy(dest: &Path, data: &[u8], atime_ns: i64, mtime_ns: i64) -> Re
     temp.persist(dest).map_err(|e| os_error_text(&e))
 }
 
-/// Host name for event attribution: $HOSTNAME, then
-/// /proc/sys/kernel/hostname, then the kernel nodename file, else "unknown".
-pub fn hostname() -> String {
-    if let Ok(name) = std::env::var("HOSTNAME") {
-        let trimmed = name.trim().to_string();
-        if !trimmed.is_empty() {
-            return trimmed;
-        }
-    }
-    if let Ok(name) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
-        let trimmed = name.trim().to_string();
-        if !trimmed.is_empty() {
-            return trimmed;
-        }
-    }
-    if let Ok(name) = std::fs::read_to_string("/etc/hostname") {
-        let trimmed = name.trim().to_string();
-        if !trimmed.is_empty() {
-            return trimmed;
-        }
-    }
-    "unknown".to_string()
-}
-
 pub const FILE_LOCK_RETRIES: u32 = 50;
 pub const FILE_LOCK_SLEEP_MS: u64 = 20;
 pub const FILE_LOCK_STALE_SECS: u64 = 60;

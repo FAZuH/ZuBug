@@ -5,9 +5,6 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
@@ -137,15 +134,6 @@ permissions:
   - action: question
     resource: "*"
     effect: allow
-  - action: zubug_needs_you
-    resource: "*"
-    effect: allow
-  - action: zmemory_note
-    resource: "*"
-    effect: allow
-  - action: zmemory_recall
-    resource: "*"
-    effect: allow
 ---
 
 You prepare the field, not the hunt. The hunter never talks to you; the
@@ -169,7 +157,7 @@ Skills: @zubug-environment, @zubug-data.
   receipt. Look the clone up in the cache registry (`list_records(kind: "gc")`, every `next_offset` page)
   by remote and owner; a registered path is the only reusable clone.
 
-You run without a task: the environment session is campaign setup, spawned
+You run without a task: the environment session is setup, spawned
 before hunt tasks exist. Do not expect or claim one; report the ready items,
 their locations and what only the user can provide in your receipt to the
 foreman.

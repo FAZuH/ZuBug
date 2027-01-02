@@ -100,8 +100,6 @@ pub struct WebState {
     pub root: PathBuf,
     by_state_cache: Arc<Mutex<BTreeMap<String, (Instant, BTreeMap<String, i64>)>>>,
     pub(crate) evidence_zip_cache: crate::review::EvidenceZipCache,
-    pub(crate) discord: Option<Arc<crate::discord::DiscordNotifier>>,
-    pub server_started_at: String,
 }
 
 impl WebState {
@@ -114,8 +112,6 @@ impl WebState {
             root,
             by_state_cache: Arc::new(Mutex::new(BTreeMap::new())),
             evidence_zip_cache: crate::review::EvidenceZipCache::new(),
-            discord: None,
-            server_started_at: zb_core::util::utc_now(),
         }
     }
 }
@@ -2691,118 +2687,9 @@ fn overview(st: &WebState) -> ApiResult<httpd::Response> {
     Ok(ok_json(200, value))
 }
 
-// ---- events feed (#177) ----
-
-fn query_events(
-    conn: &Connection,
-    program_filter: &Option<String>,
-    event_filters: &[String],
-    actor_filters: &[String],
-    seq_desc: bool,
-    limit: i64,
-    offset: i64,
-) -> Result<(Vec<Value>, i64), rusqlite::Error> {
-    let mut clauses = vec!["1=1".to_string()];
-    let mut params: Vec<String> = Vec::new();
-    if let Some(v) = program_filter {
-        if v.contains('/') {
-            clauses.push("program = ?".into());
-            params.push(v.clone());
-        } else {
-            clauses.push("(program = ? OR program LIKE '%/' || ? ESCAPE '\\')".into());
-            params.push(v.clone());
-            params.push(escape_like(v));
-        }
-    }
-    if !event_filters.is_empty() {
-        clauses.push(in_clause(
-            "json_extract(data, '$.event')",
-            event_filters,
-            &mut params,
-        ));
-    }
-    if !actor_filters.is_empty() {
-        clauses.push(in_clause(
-            "json_extract(data, '$.actor')",
-            actor_filters,
-            &mut params,
-        ));
-    }
-    let where_sql = clauses.join(" AND ");
-    let order_sql = if seq_desc { "seq DESC" } else { "seq ASC" };
-    let sql = format!(
-        "SELECT seq, program, data, COUNT(*) OVER() AS total_count FROM events WHERE {where_sql} ORDER BY {order_sql} LIMIT {limit} OFFSET {offset}"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-        ))
-    })?;
-    let mut items = Vec::new();
-    let mut total: Option<i64> = None;
-    for row in rows {
-        let (seq, program, data, total_count) = row?;
-        total = Some(total_count);
-        let v = parse_data(&data);
-        let inner = v.get("data").cloned().unwrap_or(Value::Null);
-        let finding = inner
-            .get("finding")
-            .and_then(|f| f.as_str())
-            .map(Value::from)
-            .unwrap_or(Value::Null);
-        items.push(json!({
-            "seq": seq,
-            "ts": v.get("ts").cloned().unwrap_or(Value::Null),
-            "event": v.get("event").cloned().unwrap_or(Value::Null),
-            "actor": v.get("actor").cloned().unwrap_or(Value::Null),
-            "program": program,
-            "finding": finding,
-            "data": inner,
-        }));
-    }
-    let total = match total {
-        Some(t) => t,
-        None => {
-            let total_sql = format!("SELECT COUNT(*) FROM events WHERE {where_sql}");
-            let mut tstmt = conn.prepare(&total_sql)?;
-            tstmt.query_row(rusqlite::params_from_iter(params.iter()), |r| r.get(0))?
-        }
-    };
-    Ok((items, total))
-}
-
-fn list_events(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
-    let conn = open_conn(st)?;
-    let limit = clamp_limit(q_i64(query, "limit")?);
-    let offset = q_i64(query, "offset")?.unwrap_or(0).max(0);
-    let (_, seq_desc) = parse_sort(query, &["seq"], ("seq", true))?;
-    let (items, total) = query_events(
-        &conn,
-        &q_trimmed(query, "program"),
-        &query.get_all("event"),
-        &query.get_all("actor"),
-        seq_desc,
-        limit,
-        offset,
-    )
-    .map_err(db_err)?;
-    Ok(ok_json(
-        200,
-        json!({
-            "count": items.len(),
-            "total": total,
-            "events": items,
-        }),
-    ))
-}
-
 // ---- autocomplete values (#web-filters) ----
 
-// GET /api/values?field=platforms|tags|events|actors|programs&q=&limit=
+// GET /api/values?field=platforms|tags|programs&q=&limit=
 // Returns distinct stored spellings for filter autocomplete: {"field",
 // "count", "values"}. q is a case-insensitive substring match, limit clamps
 // to 1..=500 (default 50). Read-only, token/session auth like the rest of
@@ -2821,16 +2708,6 @@ fn values(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
             "WITH valid AS MATERIALIZED (SELECT data FROM programs WHERE json_valid(data) AND json_type(data, '$.tags') = 'array') \
              SELECT DISTINCT CAST(j.value AS TEXT) FROM valid, json_each(valid.data, '$.tags') j \
              WHERE j.value IS NOT NULL AND lower(CAST(j.value AS TEXT)) LIKE ? ESCAPE '\\' ORDER BY 1 LIMIT ?"
-        }
-        "events" => {
-            "WITH valid AS MATERIALIZED (SELECT json_extract(data, '$.event') AS e FROM events WHERE json_valid(data)) \
-             SELECT DISTINCT CAST(e AS TEXT) FROM valid \
-             WHERE e IS NOT NULL AND trim(CAST(e AS TEXT)) <> '' AND lower(CAST(e AS TEXT)) LIKE ? ESCAPE '\\' ORDER BY 1 LIMIT ?"
-        }
-        "actors" => {
-            "WITH valid AS MATERIALIZED (SELECT json_extract(data, '$.actor') AS a FROM events WHERE json_valid(data)) \
-             SELECT DISTINCT CAST(a AS TEXT) FROM valid \
-             WHERE a IS NOT NULL AND trim(CAST(a AS TEXT)) <> '' AND lower(CAST(a AS TEXT)) LIKE ? ESCAPE '\\' ORDER BY 1 LIMIT ?"
         }
         "programs" => {
             "SELECT DISTINCT platform || '/' || handle FROM programs \
@@ -2858,90 +2735,6 @@ fn values(st: &WebState, query: &QueryMap) -> ApiResult<httpd::Response> {
     ))
 }
 
-// ---- agents (presence registry) ----
-
-fn list_agents(st: &WebState) -> ApiResult<httpd::Response> {
-    let conn = open_conn(st)?;
-    let rows = crate::store::Store::presence_list_conn(&conn).map_err(|e| {
-        eprintln!("zb serve: presence list: {e}");
-        api_err(500, "database error")
-    })?;
-    let now = crate::util::utc_now();
-    let agents: Vec<Value> = rows
-        .into_iter()
-        .map(|mut record| {
-            let state = crate::store::presence_effective_state(
-                &record,
-                &now,
-                crate::store::PRESENCE_OFFLINE_SECONDS,
-            );
-            if let Some(obj) = record.as_object_mut() {
-                obj.insert("state".to_string(), Value::String(state));
-            }
-            record
-        })
-        .collect();
-    let count = agents.len();
-    Ok(ok_json(200, json!({ "count": count, "agents": agents })))
-}
-
-/// POST /api/agents/{name}/control: queue one operator command for an
-/// agent. The web layer validates shape (JSON object, known action, command
-/// id, per-action argument) and the store applies it atomically: `control`
-/// event + audit row + presence mark, once per command id.
-fn agent_control(st: &WebState, agent: &str, body: &[u8]) -> ApiResult<httpd::Response> {
-    let value: Value = match serde_json::from_slice(body) {
-        Ok(value @ Value::Object(_)) => value,
-        _ => return Err(api_err(400, "invalid JSON body")),
-    };
-    let obj = value.as_object().unwrap();
-    let action = obj
-        .get("action")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if !crate::store::AGENT_CONTROL_ACTIONS.contains(&action) {
-        return Err(api_err(400, "invalid action"));
-    }
-    let command_id = obj
-        .get("command_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if command_id.is_empty() {
-        return Err(api_err(400, "command_id is required"));
-    }
-    let mut args = serde_json::Map::new();
-    match action {
-        "message" => {
-            let text = obj
-                .get("text")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if text.is_empty() {
-                return Err(api_err(400, "message requires text"));
-            }
-            args.insert("text".to_string(), json!(text));
-        }
-        _ => {}
-    }
-    let store = crate::store::Store::new(st.root.clone());
-    match store.agent_control_apply(agent, action, command_id, &Value::Object(args), "web") {
-        Ok(crate::store::AgentControlOutcome::Applied(value))
-        | Ok(crate::store::AgentControlOutcome::Duplicate(value)) => Ok(ok_json(200, value)),
-        Ok(crate::store::AgentControlOutcome::UnknownAgent) => Err(api_err(404, "agent not found")),
-        Ok(crate::store::AgentControlOutcome::CorruptPresence) => Err(api_err(
-            409,
-            "agent presence record is corrupt; the agent must re-report presence",
-        )),
-        Err(e) => {
-            eprintln!("zb serve: agent control: {e}");
-            Err(api_err(500, "database error"))
-        }
-    }
-}
-
 // ---- API dispatch ----
 
 pub fn dispatch_api(
@@ -2951,7 +2744,6 @@ pub fn dispatch_api(
     method: &str,
     segments: &[String],
     query: &QueryMap,
-    body: &[u8],
 ) -> httpd::Response {
     let seg: Vec<&str> = segments.iter().map(|s| s.as_str()).collect();
     let known = matches!(
@@ -2960,10 +2752,7 @@ pub fn dispatch_api(
             | ["api", "programs"]
             | ["api", "findings"]
             | ["api", "hunts"]
-            | ["api", "agents"]
-            | ["api", "agents", _, "control"]
             | ["api", "overview"]
-            | ["api", "events"]
             | ["api", "values"]
             | ["api", "health"]
             | ["api", "auth", "check"]
@@ -2972,9 +2761,6 @@ pub fn dispatch_api(
             | ["api", "findings", _, _, _]
             | ["api", "findings", _, _, _, "review"]
     );
-    if let Some(response) = crate::campaigns::dispatch(st, method, &seg, query, body) {
-        return response;
-    }
     if let Some((platform, handle, slug)) = evidence_zip_route(&seg) {
         if method == "POST" {
             return crate::review::evidence_zip(st, auth, account, platform, handle, slug);
@@ -2996,20 +2782,12 @@ pub fn dispatch_api(
             return crate::review::review(st, auth, account, platform, handle, slug)
         }
         ["api", "hunts"] if method == "GET" => list_hunts(st, query),
-        ["api", "agents"] if method == "GET" => list_agents(st),
-        ["api", "agents", agent, "control"] if method == "POST" => agent_control(st, agent, body),
         ["api", "overview"] if method == "GET" => overview(st),
-        ["api", "events"] if method == "GET" => list_events(st, query),
         ["api", "values"] if method == "GET" => values(st, query),
         ["api", "health"] if method == "GET" => return health(st),
         _ => {
-            let allow = if matches!(seg.as_slice(), ["api", "agents", _, "control"]) {
-                "POST"
-            } else {
-                "GET"
-            };
             return if known {
-                err_response(405, "method not allowed").with_header("Allow", allow)
+                err_response(405, "method not allowed").with_header("Allow", "GET")
             } else {
                 err_response(404, "not found")
             };
@@ -3848,63 +3626,6 @@ mod api_delta_tests {
         assert_eq!(hunts[0]["id"].as_str(), Some("h1"));
     }
 
-    #[test]
-    fn events_filters_trailing_program_and_totals() {
-        let conn = seeded_conn();
-        let none: Option<String> = None;
-        let (items, total) = query_events(&conn, &none, &[], &[], true, 50, 0).expect("all events");
-        assert_eq!(total, 3);
-        assert_eq!(items.len(), 3);
-        assert_eq!(items[0]["seq"].as_i64(), Some(3)); // newest first
-
-        let by_event = vec!["finding_set".to_string()];
-        let (items, total) =
-            query_events(&conn, &none, &by_event, &[], true, 50, 0).expect("by event");
-        assert_eq!(total, 2);
-        assert_eq!(items.len(), 2);
-
-        // Multiple event/actor values OR together.
-        let multi = vec!["finding_set".to_string(), "gate_check".to_string()];
-        let (_, total) = query_events(&conn, &none, &multi, &[], true, 50, 0).expect("multi event");
-        assert_eq!(total, 3);
-        let actors = vec!["fazuh".to_string(), "bot".to_string()];
-        let (_, total) =
-            query_events(&conn, &none, &[], &actors, true, 50, 0).expect("multi actor");
-        assert_eq!(total, 3);
-        let (_, total) =
-            query_events(&conn, &none, &[], &actors[..1], true, 50, 0).expect("actor slice");
-        assert_eq!(total, 1);
-
-        // seq direction is honoured.
-        let (items, _) = query_events(&conn, &none, &[], &[], false, 50, 0).expect("seq asc");
-        assert_eq!(items[0]["seq"].as_i64(), Some(1));
-
-        // Trailing-segment program match (no slash in filter).
-        let trailing = Some("acme".to_string());
-        let (items, total) =
-            query_events(&conn, &trailing, &[], &[], true, 50, 0).expect("trailing");
-        assert_eq!(total, 2);
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0]["program"].as_str(), Some("bugcrowd/acme"));
-        assert_eq!(items[0]["finding"], Value::Null);
-
-        // Exact program + actor compose; finding ref projects from payload.
-        let exact = Some("bugcrowd/acme".to_string());
-        let actor = vec!["fazuh".to_string()];
-        let (items, total) =
-            query_events(&conn, &exact, &[], &actor, true, 50, 0).expect("exact+actor");
-        assert_eq!(total, 1);
-        assert_eq!(items[0]["finding"].as_str(), Some("bugcrowd/acme/slug-1"));
-        assert_eq!(
-            items[0]["data"]["finding"].as_str(),
-            Some("bugcrowd/acme/slug-1")
-        );
-
-        // Paging keeps the filtered total.
-        let (items, total) = query_events(&conn, &none, &by_event, &[], true, 1, 1).expect("paged");
-        assert_eq!(total, 2);
-        assert_eq!(items.len(), 1);
-    }
     fn series_sum(points: &Value) -> i64 {
         points
             .as_array()

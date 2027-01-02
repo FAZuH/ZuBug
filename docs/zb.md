@@ -35,10 +35,7 @@ separate.
 │   ├── events                   seq, program, data (one row per event)
 │   ├── finding_reach            program, finding, state, seq, ts (earliest reach per state)
 │   ├── ledger                   seq, data (one row per ledger entry)
-│   ├── snapshots                subject_kind, subject, kind, name, version, source, fetched_at, sha256, text, html, sizes
-│   ├── campaigns / campaign_budget_settings / campaign_stops / campaign_slots
-│   ├── campaign_machines / campaign_machine_joins / campaign_sessions / campaign_reported_findings
-│   └── campaign_requests / campaign_grants
+│   └── snapshots                subject_kind, subject, kind, name, version, source, fetched_at, sha256, text, html, sizes
 ├── configs/
 │   ├── releases/<release>/       {AGENTS.md, agents/, plugins/, skills/, bin/zb}
 │   └── current -> releases/<release>
@@ -120,27 +117,22 @@ expands `~`), and `ZB_BUGCROWD_API_TOKEN` is trimmed as well. A leading `~` or
 `~/` expands through `$HOME` for every root below where the Rust resolver
 accepts it (including `ZUBUG_WEB_DATA_DIR`, `ZUBUG_SNAPSHOT`,
 `ZB_BUGCROWD_TOKEN_FILE` and the serve token file), and for
-`ZUBUG_PROJECT_CONFIG_DIR` in the plugin; the `DISCORD_NOTIFY_SECRETS_FILE`
-override is trimmed and does not expand `~` in both the `discord-notify`
-plugin helper and the Rust server webhook resolution, while the server's
-`server.webhook_file` and `ZUBUG_SERVE_WEBHOOK_FILE` values are trimmed and
-expand a leading `~`. Shell callers such as `install.sh` and the container
-entrypoint check only for zero-length values. The Rust resolver lives in `zb_core::dirs` and
+`ZUBUG_PROJECT_CONFIG_DIR` in the plugin. Shell callers such as `install.sh`
+and the container entrypoint check only for zero-length values. The Rust
+resolver lives in `zb_core::dirs` and
 the plugins mirror the same chains where they resolve paths in TypeScript.
 
 | Root | Resolution order (highest first) | Default |
 |---|---|---|
 | Store root (`store.db`, records, release tree) | `--root` > `ZUBUG_DATA` > nearest `.zubug` marker (workspace marker `store`) > `XDG_DATA_HOME/zubug` > `HOME/.local/share/zubug` | `~/.local/share/zubug` |
-| Config dir (`credentials.json`, `bugcrowd-token`, Discord secrets) | `ZUBUG_CONFIG_DIR` > `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug` | `~/.config/zubug` |
+| Config dir (`credentials.json`, `bugcrowd-token`) | `ZUBUG_CONFIG_DIR` > `XDG_CONFIG_HOME/zubug` > `HOME/.config/zubug` | `~/.config/zubug` |
 | Cache root (wiki clone, gc logs, temporary staging, `zb file` working copies in `work/`) | `ZUBUG_CACHE` > `XDG_CACHE_HOME/zubug` > `HOME/.cache/zubug` | `~/.cache/zubug` |
 | Web state dir (`auth.db`: accounts, sessions, assignments, token resets) | `ZUBUG_WEB_DATA_DIR` > store root | `<store>` |
 | Web snapshot file (read-only fallback) | `ZUBUG_SNAPSHOT` > `ZUBUG_WEB_DATA_DIR/snapshot.db` > `<store>/web-snapshot.db` | `<store>/web-snapshot.db` |
 | Server token file | `zb serve --token-file` > `ZUBUG_SERVE_TOKEN_FILE` > `config.json` `server.token_file` | required (no implicit path) |
 | Admin token file | `zb serve --admin-token-file` > `ZUBUG_ADMIN_TOKEN_FILE` > `config.json` `server.admin_token_file` | required (no implicit path) |
-| Server Discord webhook file | `config.json` `server.webhook_file` > `ZUBUG_SERVE_WEBHOOK_FILE` > `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` when present | none (no Discord message) |
 | Install bin dir (`zb` symlink) | `ZUBUG_BIN_DIR` > `XDG_BIN_HOME` > `HOME/.local/bin` | `~/.local/bin` |
 | Plugin project config dir (`plugin.json`, `config.env`, `token`) | `ZUBUG_PROJECT_CONFIG_DIR` > `<project>/.opencode/zubug` | `<project>/.opencode/zubug` |
-| Discord notify secrets file | `DISCORD_NOTIFY_SECRETS_FILE` > `<config dir>/secrets/discord/notify.key` | `<config dir>/secrets/discord/notify.key` |
 | Bugcrowd policy token file | `ZB_BUGCROWD_TOKEN_FILE` > `<config dir>/bugcrowd-token` (with `ZB_BUGCROWD_API_TOKEN` ahead of both) | `<config dir>/bugcrowd-token` |
 | Workspace pointer | `zb init DIR` / `--workspace PATH` / `config.json` `workspace` | none |
 
@@ -162,6 +154,58 @@ Old store markers `{"version": 1}` are still read as stores. `zb init`
 creates the root, the store marker, the artifact directories and
 `store.db` with its tables (idempotent: existing tables and the schema
 version are left alone).
+
+### Schema migrations
+
+`zb init` (and the store bootstrap that opens the database for writing)
+applies the released migrations in order. The current schema version is 11.
+
+Schema 11 removes the tables that only the removed workflow-automation
+features used. Before dropping them, it copies the whole store next to it
+with `VACUUM INTO`:
+
+```text
+<store>/store.db.archive-v<old>-<YYYYMMDDTHHMMSSZ>.db
+```
+
+`<old>` is the schema version being migrated from (for example `v10`), and
+the stamp is UTC. The file is mode `0600` and is never overwritten: a second
+archive in the same second gets `-2`, `-3`, and so on before `.db`. It is a
+full SQLite database holding every table and row as they were before the
+migration, including the kept tables.
+
+- The archive is written only when at least one of the dropped tables has
+  rows. A fresh store, or one whose dropped tables are empty or absent,
+  migrates with no archive. Once the store is at version 11, later opens never
+  archive again.
+- The archive runs before the drops, in the migration transaction. If it fails
+  (unwritable store directory, disk full, and so on), the migration fails,
+  the store stays at the old version, and nothing is dropped.
+- To read an archive, open it with any SQLite tool, for example
+  `sqlite3 store.db.archive-v10-<stamp>.db 'SELECT id, status FROM campaigns;'`.
+  It is a snapshot, not a live store: copy it off the host and delete it when
+  no longer needed.
+
+The tables schema 11 drops are: `agent_presence`, `agent_events`,
+`agent_event_meta`, `agent_control_audit`, `campaign_budget_settings`,
+`campaigns`, `campaign_machine_joins`, `campaign_machines`,
+`campaign_sessions`, `campaign_reported_findings`, `campaign_stops`,
+`campaign_slots`, `campaign_requests` and `campaign_grants`. The `events`
+table and its triggers, `finding_reach`, `event_reach` and every other table
+stay.
+
+An older `zb` binary (schema 10) on a migrated store refuses to migrate or
+initialize it: `zb doctor` reports the schema as newer than it supports, and
+`zb init` fails with `store schema version 11 is newer than this zb supports
+(10); update zb`. An older binary that opens the database without that check
+can still read the kept tables, but its removed-feature routes and commands
+fail because their tables are gone. To go back to an older binary, stop every
+`zb` process that uses the store, remove (or move aside) `store.db-wal` and
+`store.db-shm`, then copy the archive over `store.db` (or restore a backup)
+before starting the old binary. Leaving a stale `store.db-wal` beside the
+restored file can corrupt it or replay newer writes. Restoring the archive
+discards everything written after the migration (new or changed records,
+events, hunts and findings).
 
 ## Records
 
@@ -327,7 +371,7 @@ fetch_policy {program: "example", url: "https://example.com/policy"}
 save_snapshot {program: "example", kind: "scope", name: "scope", source: "https://example.com/scope", file: ".scratch/scope.json"}   # {text, html} JSON capture file
 save_snapshot {program: "example", kind: "testing", name: "page", source: "https://example.com/testing", notStated: true}   # checked, page does not state this kind
 fetch_snapshot {program: "example", kind: "scope", name: "scope", url: "https://example.com/scope"}
-fetch_snapshot {program: "example", kind: "announcements", name: "page", url: "https://example.com/page", login: true}   # render in the server's login browser
+fetch_snapshot {program: "example", kind: "announcements", name: "page", url: "https://example.com/page", login: true}   # render in the owner's browser over CDP
 fetch_snapshot {platform: "hackerone", kind: "disclosure", name: "disclosure", url: "https://example.com/disclosure"}
 fetch_snapshot {platform: "yeswehack", kind: "disclosure", name: "disclosure"}   # public VDP content JSON; url optional
 list_snapshots {program: "example"}        # latest version, kept versions and sizes per kind and name
@@ -346,9 +390,6 @@ check_finding {ref: "<finding>", check: "evidence"}   # sidecar hash + SHA256SUM
 #   `package_evidence` (repackage), which changes recorded hashes.
 #   Links inside the evidence folder are skipped; a `.scratch` or evidence
 #   folder that is a link out of the finding is refused.
-
-report_presence {agent: "NAME", machine: "M", session: "S", project: "P", state: "busy"}   # upsert this agent's presence (last_seen stamped now, first_seen kept)
-poll_events {agent: "NAME", cursor: 0, ack: 0, limit: 50}   # poll this agent's addressed event channel
 
 read_wiki {page: "insecure-direct-object-references"}   # or a clone-relative path; prints the file verbatim
 read_wiki {query: "IDOR"}                  # path:line:match lines, cap 100 with total-count note
@@ -441,7 +482,7 @@ row/group; when priority 4 is present, priority 5 amounts are dropped.
 
 ### Snapshots (program and platform pages)
 
-Full page snapshots are stored in the `snapshots` table (schema v10) for a
+Full page snapshots are stored in the `snapshots` table for a
 program (`subject` is `platform/handle`) or a platform (`subject` is the
 platform id). Each row keeps `kind`, `name`, `version`, `source`, `fetched_at`,
 `sha256`, `text`, `html`, `text_bytes`, `html_bytes` and `login_wall`; the
@@ -471,25 +512,22 @@ subject must exist.
   login or JavaScript is fetched with `fetch_snapshot` first: it fetches
   over HTTP on the server, refuses a response over 8 MiB, saves its text and
   raw HTML when the page has visible text, and never logs in. A page that
-  needs the server's login browser (JavaScript-rendered or login-gated) is
-  fetched with `fetch_snapshot` `login: true`: it renders in the login browser over CDP, allowlisted hosts only,
-  and refuses login walls: a visible password input, a visible username-first
-  login form or a login-wall redirect (see "Login browser capture" below).
-  `huntbrowser` is for browsing only: never use it to capture a snapshot, and
-  never write a snapshot capture file yourself. A login wall is refused and
-  writes nothing: the agent files a "needs you" request naming the program and
-  page, and the user logs in through the remote view; never log in yourself.
-  Credentials stay out of snapshots and records. If a version was already
-  saved before the wall appeared, mark it with `save_snapshot` `loginWall:
-  true`. The login browser is opt-in and
-  may not be running; if it is not configured, the agent reports `Needs:
-  snapshot capture failed: login browser not configured (enable the login
-  browser)`; if the server is too old for `login`/`loginWall`, `Needs:
-  snapshot capture failed: login browser not configured (server upgrade
-  needed)`. Never fall back to inline page text, `notStated`, or `huntbrowser`.
-  If the `huntbrowser_browser_*` tools are not listed, the agent reports
-  `Needs: browser setup (huntbrowser MCP not configured)` and continues with
-  non-browser work; never use `browse` or the user's computer. Binary
+  needs a browser (JavaScript-rendered or login-gated) is
+  fetched with `fetch_snapshot` `login: true`: it renders in the browser the
+  owner connected by hand, over CDP, allowlisted hosts only, and refuses login
+  walls: a visible password input, a visible username-first login form or a
+  login-wall redirect (see "Login browser capture" below). Never write a
+  snapshot capture file yourself. A login wall is refused and writes nothing:
+  report to the owner in the session that the program and page need a login;
+  never log in yourself. Credentials stay out of snapshots and records. If a
+  version was already saved before the wall appeared, mark it with
+  `save_snapshot` `loginWall: true`. The browser is the owner's own, connected
+  by hand, and may not be running; if it is not configured, the agent reports
+  `Needs: snapshot capture failed: login browser not configured (owner must
+  connect the browser by hand)`; if the server is too old for
+  `login`/`loginWall`, `Needs: snapshot capture failed: login browser not
+  configured (server upgrade needed)`. Never fall back to inline page text or
+  `notStated`. Binary
   attachments and downloads are not captured; `kind=attachments` stores the
   visible text/HTML of the attachments page, not the files.
 - `save_snapshot` never takes rendered text or HTML as tool arguments. It
@@ -590,10 +628,10 @@ and if that also fails nothing is saved.
 #### Login browser capture
 
 `fetch_snapshot` with `login: true` renders
-the page in the server's login browser over CDP and saves its visible text and
-HTML. The compose deployment runs it as the optional `login-browser` service
-(see [deploy/zb-serve/README.md](../deploy/zb-serve/README.md#the-login-browser)).
-It is configured only by the zb server process environment:
+the page in the browser the owner connected by hand, over CDP, and saves its
+visible text and HTML. No browser is provisioned or hosted by zb or the
+deployment: the owner starts their own browser and connects it by hand. The
+server attaches to it through these environment variables only:
 
 - `ZB_LOGIN_BROWSER_CDP_URL`: the browser's CDP HTTP base URL (for example
   `http://127.0.0.1:9222`). Plain `http://`/`ws://` only; no TLS.
@@ -640,58 +678,11 @@ context, navigates, reads and closes it; it never reuses or closes the user's
 existing tabs.
 
 If `fetch_snapshot` returns "login browser not configured", report `Needs:
-snapshot capture failed: login browser not configured (enable the login
-browser)`. If an older zb server rejects `login` or `loginWall`, report
+snapshot capture failed: login browser not configured (owner must connect the
+browser by hand)`. If an older zb server rejects `login` or `loginWall`, report
 `Needs: snapshot capture failed: login browser not configured (server upgrade
-needed)`. Never fall back to inline page text,
-`notStated`, or `huntbrowser`. Never mark a login wall as `notStated`.
-
-#### Huntbrowser MCP setup
-
-`huntbrowser` is the clean browser agents use for browsing only; snapshots go
-through `fetch_snapshot` (public) or `fetch_snapshot` with `login: true` (the
-server's login browser). The compose deployment runs it by default (see
-[deploy/zb-serve/README.md](../deploy/zb-serve/README.md#the-clean-browser)).
-It is reached through the ZuBug proxy at `/huntbrowser/mcp` with the same
-ZuBug server token used by `zb mcp connect --http` / `zb mcp proxy`; no new
-token is needed. Add the entry to the workspace's `.opencode/opencode.json`
-(or `.opencode/opencode.jsonc`) under `mcp.servers`:
-
-```json
-{
-  "mcp": {
-    "servers": {
-      "huntbrowser": {
-        "type": "remote",
-        "url": "http://<public-host>/huntbrowser/mcp",
-        "oauth": false,
-        "headers": {
-          "Authorization": "Bearer {file:<token>}"
-        }
-      }
-    }
-  }
-}
-```
-
-`<public-host>` is the ZuBug server's public host and `<token>` is the path to
-a file holding the ZuBug server token (mode `0600`). OpenCode names the tools
-`huntbrowser_browser_*`; scout allows them and denies
-`huntbrowser_browser_run_code_unsafe` (the relay also refuses that tool). The
-relay keeps one browser context per OpenCode session, times it out after 15
-minutes idle, and runs at most 8 contexts at once; a call is refused when the
-relay ran out of browser contexts. If the `huntbrowser_browser_*` tools are
-not listed, agents report `Needs: browser setup (huntbrowser MCP not
-configured)` and continue with non-browser work; they never use `browse` or
-the user's computer. Remove any old `browse` MCP entry and its
-`OPENCODE_BROWSER_*` environment variables from the workspace config.
-
-The login browser is configured on the zb server, not in the workspace:
-`ZB_LOGIN_BROWSER_CDP_URL` and `ZB_LOGIN_BROWSER_HOSTS` (see "Login browser
-capture" above). It is opt-in and may not be running; when it is not
-configured, agents report `Needs: snapshot capture failed: login browser not
-configured (enable the login browser)`, and when a page is a login wall they
-file a "needs you" request and the user logs in through the remote view.
+needed)`. Never fall back to inline page text or `notStated`. Never mark a
+login wall as `notStated`.
 
 `create_finding` with `hunt` takes the hunt's asset. An `asset` that differs is
 refused, unless the hunt asset is a wildcard or repository-owner scope row and
@@ -1313,7 +1304,7 @@ is not strict JSON (zb reads no comments or trailing commas) and mentions `zb`.
 |---|---|
 | `init`, `workspace`, `mcp`, `auth`, `account`, `serve`, `file`, `gc`, `import`, `doctor` | `platform`, `vendor`, `program`, `hunt`, `finding` (except `remote`, `migrate`), `ledger`, `policy`, `snapshot`, `gate`, `path`, `status` |
 | `schema`, `cvss score`, `config show`/`set` | `report`, `compliance`, `poc`, `receipt`, `stages`, `check`, `video set` |
-| `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `evidence`, `agent` |
+| `video record`/`frames`/`scan`/`fillcheck` | `wiki note`, `evidence` |
 | `wiki` except notes, `finding migrate` | |
 
 In a server workspace, `finding remote` is also refused; in a local store it
@@ -1530,7 +1521,6 @@ ZUBUG_SERVE_TOKEN_FILE=~/.config/zubug/server-token ZUBUG_ADMIN_TOKEN_FILE=~/.co
 zb serve                      # server.bind / server.port / server.token_file / server.admin_token_file from config.json
 zb config set server.bind=127.0.0.1 server.port=8765 server.token_file=~/.config/zubug/server-token server.admin_token_file=~/.config/zubug/admin-token
 zb config set server.origin=https://hunt-host.example/zb   # public origin + optional path prefix
-zb config set server.webhook_file=~/.config/zubug/secrets/discord/notify.key
 ```
 
 Transport is MCP Streamable HTTP under `/mcp`: a `POST` carries one
@@ -1549,8 +1539,9 @@ still runs the real `zb` CLI as a child.
 `/admin/mcp` is the separate admin endpoint: `POST`, `GET` and `DELETE`
 behave like `/mcp` (same JSON-RPC dispatch, SSE stream and in-memory
 session handling), but it accepts only the admin bearer token and serves
-only the `fleet` toolset. Its query string is ignored: `?toolsets=` cannot
-narrow or widen it. `/admin/mcp/*` is reserved and answers `404`; other
+no tools (the fleet toolset is removed; the endpoint and admin token stay).
+Its query string is ignored: `?toolsets=` cannot narrow or widen it.
+`/admin/mcp/*` is reserved and answers `404`; other
 paths do not fall through to the web UI.
 
 `/files/` moves the files of a record between machines; `<kind>` is `finding`,
@@ -1605,12 +1596,11 @@ when relative, and must be inside it. Over stdio it is any file the server can
 read. `set_poc` also takes `sections` and `checklist`, and `set_video` takes
 `script`, as JSON text. One value holds at most 131071 bytes.
 
-The MCP (`/mcp`), file, git and plugin (`/plugin/*`) routes require the
+The MCP (`/mcp`), file and git routes require the
 serve bearer token, including on loopback; there is no unauthenticated MCP
-endpoint and no separate MCP OAuth layer. Plugin routes do not accept the web
-session cookie. Git routes also accept the token as the password of a Basic
-credential (any username), because git clients cannot send a Bearer
-header without extra configuration; their 401 advertises
+endpoint and no separate MCP OAuth layer. Git routes also accept the token as
+the password of a Basic credential (any username), because git clients cannot
+send a Bearer header without extra configuration; their 401 advertises
 `Basic realm="zb"`. `/admin/mcp` requires the separate admin bearer token;
 it refuses the serve token, and `/mcp` refuses the admin token.
 `/api/auth/check` accepts only the serve token. The serve token file path is
@@ -1626,9 +1616,9 @@ values must differ, the token values themselves are never argv or config, and
 each file must be mode `0600` (group/other bits are refused) and is never
 logged.
 A missing or wrong token is a `401`, with an empty body on `/mcp` and git
-routes and a JSON error on `/files/` and `/plugin/*`. Requests
+routes and a JSON error on `/files/`. Requests
 carrying a browser `Origin` header are refused (`403`) on these routes:
-there is no CORS surface for MCP, files, plugin or git. Rotate by replacing the file and
+there is no CORS surface for MCP, files or git. Rotate by replacing the file and
 restarting, or from the web Settings page (below), which rewrites the
 file and swaps the accepted hash in memory so the old token fails
 immediately. The server is plain HTTP, so keep it on loopback, a
@@ -1644,39 +1634,17 @@ serves the embedded frontend build (see web/; Docker builds run
 the frontend build first, and a server built without it 404s static
 routes while serving the API normally). `GET /api/health` is public. The
 data endpoints (`/api/stats`, `/api/programs`, `/api/findings`,
-`/api/hunts`, `/api/agents`, `/api/overview`, `/api/events`,
-`/api/values`)
+`/api/hunts`, `/api/overview`, `/api/values`)
 require a web session cookie and answer `401` JSON without one; handlers
 read the store read-only (with the snapshot fallback when the live
 database cannot be opened read-only). List endpoints accept repeated or
-comma-joined token filters (`state`, `severity`, `event`, `actor`) with
+comma-joined token filters (`state`, `severity`) with
 single values unchanged, plus a whitelisted `sort`/`dir` ordering per
-endpoint; `/api/values?field=platforms|tags|events|actors|programs&q=&limit=`
+endpoint; `/api/values?field=platforms|tags|programs&q=&limit=`
 returns distinct stored spellings (`programs` as `platform/handle`) for
 filter autocomplete. Finding list rows and detail objects carry `updated_at`
 (UTC ISO 8601, the row's last write time; triggers set it on insert and update,
-and v10 backfills it from `submitted`). `/api/agents` lists the agent
-presence registry (`agent`, `machine`, `session`, `project`,
-`state`, `first_seen`, `last_seen`) and projects `state` as `offline`
-when `last_seen` is older than `PRESENCE_OFFLINE_SECONDS` (120 s); a read
-never rewrites the stored row. `POST /api/agents/{name}/control` is the one
-write route: with the session cookie it queues one addressed `control` event
-for that agent (`pause`, `resume`, `stop`, `message`) in a single
-transaction that also writes an `agent_control_audit` row, keyed by the
-caller's `command_id` so a retry applies exactly once. `pause`/`stop` mark
-presence `paused`; `resume` restores the
-pre-pause state unless a newer heartbeat changed it. The notice reaches the
-agent only through the plugin that injects it.
-
-Addressed agent events (`poll_events` MCP tool) are the
-durable server->agent channel a plugin polls: one agent polls with a cursor
-and gets only its own events, acks what it processed, and unacked events are
-redelivered (at-least-once). Events are
-retained 7 days; a cursor older than that is refused instead of silently
-skipping events, including when the rows it points at were already acked
-(acked rows age out too). Recover from that error by polling with a large
-cursor or reading `latest_cursor`: the pruned range cannot be replayed. The
-SSE stream is not this channel: it is process-wide and unaddressed.
+and v10 backfills it from `submitted`).
 
 Web login uses accounts stored separately from the store in the web state dir
 (`ZUBUG_WEB_DATA_DIR`, default the store root) as `auth.db`: accounts
@@ -1722,7 +1690,7 @@ enabled account counts. An unassigned, taken-back or unknown finding answers
 `404`, like one that does not exist; `GET /api/findings` is filtered before
 counting or paging. A reviewer save is limited to `FORM.md` and `NOTES.md` of
 an assigned finding and puts `by: <name>` in the commit. A reviewer gets no
-hunts, programs, overview, stats, events, agents, filter values, ledger, token
+hunts, programs, overview, stats, filter values, ledger, token
 reset, evidence-zip rebuild, new video brief or Agent Board access. Admin
 sessions see every finding and keep every admin route unchanged.
 
@@ -1903,382 +1871,7 @@ Limits:
 - `/review` has no evidence zip check and no PoC verdict. It warns (`EVIDENCE`)
   when a PoC receipt evidence file changed, is missing or is unreadable.
 
-#### Campaigns, budgets, machines and plugin routes
-
-Campaigns, budgets and machine state are durable in `store.db` (schema v10).
-The `/api/campaigns`, `/api/budgets`, `/api/machines` and `/api/requests` routes are admin-only:
-they need the admin web session cookie (a reviewer gets `403` and no cookie is
-`401`), and a present `Origin` on a mutation (`POST`, `PUT` or `DELETE`) must
-match `Host`. They use the usual
-`{"error":"..."}` errors, UTC `YYYY-MM-DDTHH:MM:SSZ` timestamps and list shape
-`{"count","total","<items>"}` with `limit`/`offset`. The `/plugin/*` routes use
-the bearer token only, as described under HTTP endpoint above, and refuse an
-`Origin` header.
-
-**Budgets (admin only).** Standing fleet settings survive between campaigns;
-counts restart with each campaign.
-
-| Route | Request | Answer |
-| --- | --- | --- |
-| `GET /api/budgets` | | the stored settings object; defaults `fleet:{}`, `machines:{}`, `warn_grace:{percent:120,seconds:300}` |
-| `POST /api/budgets` | the whole settings object | `200` the saved object; replacing the object leaves out any budget it omits |
-
-```json
-{
-  "fleet": {
-    "time_seconds": {"limit": 14400, "mode": "warn"},
-    "tokens": {"limit": 5000000, "mode": "warn"},
-    "findings": {"limit": 3, "mode": "soft", "min_severity": "high", "counts_from": "poc_verified"}
-  },
-  "machines": {
-    "hunt-box-1": {
-      "tokens": {"limit": 2000000, "mode": "warn"},
-      "subagents": {"limit": 4}
-    }
-  },
-  "warn_grace": {"percent": 120, "seconds": 300}
-}
-```
-
-Every budget is optional and has a positive integer `limit`. `mode` is `warn`,
-`soft` or `force` (default `warn` for time and tokens, `soft` for findings);
-`subagents` has no `mode` and is per-machine only. A fleet `subagents` budget
-answers `400`, `GET` never returns one, and a stored one from an older server is
-ignored and dropped on the next save. A findings budget may filter by
-`min_severity` or `min_price_usd`, not both; `counts_from` defaults to
-`poc_verified`. `warn_grace.percent` is at least 100 and `warn_grace.seconds`
-is at least 0. Bad shapes answer `400`. A change applies to the running
-campaign at once, and a changed budget that now finds usage below its new limit
-(or is removed) clears its stored stop; when that clears the last fleet stop, a
-stopped campaign goes back to running by itself.
-
-**Campaigns (admin only).**
-
-| Route | Does |
-| --- | --- |
-| `GET /api/campaigns` | list, newest first; each item is the campaign object; `limit`/`offset` |
-| `POST /api/campaigns` | create a `prepared` campaign (`201`); a second prepared one is `409` |
-| `GET /api/campaigns/<id>` | campaign, usage, limits, stops, findings, grants |
-| `POST /api/campaigns/<id>/grants/<grant>/revoke` | revoke an allow-for-campaign grant (`204`) |
-| `POST /api/campaigns/<id>` | change `instruction`, `targets`, `permission_timeout_minutes`; while `prepared` also `programs` and `coordinator_machine` (`409` otherwise) |
-| `DELETE /api/campaigns/<id>` | discard a `prepared` campaign (`204`, `409` otherwise) |
-| `POST /api/campaigns/<id>/start` | start the prepared campaign; `409` while another is running |
-| `POST /api/campaigns/<id>/stop` | fleet admin stop; body `{"mode":"force"}` (default) |
-| `POST /api/campaigns/<id>/resume` | clear the admin stop and any budget stop whose usage is under its limit; a remaining fleet stop answers `409` with the reason |
-| `GET /api/requests?status=pending` | pending permissions, questions and needs-you requests with the Overview `total`; `limit`/`offset` |
-| `POST /api/requests/<id>/decision` | decide one (`approve_once`, `approve_campaign`, `answer`, `done`, `refuse` with an optional message); a repeat of the same decision answers `200` with `"deduplicated": true`, a different or late one is `409` |
-
-A campaign is `prepared`, `running`, `stopped` or `ended`. At most one is
-prepared and at most one is running or stopped. Starting the prepared one ends
-a stopped one; a fleet stop (any cause) sets `stopped`, a machine stop leaves
-the status alone. A `null` coordinator makes the server pick a random machine
-among those that are healthy, not excluded, not stopped and have a subagent
-cap at start and store it; no such machine is `409`. A named coordinator must
-be an existing machine (`400` at create or update if unknown), must be healthy,
-not excluded, not stopped and have a subagent cap at start (`409` otherwise).
-While a campaign is `running`, the server moves the coordinator to another
-eligible machine (healthy, not excluded, not stopped, with a subagent cap) when
-the current coordinator has been unhealthy for 10 minutes; exclusion alone does
-not move it, and a machine that is both excluded and unhealthy for 10 minutes
-does.
-Only the running server moves a coordinator (a local read of the store does
-not), and server downtime does not count as machine silence: the unhealthy
-clock starts no earlier than the server's start. The move keeps `started_at`,
-joins the new coordinator, and leaves the old machine joined as a foreman. If
-no eligible machine exists, the coordinator stays until one is available. A
-`stopped` campaign does not move; resuming it lets the next server request
-move it if the coordinator is still unhealthy. The web page sees the move as
-the new `coordinator_machine` on the campaign and `assignment.coordinator`
-true for the new machine and false for the old one on `GET /api/machines`. The
-campaign object is:
-
-```json
-{
-  "id": "c-3",
-  "status": "running",
-  "programs": ["example-platform/example-program"],
-  "instruction": "Look at the export features.",
-  "targets": ["app.example.com"],
-  "coordinator_machine": "hunt-box-1",
-  "permission_timeout_minutes": 30,
-  "created_at": "2026-01-05T09:50:00Z",
-  "started_at": "2026-01-05T10:00:00Z",
-  "ended_at": null
-}
-```
-
-`GET /api/campaigns/<id>` answers `campaign`, `usage`
-(`fleet` and per-machine `time_seconds`, `tokens`, `findings`, `subagents`),
-`limits` (one entry per configured budget, with `scope`, optional `machine`,
-`budget`, `limit`, `used`, and `mode` except for `subagents`), `stops`,
-`findings` (the refs counted by the fleet findings budget, or by the default
-rule when no fleet findings budget exists) and `grants` (allow-for-campaign
-grants `{"id","tool","target","created_at"}`; a target is shown redacted, while
-matching uses the hash of the raw target). There is no `waiting` field; a
-machine's model or quota stop is read from `GET /api/machines`. A campaign stop
-is `{"scope","machine"?,"cause","budget"?,"mode","since","interrupt"}`;
-`cause` is `budget` or `admin` (admin has no `budget`). `interrupt` is true for
-`force`, or for `warn` at `warn_grace.percent` of the budget or
-`warn_grace.seconds` after the stop's `since`.
-
-**Budget rules.** There is one budget evaluation path for check-in, slots and
-the web:
-
-- Tokens sum only sessions whose latest check-in report has `counts: true`; the
-  plugin sets that flag. The server keeps the highest value of each token field
-  per session (a lower or repeated report never lowers it), sums `input`,
-  `output`, `reasoning` and `cache_write`, and never counts `cache_read`.
-- Time is wall time from the campaign start (machine: from when it joined),
-  including stopped time. Raising a time budget only resumes once the new limit
-  is above time already passed.
-- Findings count when a campaign session (machine: a session on that machine)
-  reported the ref, when the finding first reached `counts_from` no earlier than
-  the start (machine: join) according to the store's `finding_set` events, and
-  when it passes the budget filter: current `min_severity`, or a resolved price
-  whose `band.low` is at least `min_price_usd`. Creating a finding emits
-  `finding_set` with `state_from: null` and `state_to` the initial state (on
-  every creation path, including import), so a finding created at or above
-  `counts_from` during the campaign counts. A finding with no resolved price
-  does not count towards a price filter. Once counted, a later state change does
-  not remove it; a later severity or price change does move the count.
-- A budget function stores a budget stop the first time it sees a limit reached,
-  so a later drop in the count does not resume by itself. A budget change that
-  puts usage under the new limit removes the stop; `resume` also removes budget
-  stops whose usage is now under their limit (for example after a severity was
-  lowered). The check-in `stop` is the strictest applicable stop for that
-  machine (fleet and machine budgets): interrupt now, then `warn`, then `soft`.
-- Subagent budgets count the hunting-pipeline subagents (hunters, PoC, setup,
-  video, drafting and their reviewers, plus a scout run by the coordinator);
-  coordinator, foreman (the `orchestrator` role) and review desk sessions are
-  not counted. The plugin expresses this with the session
-  `counts` flag, and a session entry without `counts` is a `400`. The machine
-  subagent cap is the only cap; the plugin asks for a slot only for a subagent
-  that counts and keeps the machine's cap filled. A machine with no subagent
-  cap gets no new work. Slots are machine capped, expire 90 s after the last
-  renewal (listing the slot in `check-in.slots` renews it), a `DELETE` frees
-  one, and a new `boot_id` frees the machine's slots (reporting them in
-  `gone_slots` next time).
-
-**Machines (admin only).** `GET /api/machines` lists `name`, `healthy`,
-`problems` (`no_check_in`, `version`, `workspace`, `model`, `context_watch`),
-`last_check_in`, `zb_version`, `auto_accept`, `excluded`, `subagent_cap`
-(number or `null`), `work_blocked` (`null`, `unhealthy`, `excluded`, `model`,
-`quota` or `no_subagent_cap`), `model` (chosen `ModelRef` or `null`),
-`current_model` (reported `ModelRef` or `null`), `models` (reported `ModelRef`
-list), `stop` (`null` or `{"reason":"model"|"quota","since","detail"}`),
-`assignment` (`{"coordinator","orchestrator"}`) and `warnings` (`kind`
-`woken_without_work` or `gave_up`; the plugin reports `gave_up` when it gave up
-keeping the machine's subagent cap filled after repeated failed nudges to the
-foreman). A `ModelRef` is
-`{"providerID","id","variant"?}`. `healthy` and `problems` are health only;
-`work_blocked` is the first of `unhealthy`, `excluded`, a `model`/`quota`
-stop, `no_subagent_cap` that applies. A machine is healthy when it checked in
-within 120 s, its `zb_version` has the server's major/minor version, and its
-readiness reports `workspace`, `model` and `context_watch` all true. An
-unhealthy machine frees its slots in `check-in.slots` and gets no work
-(`campaign.assignment: null` if it has joined the live campaign, otherwise
-`campaign: null`); it does not join while unhealthy. `POST /api/machines/<name>`
-takes `{"auto_accept": true|false}`, `{"excluded": true|false}`,
-`{"model": ModelRef|null}` and/or `{"resume": true}` (any one or more) and
-answers the machine object; `auto_accept` and `excluded` default off. A `model`
-must be one the machine reported in `models`, otherwise `400`; `null` clears
-the chosen model. Setting a model different from the chosen one clears the
-machine stop; setting the same one does not. `resume: true` clears the machine
-stop and is idempotent when not stopped. Unknown machines answer `404` for
-`model` and `resume` (`auto_accept`/`excluded` may still create a row). Nothing
-clears a machine stop by itself.
-
-A machine with no subagent cap (no budget entry, or an entry without
-`subagents`) gets no new work: it is never picked as coordinator, a named
-coordinator without a cap answers `409` at start, check-in answers
-`campaign.assignment: null` (or `campaign: null` if it has not joined), and a
-slot request answers `{"granted": false, "reason": "no_cap"}`. Running slots
-and subagents are left to finish; removing a cap mid-campaign does not free
-held slots or stop the campaign.
-
-A machine `model` or `quota` stop is set by the plugin's check-in `model_error`
-and lasts until an admin changes the model or sends `resume: true`. It leaves
-the campaign `running`, is never picked as coordinator (a named stopped
-coordinator answers `409` at start), gets no new work (`campaign.assignment:
-null` if joined, otherwise `campaign: null`), and a slot request answers
-`{"granted": false, "reason": "stopped"}`. Held slots are neither released nor
-renewed; they expire on their own. A stop wins over unhealthy: a machine that
-is both stopped and unhealthy keeps its held slots (they are not released) and
-does not renew them, so they run out on their own. The server remembers the
-error id that set a cleared stop and ignores later reports with that id, so a
-stale report cannot undo a resume or model change.
-
-An excluded machine is a standing setting kept across campaigns. It is never
-picked as coordinator and a named excluded coordinator answers `409` at start.
-It gets no new work like an unhealthy machine (`campaign: null` until it has
-joined, then `assignment: null` with `stop` and `limits` as usual), but unlike
-an unhealthy machine its held slots stay and keep renewing; a new slot request
-answers `{"granted": false, "reason": "excluded"}`. The slot checks run in
-order: a stopped campaign answers `stopped`, then a coordinator-role session on
-a machine that is no longer the coordinator answers `not_coordinator`, then an
-applicable or machine stop answers `stopped` (so a stale coordinator with a
-stop answers `not_coordinator`, not `stopped` or `excluded`). An excluded
-machine that also checks in unhealthy still keeps and renews its held slots, a
-repeated PUT for a held slot is still granted, and a new slot answers
-`excluded` rather than `unhealthy` because exclusion is the standing setting.
-
-**Plugin routes.** These use the bearer token (`Authorization: Bearer ...`)
-like `/files/`, not the web session, and refuse any `Origin` header with `403`.
-
-`POST /plugin/check-in` accepts:
-
-```json
-{
-  "api": 1,
-  "machine": "hunt-box-1",
-  "boot_id": "b-7f3a",
-  "zb_version": "9.9.9",
-  "ready": {"workspace": true, "model": true, "context_watch": true},
-  "campaign": "c-3",
-  "sessions": [
-    {"session": "ses_a1", "parent": null, "role": "hunter", "state": "running", "counts": true,
-     "tokens": {"input": 400000, "output": 60000, "reasoning": 20000, "cache_read": 900000, "cache_write": 50000}}
-  ],
-  "slots": ["s-ses_a1-call_9"],
-  "findings": ["example-platform/example-program/idor-export"],
-  "models": [{"providerID": "example-provider", "id": "example-model-a"}],
-  "current_model": {"providerID": "example-provider", "id": "example-model-a"},
-  "model_error": null,
-  "quota_wait_until": null,
-  "warnings": [{"kind": "woken_without_work", "session": "ses_a1", "at": "2026-01-05T11:00:00Z"}],
-  "applied": []
-}
-```
-
-It answers the campaign this machine has work for (or `null`), the chosen
-`model` (`ModelRef` or `null`), the strictest `stop` for the machine (or
-`null`), `limits` for the fleet and this machine, `warn_grace`, `auto_accept`,
-`gone_slots` for listed slots the server no longer holds, `open_requests` (this
-machine's pending `{"id","kind","task"}` items), and `decisions`
-(`{"id","outcome"}` plus `message`, `task` or `answers` where they apply),
-repeated until the plugin lists the id in `applied`. `campaign` carries
-`assignment` (`coordinator` and `orchestrator`), `task_label`
-(`campaign=<id>`), `joined_at` and `permission_timeout_minutes` (the
-campaign's permission timeout, default 30). After a coordinator move, the old
-coordinator's check-in answers `assignment.coordinator: false` (it stays
-joined as a foreman) and the new coordinator's answers `true`. An unhealthy
-machine frees its slots and
-lists them in `gone_slots`: if it has joined the live campaign it still gets
-`campaign` (with its status), `stop` and `limits`, with
-`campaign.assignment: null`; if it has not joined, `campaign` is `null` and it
-does not join while unhealthy. An excluded machine answers the same way but its
-held slots stay and keep renewing. A machine with no subagent cap answers the
-same way as an excluded machine for work (no assignment, no join) and its held
-slots stay and keep renewing; a new slot answers `no_cap`. A machine `model` or
-`quota` stop answers `stop`
-as `{"scope":"machine","machine":"<name>","cause":"model"|"quota","mode":"force","since":"...","interrupt":true}`
-(no `budget`), wins over any campaign stop, and is returned even when the
-machine has no campaign; `campaign.assignment` is `null` if it has joined, and
-its held slots are neither released nor renewed (they expire on their own). A
-`model_error` report sets that stop unless the machine already has one or the
-error `id` was cleared by a resume or model change; the server remembers
-cleared ids and ignores later reports with them. `quota_wait_until` is accepted
-and ignored. An unsupported `api` is `409`, records the machine's `version`
-problem and frees its slots; every session needs `counts`. The required fields
-are `api`, `machine`, each session's `session` and `counts`; every other
-top-level field is optional and accepts `null` as absent (`sessions`, `slots`,
-`findings`, `models`, `applied` as empty lists; `campaign`, `boot_id`,
-`zb_version`, `current_model`, `model_error`, `quota_wait_until` as null). A
-session's `parent`, `role`, `state` and `tokens` accept `null` as absent
-(`role`/`state` keep their stored value after the first report; `tokens` stay
-at zero). `applied` lists decided or expired request ids the plugin has
-handled. `machine`, `boot_id`, `campaign`, `zb_version`, each `ModelRef` field
-(`providerID`, `id`, `variant`), `model_error.id`, each session's `session`,
-`parent`, `role` and `state`, and each `slots`, `findings` and `applied` entry
-are capped at 1 KiB; the `sessions`, `slots`, `findings`, `models`, `applied`
-and `warnings` lists at 4096 entries; each warning entry and
-`model_error.detail` at 16 KiB; over-limit input answers `400`.
-A new `boot_id` (including the first one) frees that machine's slots and marks
-its older pending permissions and questions `stale`; `needs_you` stays.
-Sessions
-reported when the machine has no campaign are stored outside any campaign and
-replaced on its next check-in. The plugin lists only sessions that are new or
-changed since the last successful check-in that carried them, at most 4096 per
-check-in (roots and running sessions first); it sends every session again after
-a failed check-in, a campaign change, every 5 minutes and after a restart. A
-session counts as sent only when the check-in succeeded for the campaign it was
-sent for and the session did not change in flight; an ended session is marked
-reported only after a check-in carried its `ended` state. Every write is safe
-to repeat: sessions merge by maximum token fields and the latest
-`counts`/role/state, findings dedupe by ref, and listing slots renews them.
-
-`PUT /plugin/slots/<slot>` takes
-`{"campaign":"c-3","machine":"hunt-box-1","session":"ses_a1"}` and answers
-`{"granted":true,"expires_at":"..."}` or
-`{"granted":false,"reason":"machine_cap"|"no_cap"|"stopped"|"unhealthy"|"excluded"|"not_coordinator"}`.
-The plugin chooses the slot id, so repeating the same id returns the same
-grant without taking another slot; the refusal checks run before a repeat is
-granted, in this order: a stopped campaign answers `stopped`, then a
-coordinator-role session on a machine that is no longer the campaign
-coordinator answers `not_coordinator`, then an applicable stop or machine
-model/quota stop answers `stopped`, then an unhealthy machine, an excluded
-machine (for a new slot), a machine without a subagent cap (`no_cap`) or a
-reached cap refuses.
-`DELETE /plugin/slots/<slot>` frees it (`204`; repeating is safe).
-
-`PUT /plugin/requests/<id>` takes a permission, question or needs-you request
-(`id` is `r-<machine>-<OpenCode id>`):
-
-```json
-{"campaign":"c-3","machine":"hunt-box-1","boot_id":"b-7f3a","session":"ses_b2",
- "kind":"permission","tool":"shell","target":"curl https://app.example.com/export",
- "detail":"Fetch the export file to check who owns it."}
-```
-
-The question kind takes `questions` (`header`, `question`, `options` with
-`label`/`description`, `multiple`, `custom`); `needs_you` takes `detail` and an
-optional board `task`. The server strips secrets using `secrets.rs` and redacts
-`tool` the same way (a grant matches the exact `tool` and the SHA-256 of the raw
-target). Truncation is decided from the raw length: `target` over 16 KiB and
-`detail` over 4 KiB set `target_truncated`/`detail_truncated`; the stored text
-is the redacted text cut to the limit when it is still over the limit, or the
-full redacted text when redaction shrinks it under the limit. A raw value under
-the limit is kept in full even when redaction makes the stored text longer than
-the limit. A permission whose target is truncated cannot be approved (`409`).
-It lists `target_truncated`, `target_redacted`, `detail_truncated` and
-`detail_redacted`. Other untrusted text (`question` fields, option labels and
-descriptions, decision `message`, each answer string, `tool`, `task`) is capped
-at 16 KiB, ids (`request id`, `campaign`, `machine`, `boot_id`, `session`,
-`slot`) at 1 KiB, and lists (64 questions, 256 options and 256 answers);
-over-limit input answers `400` and is not truncated. Question answers are
-checked only for one list per question, non-empty strings, and exactly one for
-a single-select; option labels are not matched. A `needs_you` request's
-`detail` must not be blank. A permission that matches a campaign grant is
-answered `status: decided, outcome: approved_campaign` at once; otherwise it
-waits with a deadline (the campaign's permission timeout; a question has one
-too, `needs_you` has `deadline: null`).
-Repeating an id returns the stored request. A request from a coordinator-role
-session on a machine that is no longer the campaign coordinator is refused
-`409`. `DELETE /plugin/requests/<id>` marks a waiting request `withdrawn`.
-
-`POST /api/requests/<id>/decision` accepts `approve_once`, `approve_campaign`,
-`refuse` (`message` optional), `answer` (`answers`, one non-empty list per
-question; single-select takes exactly one) and `done` (`message` optional).
-`approve_campaign` creates a campaign grant; revoking it stops future matches.
-A refusal or permission timeout closes every other pending permission of the
-same campaign, machine and session as `decided` / `refused_with_other`.
-Expiry is judged on check-in, web read and decision; a permission is `expired`
-(outcome `expired`) and a question too. When a campaign ends its pending
-requests become `stale`. Pending lists sort by deadline, requests without one
-last; stale lists sort newest first. Decisions reach the machine in
-`decisions` until it lists the id in `applied`; a `needs_you` decision carries
-its `task`.
-
-`zb serve` sends one background Discord message per new pending request when
-`server.origin` and a 0600 webhook file are set (`server.webhook_file`,
-`ZUBUG_SERVE_WEBHOOK_FILE`, `DISCORD_NOTIFY_SECRETS_FILE` or the default
-`<config dir>/secrets/discord/notify.key`). Delivery is best effort: at most
-four sends run at once, a send beyond that is dropped with a log line (never
-the webhook URL), and request handling never waits on it. The message is only
-`A request is waiting` plus `<server.origin>/permissions`; the webhook URL is
-never logged or returned. No outgoing request is made when either is unset.
-
-### Web accounts and reviewers
+### Web accounts and reviewers### Web accounts and reviewers
 
 These screens are in the browser UI at `/`; the routes above are what they
 call. Deployment, first start and a lost admin password are in
@@ -2311,27 +1904,6 @@ controls: use **Your password** to change it. Each reviewer row has:
   **Create reviewer**. Names must be 1 to 32 lowercase letters, digits, hyphens
   or underscores, starting with a letter or digit; `admin`, `operator` and
   `agent` answer **That name is taken.**
-
-**Campaigns, Machines and Permissions** (admin only). **Campaigns** lists the
-running or stopped one first, then the prepared one and past ones, with
-**Start**, **Stop**/**Resume** and **Discard** as the state allows; its detail
-edits instruction, targets and permission timeout and, while prepared,
-programs and coordinator, and shows stops, limits, counted findings
-and grants with **Revoke**. **Budgets** edits the fleet and per-machine budgets
-and warn grace as one object. **Machines** shows a card per machine with its
-name, health badges, a warning badge per warning kind (`woken without work`,
-`gave up`), check-in line, a one-line stop reason and **Configure**;
-the dialog has the model picker (the models it reported plus **Machine
-default**), the model in use when it differs from the chosen one, **Auto
-accept** (which asks to confirm when turned on), **Excluded** (which applies at
-once), the full switch, stop and warning text (each warning with its session
-and time), and **Resume** when stopped; each switch sends only its own field.
-**Permissions** lists the admin's waiting permissions, questions and needs-you
-requests, then the newest 20 stale requests, marked `stale` with no actions;
-the pending count on its nav item and in the Overview strip leaves stale out;
-a decision disables its card, a 409 shows the server's
-error on that card, and request text is plain text with hidden characters
-spelled out. A reviewer never sees or calls these screens.
 
 **Finding page → Reviewers** (admin only). The box lists active assignments
 with **Take back** on each; **Assign a reviewer** picks an enabled reviewer,
@@ -2501,16 +2073,14 @@ matching `zb` leaves. `tools/list` carries every schema.
 | `ops` | `review_findings`, `get_finding_stats`, `record_notify`, `plan_gc`, `register_gc` |
 | `admin` | `add_platform`, `add_vendor`, `add_program`, `update_vendor`, `update_program`, `set_config`, `run_doctor`, `get_config`, `get_workspace`, `get_auth_status`, `pull_wiki`, `delete_wiki_note` |
 | `programs` | `add_program`, `update_program` (also in `admin`) plus `save_snapshot`, `fetch_snapshot` (program page snapshots) |
-| `presence` | `report_presence`, `poll_events` (called by the ZuBug plugin) |
-| `fleet` | `list_machines`, `update_machine`, `get_budgets`, `set_budgets`, `list_campaigns`, `get_campaign`, `create_campaign`, `start_campaign`, `stop_campaign`, `resume_campaign`, `list_requests`, `decide_request` (only on `/admin/mcp`) |
 
 A connection gets `default` unless it names others: `--toolsets LIST` or
 `ZB_MCP_TOOLSETS` on stdio, `?toolsets=` over HTTP (comma-separated, or
 `all`; naming sets drops `default`). `--read-only`, `ZB_MCP_READ_ONLY=true` or
 `?read_only=true` keeps only the tools with `readOnlyHint: true`. An unknown
 toolset or query parameter is an error. A tool outside the connection's scope
-is neither listed nor callable. `fleet` is not part of `all` and is refused
-on stdio and `/mcp`; `/admin/mcp` always serves exactly `fleet` (12 tools). `initialize` returns `instructions` that name
+is neither listed nor callable. `/admin/mcp` serves no tools and ignores its
+query. `initialize` returns `instructions` that name
 only listed tools. `check_finding` offers `check: "video"` only where
 `ffmpeg` and `ffprobe` are on `PATH`.
 
@@ -2534,7 +2104,7 @@ long-running processes and host-bound video work.
 and `delete_wiki_note`, which overwrite or delete.
 `openWorldHint: true` only for `check_repo`, `fetch_policy`, `fetch_snapshot`,
 `pull_wiki`, which reach the network. `idempotentHint: true` for `render_stages`,
-`register_gc`, `update_vendor`, `set_config` and `report_presence`. There is
+`register_gc`, `update_vendor` and `set_config`. There is
 no server-side permission check beyond the connection's scope; see
 Permissions below.
 
@@ -2635,11 +2205,7 @@ OpenCode matches a rule against `<server>_<tool>`, so rules are written
 `zb*_<tool>` (no tool name is an `_`-suffix of another). Scout, for example,
 allows its read tools plus `fetch_policy`, the snapshot tools (`list_snapshots`,
 `read_snapshot`, `save_snapshot`, `fetch_snapshot`), and `add_program` and
-`update_program`; the wildcard deny covers every write it does not list. Scout
-also allows `huntbrowser_browser_*` for browsing and denies
-`huntbrowser_browser_run_code_unsafe`; snapshots go through `fetch_snapshot`
-(public or `login: true`), never `huntbrowser`. Every shipped agent denies
-`huntbrowser_browser_run_code_unsafe` (the relay also refuses it):
+`update_program`; the wildcard deny covers every write it does not list:
 
 ```yaml
 permissions:
@@ -2670,12 +2236,6 @@ permissions:
   - action: zb*_update_program
     resource: "*"
     effect: allow
-  - action: huntbrowser_browser_*
-    resource: "*"
-    effect: allow
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
 ```
 
 `zb mcp connect` also writes workspace default deny rules for the program and
@@ -2709,8 +2269,8 @@ that must not use them denies each by name (`review-desk.md`).
 
 `configs/plugins/zubug/` is an OpenCode v2 directory plugin. It runs inside
 the agent process, where the MCP server cannot reach: it binds each session
-to a ZuBug agent identity, pushes that agent's presence to the server, and
-injects addressed server events into the session as notices. OpenCode
+to a ZuBug agent identity and runs the board client for its tasks and
+notices. OpenCode
 discovers it by path - the workspace links `.opencode/plugins` to
 `<store>/configs/current/plugins` - so it loads from
 `.opencode/plugins/zubug/` with no `opencode.json` entry. `index.ts` is
@@ -2736,9 +2296,6 @@ Precedence, highest first:
 | Server URL | `ZUBUG_SERVER_URL` env | `plugin.json` `url` | `config.env` `ZUBUG_SERVER_URL` | - |
 | Token | `ZUBUG_TOKEN` env | `plugin.json` `token` | `config.env` `ZUBUG_TOKEN` | token file |
 | Token file | `ZUBUG_TOKEN_FILE` env | `plugin.json` `tokenFile` | `config.env` `ZUBUG_TOKEN_FILE` | `<plugin project config dir>/token` |
-| Memory URL | `ZUBUG_MEMORY_URL` env | `plugin.json` `memoryUrl` | `config.env` `ZUBUG_MEMORY_URL` | off |
-| Memory agent token | `ZUBUG_MEMORY_TOKEN` env | `plugin.json` `memoryToken` | `config.env` `ZUBUG_MEMORY_TOKEN` | off |
-| Memory summarizer token | `ZUBUG_MEMORY_SUMMARIZER_TOKEN` env | `plugin.json` `memorySummarizerToken` | `config.env` `ZUBUG_MEMORY_SUMMARIZER_TOKEN` | summaries off |
 
 `plugin.json` is a JSON object and `config.env` is `KEY=VALUE` lines
 (comments ignored, surrounding quotes stripped). The token file is read and
@@ -2763,19 +2320,13 @@ A saved login never chooses the server. Anything missing or unreadable means
 unconfigured, as before. Requests with a token do not follow redirects, and a saved login ignores
 `HTTP_PROXY`, as `zb` does.
 
-**This turns on more than the board:** presence, pause, agent control and
-events start on such a machine too.
-
 With a server configured, a session is called
-`<role>-<8 hex of sha256(session id)>` on the board, in presence, events and
-pause; the role is `ZB_AGENT_ID`, else the session's agent, else `agent`.
-Without a server, or if the board cannot start, the name is `ZB_AGENT_ID`,
-else `opencode-<8 hex>`. The identity is bound once per session and persisted.
-Presence reports name the machine from `HOSTNAME` when set,
-otherwise the kernel host name (the same order the `zb` CLI uses). The only
-plugin options are private test seams (`_mcpFetch`, `_log`, `_events`)
-that the test harness sets (and `_board` for the board tests); production passes
-none.
+`<role>-<8 hex of sha256(session id)>` on the board; the role is `ZB_AGENT_ID`,
+else the session's agent, else `agent`. Without a server, or if the board
+cannot start, the name is `ZB_AGENT_ID`, else `opencode-<8 hex>`. The identity
+is bound once per session and persisted. The only plugin options are private
+test seams (`_mcpFetch`, `_log`) that the test harness sets (and `_board` for
+the board tests); production passes none.
 
 A hunter workspace example ships with the package under
 `configs/plugins/zubug/examples/hunter/`.
@@ -2786,19 +2337,14 @@ A hunter workspace example ships with the package under
 
 ```json
 {
-  "sessions": { "<session id>": { "agent": "hunter/one", "project": "/work/ws", "last_active": 0 } },
-  "agents": { "hunter/one": { "cursor": null, "wakes": 0, "notified": [] } }
+  "sessions": { "<session id>": { "agent": "hunter/one", "project": "/work/ws", "last_active": 0 } }
 }
 ```
 
-`sessions` is the per-session identity binding: `last_active` (ms) picks
-the newest session of an agent for notice injection and prunes entries idle
-for 7 days. `agents` is the per-agent event state every session of that
-agent shares: `cursor` is the acked event seq, `wakes` the wake budget
-since the last user prompt, and `notified` the bounded (200) ring of
-injected seqs that keeps a redelivery from being injected twice. Malformed
+`sessions` is the per-session identity binding: the session's agent name,
+project and `last_active` (ms, updated on every user prompt). Malformed
 entries are dropped on load; failing storage leaves the plugin working in
-memory. Presence state is runtime only and is not persisted.
+memory.
 
 ### Plugin tools
 
@@ -2807,10 +2353,7 @@ memory. Presence state is runtime only and is not persisted.
   is configured, with where it came from. The token itself is never shown.
 
 With a server configured it also has `zboard_task`, `zboard_tasks`,
-`zboard_post`, `zboard_read` and `zboard_inbox` (next section). With memory
-configured and a board task on one program, working agents also get
-`zmemory_note` and `zmemory_recall`; the memory subagent gets `zmemory_due` and
-`zmemory_summary`.
+`zboard_post`, `zboard_read` and `zboard_inbox` (next section).
 
 ### Plugin board tools and notices
 
@@ -2823,15 +2366,9 @@ shorter lease) or ran out, a task it made whose claim ran out, a block about to
 end, and new ready tasks of a kind it waits for. A stopped subagent's notices go to the session that
 started it, except a claim warning, which stays with the subagent; the parent
 hears when the claim expires. When a subagent ends, the parent is told and
-completes, fails or releases the task itself. At most 10 of them wake a session between two prompts; control notices have
-their own 10. In a campaign, a session is woken at most 3 times without work; a
-subagent call, a task create or claim, a board post or a user prompt resets the
-count, and the plugin reports `woken_without_work` for a session at the limit.
-A paused agent is
-woken only by the claim and block warnings, and may read, renew and release (not `wake`
-or `follow`). A board that cannot start is logged and stays off. A session
-saved under an older name takes its board name, with its wake budget and
-pause; events queued for the old name are still delivered. A session
+completes, fails or releases the task itself. At most 10 of them wake a session between two prompts.
+A board that cannot start is logged and stays off. A session
+saved under an older name takes its board name, with its wake budget. A session
 with no claim, no open task of its own, no block it set still open and no wait
 is no longer polled after an hour without a run (a subagent: once it stops).
 
@@ -2845,11 +2382,7 @@ for another task of the same program with `zboard_task action "request"`. One
 program and one task per subagent; a task without a `program` label lets the
 child hold only that task. The plugin renews a tied claim only while the child
 runs or waits for an operator answer; a dead child or lost parent lets the
-lease expire. In a campaign, a subagent call that names a claimed task records
-it on the slot; a refused slot releases the pending claim quietly. In a
-campaign, the coordinator may only create tasks and release tasks of its
-campaign whose claim ran out; it cannot claim, renew, complete, fail, block,
-unblock, reopen, assign or cancel.
+lease expire.
 The board times are read from `GET /board/api/zubug/settings` at start and every
 5 minutes; no answer means the defaults. A block warns the session that blocked
 it (else the task's creator) and ends on its own; `renew` extends it. A task
@@ -2858,47 +2391,6 @@ whose block ended is taken only by number.
 The client, watcher and task actions are `lib/`, a copy of the Agent Board
 plugin's folder pinned in `lib.json`: `python3 scripts/board-lib.py check`
 compares it, `update <commit>` replaces it.
-
-### Plugin memory
-
-With `ZUBUG_MEMORY_URL` and `ZUBUG_MEMORY_TOKEN` set (env, `plugin.json` or
-`config.env`; unset means off), the plugin keeps per-program memory through the
-optional optmem service (see `deploy/zb-serve/README.md`). A session gets the
-memory of the program labelled on its board task; a subagent gets the program
-of the nearest ancestor holding a task; a session on more than one program gets
-nothing automatically. The plugin picks the store (`<platform>/<handle>`), the
-model cannot.
-
-On every `context`, `compaction` and `generate` model request, one program's
-memory view (`/view`, at most 96 lines, ETag revalidated) is added as a system
-text block, marked as information from other agents and not instructions, and
-fenced in `<zubug-memory>`. Unchanged memory is byte-identical. The context
-hook has a 1 s budget for program lookup and view together; if the board or
-optmem is unreachable or slow the block is simply absent and the turn
-continues. `review-desk`, `review-assistant`, `critic` and `video-review` get
-no memory block and no `zmemory_*` tools. The campaign `coordinator` agent
-also gets no memory block or `zmemory_*` tools: it holds no board task and
-works across programs, so the single-program task-based memory does not apply;
-its rules deny `zmemory_note` and `zmemory_recall`.
-
-Working agents get `zmemory_note` (one line, at most 280 UTF-8 bytes; notes
-that look like a credential or token are refused before sending) and
-`zmemory_recall` (view without `query`, case-insensitive regex search with
-`query`). A session on more than one program passes `program` to name one it
-holds. Tokens are never shown to a model or logged.
-
-A small `memory` subagent (`configs/agents/memory.md`) writes summaries through
-the optmem `/due` and `/summary` routes with the summarizer token. The plugin
-starts one child of the session (same program, the configured `memory` agent
-model or the source session's model when known, tagged in session metadata)
-when `/due` reports jobs: after a note, on session idle, and every 5 minutes.
-Only the memory subagent sees `zmemory_due` and `zmemory_summary`; hunters are
-never asked to summarize. Its tokens count in a campaign when its parent is
-counted, and in a campaign the child is refused when the campaign is stopped,
-not running, unhealthy, offline or over, or when a slot under the cap is
-denied; a refused summary waits for a later trigger. Note editing is admin/CLI
-only on optmem; the plugin has no edit tool. Set `agents.memory.model` in
-OpenCode's configuration for a cheaper summarizer model.
 
 ### Board task labels
 
@@ -2932,114 +2424,6 @@ rely on these names.
 `claimed-by`, and `progress` with it on release, are removed only while
 `claimed-by` still has the expected name. An
 action on the board's own page writes none of these labels.
-
-### Plugin presence heartbeat
-
-While a session is bound, one `report_presence` MCP tool call per agent keeps
-that agent's row current over the configured server's `POST /mcp` endpoint
-(bearer token, `Mcp-Session-Id` from `initialize`, `zb_api.protocol` 1).
-The report carries `agent`, `machine`, `session` and `state`; parent and
-subagent sessions of one agent aggregate into one row (busy if any is busy)
-whose `session` is the first session seen for the agent, so the row never
-flaps between them. Sessions nobody bound to an identity are not reported.
-
-- `busy` - a `prompt` or `context` session hook, or a
-  `session.execution.started` event.
-- `idle` - `experimental.idle`, `session.idle`, or an execution that
-  succeeded, failed or was interrupted. The idle hook alone is not enough:
-  it does not run after an interruption, a failure or control-only work.
-- `paused` - a `pause` control event. It wins over busy until a
-  `resume` clears it, then the sessions decide again.
-
-Nothing is reported at setup: the first beat goes out when the first hook
-fires, then one beat every 30 s, plus one as soon as a state change is
-observed while the server is healthy (a change during backoff waits for the
-next retry). A failed beat backs off exponentially (60 s, 120 s, then 120 s)
-and a success returns to 30 s. Errors are logged and swallowed: the
-heartbeat never blocks a turn and never wakes or prompts a session. An
-unconfigured server is skipped silently. Constants live in
-`src/heartbeat.ts` (`HEARTBEAT_INTERVAL_MS`, `HEARTBEAT_MAX_BACKOFF_MS`).
-
-### Plugin events, notices and the wake budget
-
-While a session is bound, the plugin polls the `poll_events` MCP tool once
-per agent (events are addressed to the agent and the ack is agent-wide) with
-the stored cursor and a page limit of 50, every 5 s. Each event becomes one
-fenced notice injected into the agent's newest active session with
-`resume: true` (a synthetic message); the event is acked only after its
-notice was injected, and the cursor only moves past what was acked, so a
-event left unacked (failed, or over the wake budget) comes back on a later
-poll. A failed poll or
-injection doubles the delay up to 60 s and a success returns to 5 s. A
-cursor older than the 7-day event retention is skipped ahead to
-`latest_cursor` instead of erroring forever. If a session's synthetic call
-rejects, the agent's next session is tried. After each poll, sessions idle
-for 7 days and the event state of agents with no sessions left are pruned.
-Constants live in `src/events.ts` (`EVENT_POLL_INTERVAL_MS`,
-`EVENT_POLL_MAX_BACKOFF_MS`, `EVENT_PAGE_LIMIT`, `MAX_WAKES`,
-`MAX_NOTIFIED`).
-
-At most 10 event notices may wake the agent between two user prompts
-(`MAX_WAKES`; board notices have their own 10); a user prompt resets the count and the cursor survives.
-Events over the budget stay unacked and are injected after the next prompt.
-The fence is `<zubug ...>...</zubug>`: a payload that contains a closing tag
-is escaped, and attribute values are flattened to one line.
-
-Controls (`control` with `action`): `pause` and `resume` also change the
-presence state and drive the control gate below; `stop` and `message` are notice-only.
-
-```text
-<zubug event="control" action="pause">
-ZuBug control: pause. Do not start new work; finish or hand off the current step.
-</zubug>
-```
-
-```text
-<zubug event="control" action="resume">
-ZuBug control: resume. Continue your work.
-</zubug>
-```
-
-```text
-<zubug event="control" action="stop">
-ZuBug control: stop. Stop working now and report where you stopped.
-</zubug>
-```
-
-```text
-<zubug event="control" action="message">
-Re-check the WAF bypass before you submit.
-</zubug>
-```
-
-### Plugin control gate
-
-`pause` is enforced, not only announced: while the agent is paused, the
-plugin's `execute.before` tool hook refuses every tool call except the
-read-only built-ins (`read`, `grep`, `glob`, `list`, `webfetch`),
-`zubug_whoami` and the zb tools the server marks read-only
-(`get_record`, `list_records`, `search_records`, `get_path`, `get_status` and
-the rest) - so the resume notice stays deliverable. The board tools have their
-own rule, above. For a server from before the toolsets, `path`
-and names ending in `_list`, `_show`, `_search` or `_status` also pass. A tool
-call names an MCP tool `zb-<server id>_<tool>` and Code Mode names it
-`zb-<server id>.<tool>`: every spelling normalizes to the bare tool name
-before it is classified. `report_presence` and `poll_events` are never
-allowed (the plugin calls them itself; a session call could overwrite presence
-or ack the resume). A refused call fails with an error that names the paused
-state, the tool and the way out:
-
-```text
-ZuBug: bash did not run: the agent is paused by the operator. Read-only and status tools stay available. Resume from the ZuBug web panel to continue.
-```
-
-`resume` lifts the gate immediately, and operator controls (pause, resume,
-stop) bypass the wake budget, so a resume is injected even when it is spent;
-messages keep it. The paused set is runtime only
-and independent of the heartbeat (the heartbeat reports presence, it never
-decides a tool call): a plugin restart starts unpaused, an unbound session, a
-pruned agent or a non-paused agent is never gated (fail open), so no state can
-permanently wedge a session. `stop` is not gated.
 
 ## Wiki
 
@@ -3097,15 +2481,6 @@ Absent-clone behavior per leaf:
 `install.sh` runs `zb wiki init` best-effort after the MCP connect
 step: a network-less install still succeeds (it warns instead of
 failing), and `ZB_SKIP_WIKI_INIT=1` opts out.
-
-`install.sh` also scaffolds the Discord notification secrets directory
-(`<config dir>/secrets/discord`, mode 0700; config dir is
-`ZUBUG_CONFIG_DIR` > `$XDG_CONFIG_HOME/zubug` > `~/.config/zubug`, see
-Runtime directories) with a README when it has none; it never overwrites an
-existing file and `ZB_SKIP_DISCORD_SECRETS=1` opts out. `discord-notify`
-resolves `DISCORD_NOTIFY_SECRETS_FILE` first, otherwise
-`<config dir>/secrets/discord/notify.key` (two lines: webhook URL, numeric
-user ID; mode 0600) — no path-ancestor search.
 
 Notes are an own-words overlay stored at `<store>/wiki-notes/<slug>.md`
 (store root by the usual resolution, including `--root`). `add_wiki_note`
@@ -3698,10 +3073,11 @@ written. `hook_failed` events themselves never dispatch hooks.
 ## Old lane data
 
 Board tasks replaced lanes. A store that had lanes still holds the `lanes/`
-folder, a `lanes` field on presence rows, lane agent events and control audit
-rows, and `lane_claimed`, `lane_done` and `lane_blocked` program events. zb
-reads none of it, and `zb doctor` accepts it. The `lanes` key in `config.json`
-is ignored. `scripts/archive-lane-data.py` moves the data out, once:
+folder, and `lane_claimed`, `lane_done` and `lane_blocked` program events. A
+store from before schema 11 also held a `lanes` field on presence rows and
+lane agent events and control audit rows; schema 11 archives the store and
+drops those tables (see Schema migrations). zb reads none of the lane data,
+and `zb doctor` accepts it. The `lanes` key in `config.json` is ignored. `scripts/archive-lane-data.py` moves the data out, once:
 
 ```bash
 python3 scripts/archive-lane-data.py --root <store> --out <dir>          # dry run
@@ -3755,8 +3131,6 @@ The folder and the archive belong to uid 10001, so read them with `sudo`.
 ./install.sh <workspace>   # first time: render a release, then run zb init on it
 ./install.sh               # later: render a new release and switch to it
 ./install.sh --allow-dirty  # release id gets a -dirty suffix
-./install.sh --campaigns    # enrol campaigns in the workspace plugin config
-./install.sh --no-boot-service # skip the boot user unit
 zb init                    # store layout only; also repairs workspace links when a pointer and release exist
 zb init <workspace>        # set up or repair the workspace links from configs/current
 zb init --rollback         # repoint current to the previous release
@@ -3796,54 +3170,12 @@ anything. It then runs `zb mcp connect --workspace <workspace>` best-effort
 for the workspace's project OpenCode config (`.opencode/opencode.json`;
 see Connecting OpenCode above); `ZB_SKIP_MCP_CONNECT=1` opts out.
 
-On Linux with `systemd`, `install.sh` sets up and enables the boot user unit
-by default; pass `--no-boot-service` to skip it. Without systemd (or without
-`opencode` on PATH) it prints a warning and the rest of the install still
-succeeds. It turns `experimental.location_idle_timeout` off in
-`${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` (creating the file if
-missing), writes the user unit
-`${XDG_CONFIG_HOME:-~/.config}/systemd/user/zubug-campaign.service`, and runs
-`systemctl --user daemon-reload` and `systemctl --user enable --now
-zubug-campaign.service`. A boot-service config problem (a sibling
-`opencode.jsonc`, unreadable or invalid `opencode.json`, or an unwritable
-path) prints a warning and skips the boot-service step; it never fails or
-rolls back the install. Re-running the install leaves an already running unit
-alone (it does not start a second service), except that `--campaigns` on an
-already running unit restarts `zubug-campaign.service` so the new enrolment
-is loaded; if the restart fails it warns with the exact command. If another
-OpenCode service is already running, it warns and leaves that service
-untouched instead of enabling a conflicting unit.
+An older install may have left the `zubug-campaign.service` systemd user
+unit, the `campaigns` key in the plugin project config, or the
+`<config dir>/secrets/discord` directory; this version does not use them and
+does not remove them. Remove the unit with `systemctl --user disable --now
+zubug-campaign.service` and delete its unit file.
 
-The unit is a systemd user unit, so for it to start at boot with nobody logged
-in, the user must have lingering enabled. `install.sh` runs `loginctl
-enable-linger "$USER"` best-effort (never with sudo); when that fails it
-warns with the exact command. Run it yourself if it failed:
-
-```bash
-loginctl enable-linger "$USER"
-```
-
-Campaigns stay off until the machine is enrolled: pass `--campaigns` to write
-`campaigns: true` into the plugin project config
-`<project>/.opencode/zubug/plugin.json` (the project is the workspace's git
-common dir, as the plugin resolves it; existing keys such as `url`, `token`
-and `tokenFile` are preserved; a new file is mode 0600). A re-run without
-`--campaigns` does not change an existing campaigns setting.
-
-The unit runs `<opencode> serve --service` and its `ExecStartPost` calls the
-installed helper `<store>/configs/current/systemd/zubug-campaign-location.py`
-to make one authenticated `GET /api/location?location[directory]=<workspace>`
-with the service password in
-`${XDG_STATE_HOME:-~/.local/state}/opencode/service.json`. Its environment
-carries the install's resolved HOME and XDG directories, a PATH starting with
-the install bin dir (`zb`), the store's current `bin` and the resolved
-`opencode` directory, then `/usr/local/bin:/usr/bin:/bin`; `ZUBUG_DATA`,
-`ZUBUG_CACHE` and `ZUBUG_WORKSPACE` for this store/workspace; and
-`ZUBUG_CONFIG_DIR` when the install ran with one, so the service finds the
-saved `zb` login under `${XDG_CONFIG_HOME:-~/.config}/zubug/credentials.json`
-(or that override). The unit's working directory is the workspace. Roll back
-the boot unit with `systemctl --user disable --now zubug-campaign.service` and
-remove the unit file; the OpenCode config setting can stay off.
 Restart OpenCode after an upgrade or `zb init --rollback`. The workspace
 plugin path does not change between releases, but its target does, and a
 running OpenCode keeps the old resolution: it drops the `zubug` plugin

@@ -32,7 +32,7 @@ runs it; it records the event), the scout novelty verdict is `new` or
 `fetch_snapshot`, or `fetch_snapshot` with `login: true` for JavaScript or
 login-gated pages; `fetch_policy` fills only the `rules` kind, and a fetch
 with no visible text (including script-only, title-only or noscript-only
-pages) is refused, so use the login browser). GateMission after ENV PREP: the
+pages) is refused, so use the browser the owner connected by hand). GateMission after ENV PREP: the
 environment receipt has no Blocked item the mission needs. The user is asked only for the existing exceptions
 (account creation, captcha solves, login walls, sudo/installs, poc
 NEEDS_APPROVAL, vendor contact), batched per the delegation rule. A hunt needing vendor
@@ -40,7 +40,7 @@ signup/login requests any captcha solve up front, batched
 with the other exceptions; never discover it mid-flow. No target is tested
 before both gates pass.
 
-Scout may add or update a requested campaign program with `add_program` or
+Scout may add or update a requested program with `add_program` or
 `update_program` when the record is missing or stale. A program is ready only
 when its record has source `url`, `policy_url`, `scope[]` covering every
 in-scope and out-of-scope asset (out-of-scope rows carry `bounty: false`), all
@@ -304,7 +304,7 @@ workspace the foreman runs `zb file pull --hunt <hunt>`, writes, then
 `zb file push --hunt <hunt>`, and environment pulls before reading. Extra files
 under a hunt directory are tolerated by the store.
 
-In a `zubug_needs_you` detail, give the packet path as it exists on the machine
+In a request to the owner, give the packet path as it exists on the machine
 that holds the task (the hunter's reported path), never a store-relative
 `hunts/...` path that machine cannot read; if no shared path exists, paste the
 packet in the task thread.
@@ -369,7 +369,7 @@ do not record it. After verifying a receipt, run the matching command:
 State values are the `zb` enums; a bad value is refused. Every `set` appends
 an event to the program's event log in `store.db`. The finding ref in every
 `update_finding` state change is the full `<platform>/<handle>/<slug>`, never a
-bare slug; campaign budgets count a state change by that ref.
+bare slug.
 
 #### Close-out at a terminal transition
 
@@ -419,17 +419,17 @@ No item may be skipped. A missing item is a blocking defect.
 
 ## Notifications
 
-Notify once per finding+round, gated by `check_finding(ref: <ref>, check: "notify")`
+Report once per finding+round in the session, gated by `check_finding(ref: <ref>, check: "notify")`
 (post-PoC state, PoC PASS, latest video-review PASS, no prior notify for
 the round — it names any blocker). The video-review contract it reads is
 `.scratch/video/review/<round>/REVIEW.md` with a `Verdict: PASS` line
 (keep it first), written by the video-review agent. Sequence: notify-check
--> call `discord-notify` -> `record_notify(ref: <ref>)`. A ping
+-> report to the owner in the session -> `record_notify(ref: <ref>)`. A report
 that already left without a record is recovered with
 `record_notify(ref: <ref>, sent: true, round: <round>)`: it skips
 the gate, never double-records, and stops a resend. Never claim a
 submission. Include the estimated band when known; when it is not
-recorded locally, omit the band segment instead of sending a placeholder.
+recorded locally, omit it instead of stating a placeholder.
 
 ## Resume
 

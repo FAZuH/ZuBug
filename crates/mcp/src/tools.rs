@@ -41,19 +41,16 @@ pub enum Toolset {
     Ops,
     Admin,
     Programs,
-    Presence,
-    Fleet,
 }
 
 impl Toolset {
-    pub const ALL: [Toolset; 7] = [
+    pub const ALL: [Toolset; 6] = [
         Toolset::Default,
         Toolset::Stages,
         Toolset::Wiki,
         Toolset::Ops,
         Toolset::Admin,
         Toolset::Programs,
-        Toolset::Presence,
     ];
 
     pub fn name(self) -> &'static str {
@@ -64,8 +61,6 @@ impl Toolset {
             Toolset::Ops => "ops",
             Toolset::Admin => "admin",
             Toolset::Programs => "programs",
-            Toolset::Presence => "presence",
-            Toolset::Fleet => "fleet",
         }
     }
 }
@@ -133,10 +128,11 @@ impl Scope {
         Ok(scope)
     }
 
-    /// The admin fleet toolset, served only on `/admin/mcp`.
+    /// The scope of `/admin/mcp`. It serves no tools now that the fleet
+    /// toolset is removed; the endpoint and admin token stay.
     pub fn fleet() -> Scope {
         Scope {
-            sets: vec![Toolset::Fleet],
+            sets: vec![],
             ..Scope::default()
         }
     }
@@ -267,7 +263,6 @@ const fn e(name: &'static str, values: &'static [&'static str]) -> Param {
 
 const LIMIT: Param = i("limit").or(Dflt::I(LIST_LIMIT));
 const OFFSET: Param = i("offset");
-const FLEET_LIMIT: Param = i("limit").or(Dflt::I(500));
 
 /// One CLI operation to run. A quiet call's output is left out of the result.
 struct Call {
@@ -290,8 +285,6 @@ enum Out {
     Window,
     /// The findings review view.
     Review,
-    /// Untouched: read by the plugin, not by a model.
-    Raw,
     /// One object holding each call's output under these keys.
     Merge(&'static [&'static str]),
 }
@@ -859,18 +852,12 @@ fn pull_wiki(_: &Args) -> Result<Plan, String> {
     ))
 }
 
-fn raw(op: &'static str, args: Args) -> Result<Plan, String> {
-    Ok(Plan::new(vec![call(op, args)], Out::Raw))
-}
-
 const CORE: &[Toolset] = &[Toolset::Default];
 const STAGES: &[Toolset] = &[Toolset::Stages];
 const WIKI: &[Toolset] = &[Toolset::Wiki];
 const OPS: &[Toolset] = &[Toolset::Ops];
 const ADMIN: &[Toolset] = &[Toolset::Admin];
 const PROGRAMS: &[Toolset] = &[Toolset::Programs];
-const PRESENCE: &[Toolset] = &[Toolset::Presence];
-const FLEET: &[Toolset] = &[Toolset::Fleet];
 const ADMIN_PROGRAMS: &[Toolset] = &[Toolset::Admin, Toolset::Programs];
 
 #[rustfmt::skip]
@@ -999,45 +986,6 @@ static TOOLS: &[Tool] = &[
     tool("delete_wiki_note", ADMIN, DESTROY, "Delete one own wiki note file.",
         &[s("slug").req()], |a| Ok(run("wiki_note_remove", a.clone()))),
 
-    // Fleet administration (admin endpoint only).
-    tool("list_machines", FLEET, READ, "List campaign machines with presence, budgets, auto-accept, exclusion and reported models. Returns one page.",
-        &[FLEET_LIMIT, OFFSET], |a| Ok(run("list_machines", take(a, &["limit", "offset"])))),
-    tool("update_machine", FLEET, WRITE_SAME, "Set a machine's auto-accept, exclusion, chosen model or resume flag. Model is a JSON object with providerID and id.",
-        &[s("name").req(), s("model").about("JSON object {providerID, id, variant?}"), b("auto_accept"), b("excluded"), b("resume")],
-        |a| Ok(run("update_machine", take(a, &["name", "model", "auto_accept", "excluded", "resume"])))),
-    tool("get_budgets", FLEET, READ, "Read fleet and per-machine campaign budget settings.",
-        &[], |_| Ok(run("get_budgets", Args::new()))),
-    tool("set_budgets", FLEET, WRITE_SAME, "Replace campaign budget settings from a JSON object. Fleet budgets: time_seconds, tokens, findings; machines add subagents.",
-        &[s("budgets").req().about("JSON object of budget settings")],
-        |a| Ok(run("set_budgets", take(a, &["budgets"])))),
-    tool("list_campaigns", FLEET, READ, "List campaigns newest first, with status and budgets. Returns one page.",
-        &[FLEET_LIMIT, OFFSET], |a| Ok(run("list_campaigns", take(a, &["limit", "offset"])))),
-    tool("get_campaign", FLEET, READ, "Read one campaign by id: status, budget state, stops, machines and coordinator.",
-        &[s("id").req()], |a| Ok(run("get_campaign", take(a, &["id"])))),
-    tool("create_campaign", FLEET, WRITE, "Create a prepared campaign with an instruction and optional programs, targets, coordinator machine and permission timeout minutes.",
-        &[s("instruction").req(), l("programs"), l("targets"), s("coordinator_machine"), i("permission_timeout_minutes")],
-        |a| Ok(run("create_campaign", take(a, &["instruction", "programs", "targets", "coordinator_machine", "permission_timeout_minutes"])))),
-    tool("start_campaign", FLEET, WRITE, "Start a prepared campaign by id.",
-        &[s("id").req()], |a| Ok(run("start_campaign", take(a, &["id"])))),
-    tool("stop_campaign", FLEET, WRITE, "Stop a running or stopped campaign by id. mode=warn, soft or force (default force).",
-        &[s("id").req(), e("mode", &["warn", "soft", "force"]).or(Dflt::S("force"))],
-        |a| Ok(run("stop_campaign", take(a, &["id", "mode"])))),
-    tool("resume_campaign", FLEET, WRITE, "Resume a stopped campaign by id.",
-        &[s("id").req()], |a| Ok(run("resume_campaign", take(a, &["id"])))),
-    tool("list_requests", FLEET, READ, "List campaign requests by status: pending, decided, expired, withdrawn or stale (default pending). Returns one page.",
-        &[e("status", &["pending", "decided", "expired", "withdrawn", "stale"]).or(Dflt::S("pending")), FLEET_LIMIT, OFFSET],
-        |a| Ok(run("list_requests", take(a, &["status", "limit", "offset"])))),
-    tool("decide_request", FLEET, WRITE, "Decide a pending request: approve_once, approve_campaign, refuse, done or answer; optional message and answers JSON array.",
-        &[s("id").req(), e("decision", &["approve_once", "approve_campaign", "refuse", "done", "answer"]).req(), s("message"), s("answers").about("JSON array of answer arrays, for decision=answer")],
-        |a| Ok(run("decide_request", take(a, &["id", "decision", "message", "answers"])))),
-
-    // Called by the ZuBug plugin, not by a model.
-    tool("report_presence", PRESENCE, WRITE_SAME, "Plugin use: report one agent's presence. Omitted fields keep their stored value.",
-        &[s("agent").req(), s("machine").req(), s("session"), s("project"), s("state")],
-        |a| raw("agent_status", a.clone())),
-    tool("poll_events", PRESENCE, WRITE, "Plugin use: read one agent's events and acknowledge up to ack.",
-        &[s("agent").req(), i("cursor"), i("ack"), i("limit")],
-        |a| raw("agent_events", a.clone())),
 ];
 
 fn allowed_values(
@@ -1324,7 +1272,6 @@ fn shape_result(plan: &Plan, outcomes: &[(bool, ToolOutcome)]) -> Vec<Value> {
     let first = shown.first().copied().unwrap_or_default();
     let mut blocks: Vec<String> = vec![];
     match plan.out {
-        Out::Raw => blocks.push(first.to_string()),
         Out::Auto => {
             let text = shown
                 .iter()

@@ -11,8 +11,7 @@ const canReceiveReference = (text: string): boolean => {
   const entries = front.split(/\n(?=\s*- action:)/).map((one) => one.replace(/\s+/g, " ").trim())
   return entries.some(
     (one) =>
-      one.includes("action: zubug_needs_you") && one.includes("effect: allow") ||
-      (one.includes('action: "*"') && one.includes('resource: "*"') && one.includes("effect: allow")),
+      one.includes('action: "*"') && one.includes('resource: "*"') && one.includes("effect: allow"),
   )
 }
 

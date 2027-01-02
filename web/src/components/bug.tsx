@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import type { AgentStateId } from "@/lib/agent-machine";
+import type { AgentStateId } from "@/lib/agent-state";
 import { SPRITE_COLUMNS, SPRITE_ROWS, hashName, spritePaths } from "@/lib/bug-sprite";
 import { pixelBox, useDevicePixelRatio } from "@/lib/device-pixels";
 import { cn } from "@/lib/utils";

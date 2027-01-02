@@ -5,9 +5,6 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
@@ -326,15 +323,6 @@ permissions:
   - action: question
     resource: "*"
     effect: allow
-  - action: zubug_needs_you
-    resource: "*"
-    effect: allow
-  - action: zmemory_note
-    resource: "*"
-    effect: allow
-  - action: zmemory_recall
-    resource: "*"
-    effect: allow
 ---
 
 One task, one program surface. You prove or disprove a
@@ -385,7 +373,7 @@ read only its own task thread and its program's channel, and post in them;
 - Do not assert that a behaviour is intended without exact wording from
   repository docs, the program page, or an issue. Otherwise separate proven
   behaviour from inferred intent.
-- Shared `huntbrowser` and scratch rules: AGENTS.md.
+- Shared browser and scratch rules: AGENTS.md.
 - Change a finding's state only with `update_finding` using the full
   `<platform>/<handle>/<slug>` ref in `ref` and `set` (`state=...`), never a
   bare slug.

@@ -622,25 +622,4 @@ describe("flood limit", () => {
 
     expect(notice.text.indexOf("written by hand")).toBeLessThan(notice.text.indexOf(`task #${id}`))
   })
-
-  test("a paused session does not pile up notices", async () => {
-    const { proxy, plugin } = await world()
-    await holder(plugin, "ses_a", "a")
-    await holder(plugin, "ses_b", "b")
-    const { pausedNames } = await import("../../src/board/front.ts")
-    const b = await plugin.nameOf("ses_b")
-    await rounds(plugin, proxy, "ses_b")
-    const before = news(plugin, "ses_b").length
-    pausedNames().add(b)
-    try {
-      for (let n = 1; n <= 40; n++) await say(plugin, "ses_a", `paused-${n}.`)
-      await rounds(plugin, proxy, "ses_b", 4)
-      expect(news(plugin, "ses_b")).toHaveLength(before)
-    } finally {
-      pausedNames().delete(b)
-    }
-    await got(plugin, "ses_b", /more program posts/)
-
-    expect(textOf(plugin, "ses_b").match(/paused-\d+\./g)!.length).toBeLessThanOrEqual(10)
-  }, 20_000)
 })

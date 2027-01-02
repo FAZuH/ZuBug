@@ -5,9 +5,6 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
@@ -204,15 +201,6 @@ permissions:
     resource: "*"
     effect: allow
   - action: question
-    resource: "*"
-    effect: allow
-  - action: zubug_needs_you
-    resource: "*"
-    effect: allow
-  - action: zmemory_note
-    resource: "*"
-    effect: allow
-  - action: zmemory_recall
     resource: "*"
     effect: allow
 ---

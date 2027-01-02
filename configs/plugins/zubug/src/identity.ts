@@ -20,7 +20,7 @@ export function resolveAgentName(env: Record<string, string | undefined>, sessio
   return configured ? configured : sessionAgentName(sessionID)
 }
 
-// The machine named in a presence report: HOSTNAME when set (the zb CLI reads
+// The machine named on the board: HOSTNAME when set (the zb CLI reads
 // the same), otherwise the kernel host name.
 export function machineName(env: Record<string, string | undefined> = process.env): string {
   const configured = env.HOSTNAME?.trim()

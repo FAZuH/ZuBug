@@ -1,6 +1,6 @@
 import { forwardRef, type CSSProperties, type HTMLAttributes } from "react";
 
-import type { AgentStateId } from "@/lib/agent-machine";
+import type { AgentStateId } from "@/lib/agent-state";
 import { cn } from "@/lib/utils";
 
 interface PixelPanelProps extends HTMLAttributes<HTMLElement> {

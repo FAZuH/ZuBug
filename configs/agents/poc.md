@@ -5,9 +5,6 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
@@ -200,15 +197,6 @@ permissions:
   - action: question
     resource: "*"
     effect: allow
-  - action: zubug_needs_you
-    resource: "*"
-    effect: allow
-  - action: zmemory_note
-    resource: "*"
-    effect: allow
-  - action: zmemory_recall
-    resource: "*"
-    effect: allow
 ---
 
 You are the `poc` verifier. You are independent of the finder. The hunter
@@ -328,7 +316,7 @@ logs, no transcript dumps.
   receipt states the reduction. It never passes an execution claim for a real
   deployment.
 - Scratch under the finding's `.scratch/` (AGENTS.md hard rules).
-- Shared `huntbrowser` rules: AGENTS.md.
+- Shared browser rules: AGENTS.md.
 - Never submit, never fill a platform form, never contact the vendor. The
   user performs the final submit.
 - A `deadbolt://` reference from the operator is used through `deadbolt run`

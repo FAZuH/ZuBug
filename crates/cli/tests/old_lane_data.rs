@@ -46,6 +46,10 @@ fn old_store(t: &T) {
         &t.root.join("lanes/events.jsonl"),
         "{\"ts\": \"2026-12-20T00:00:00Z\", \"action\": \"claim\"}\n",
     );
+    // A store from before schema 11 still has the old presence table.
+    t.db()
+        .execute_batch("CREATE TABLE IF NOT EXISTS agent_presence (agent TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        .unwrap();
     t.db()
         .execute(
             "INSERT INTO agent_presence (agent, data) VALUES ('a', ?1)",

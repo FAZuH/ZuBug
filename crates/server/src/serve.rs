@@ -82,10 +82,6 @@ pub struct ServeConfig {
     pub token_path: PathBuf,
     /// 0600 file holding the admin bearer token for `/admin/mcp`.
     pub admin_token_path: PathBuf,
-    /// Optional 0600 file holding the Discord webhook URL.
-    pub webhook_file: Option<PathBuf>,
-    /// Optional public origin (`server.origin`) for the request link.
-    pub public_url: Option<String>,
 }
 
 pub fn cmd_serve(
@@ -100,8 +96,6 @@ pub fn cmd_serve(
             "zb serve: the admin token must differ from the serve token; use a separate admin token file",
         );
     }
-    let discord =
-        crate::discord::load_notifier(config.webhook_file.as_deref(), config.public_url.as_deref());
     run(
         store,
         config.bind_addr,
@@ -110,7 +104,6 @@ pub fn cmd_serve(
         admin_token,
         config.token_path,
         executor,
-        discord,
     )
 }
 
@@ -343,7 +336,6 @@ fn run(
     admin_token: String,
     token_path: PathBuf,
     executor: Arc<dyn crate::mcp::ToolExecutor>,
-    discord: Option<Arc<crate::discord::DiscordNotifier>>,
 ) -> Res<i32> {
     install_signal_handlers();
     let (web_data_dir, web_data_override) = zb_core::dirs::web_data_dir(&store.root);
@@ -367,9 +359,10 @@ fn run(
             e
         )
     })?;
-    let mut web_state = crate::web::WebState::new(store.root.clone(), executor.clone());
-    web_state.discord = discord;
-    let web = Arc::new(web_state);
+    let web = Arc::new(crate::web::WebState::new(
+        store.root.clone(),
+        executor.clone(),
+    ));
     let listener = TcpListener::bind(SocketAddr::new(bind, port))
         .map_err(|e| format!("cannot bind {}:{}: {}", bind, port, os_error_text(&e)))?;
     listener
@@ -637,27 +630,6 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>, slot: Slot) {
         }
         return;
     }
-    if realm == RouteRealm::GatedPlugin {
-        if !token_ok(&state, request.bearer_token()) {
-            let response = crate::web::err_response(401, "unauthorized");
-            let _ = httpd::write_response(&mut writer, &response);
-            return;
-        }
-        if request.has_origin() {
-            let response =
-                crate::web::err_response(403, "requests with an Origin header are refused");
-            let _ = httpd::write_response(&mut writer, &response);
-            return;
-        }
-        let response = crate::campaigns::plugin_dispatch(
-            &state.web,
-            &request.method,
-            request.path(),
-            &request.body,
-        );
-        let _ = httpd::write_response(&mut writer, &response);
-        return;
-    }
     if realm == RouteRealm::Api {
         handle_api(&mut writer, &request, &state);
         return;
@@ -714,7 +686,6 @@ enum RouteRealm {
     GatedAdminMcp,
     GatedGit,
     GatedFiles,
-    GatedPlugin,
     /// The web app's file reads and saves, gated by its session.
     SessionFiles,
     Api,
@@ -748,9 +719,6 @@ fn route_realm(path: &str, has_git_route: bool) -> RouteRealm {
     }
     if path.starts_with("/api/files/") {
         return RouteRealm::SessionFiles;
-    }
-    if path == "/plugin" || path.starts_with("/plugin/") {
-        return RouteRealm::GatedPlugin;
     }
     if path == "/api" || path.starts_with("/api/") {
         return RouteRealm::Api;
@@ -1220,7 +1188,6 @@ fn handle_api(stream: &mut TcpStream, request: &httpd::Request, state: &ServerSt
         method,
         &segments,
         &query,
-        &request.body,
     );
     let _ = httpd::write_response(stream, &response);
 }
@@ -1975,8 +1942,6 @@ mod tests {
             "/api/files/",
             "/files",
             "/files/",
-            "/plugin",
-            "/plugin/",
             "/assets/",
             "/programs",
             "/",
@@ -1999,12 +1964,7 @@ mod tests {
                 if files && !has_git {
                     prop_assert_eq!(realm, RouteRealm::GatedFiles, "files-prefix-gated");
                 }
-                let plugin = path == "/plugin" || path.starts_with("/plugin/");
-                if plugin && !has_git {
-                    prop_assert_eq!(realm, RouteRealm::GatedPlugin, "plugin-prefix-gated");
-                }
                 let reserved = files
-                    || plugin
                     || path.starts_with("/mcp/")
                     || path.starts_with("/admin/mcp/")
                     || path == "/git"
@@ -2035,10 +1995,6 @@ mod tests {
                 }
                 if !reserved && path != "/mcp" && path != "/admin/mcp" && !has_git {
                     prop_assert!(realm != RouteRealm::GatedFiles, "files-gate-only-for-files");
-                    prop_assert!(
-                        realm != RouteRealm::GatedPlugin,
-                        "plugin-gate-only-for-plugin"
-                    );
                     prop_assert_eq!(realm, RouteRealm::Static, "unknown-path-classifies-static");
                 }
                 prop_assert!(
@@ -2055,8 +2011,6 @@ mod tests {
         .example(("/api/", "stats".to_string(), false, false))
         .example(("/programs", "".to_string(), false, false))
         .example(("/api/files/", "finding".to_string(), false, false))
-        .example(("/plugin/", "check-in".to_string(), false, false))
-        .example(("/plugin", "".to_string(), false, false))
         .example(("/mcp", "".to_string(), false, false))
         .example(("/admin/mcp", "".to_string(), false, false))
         .example(("/admin/mcp/", "x".to_string(), false, false))

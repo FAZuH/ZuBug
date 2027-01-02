@@ -425,15 +425,14 @@ describe("dayLabel", () => {
 });
 
 describe("waitingItems", () => {
-  const nothing = { requests: 0, ready: 0, blockedFindings: 0, blockedHunts: 0, blockedWork: 0, agents: 0 };
+  const nothing = { ready: 0, blockedFindings: 0, blockedHunts: 0 };
 
   test("leaves zero entries out and keeps the order", () => {
-    const items = waitingItems({ ...nothing, ready: 5, blockedHunts: 1, agents: 2 });
+    const items = waitingItems({ ...nothing, ready: 5, blockedHunts: 1 });
 
     expect(items.map((i) => [i.n, i.words, i.to])).toEqual([
       [5, "findings ready to submit", "/findings?state=reportable"],
       [1, "blocked hunt", "/hunts?state=blocked"],
-      [2, "agents need a look", "/active"],
     ]);
   });
 
@@ -445,17 +444,6 @@ describe("waitingItems", () => {
 
   test("one of a thing is singular", () => {
     expect(summarySentence({ ...nothing, ready: 1, blockedHunts: 1 })).toBe("1 finding is ready to submit. 1 hunt is blocked.");
-  });
-
-  test("blocked work and agents are named when nothing else waits", () => {
-    expect(summarySentence({ ...nothing, blockedWork: 2, agents: 1 })).toBe("2 pieces of work are blocked. 1 agent needs a look.");
-  });
-
-  test("requests for the admin come first and lead to the permissions page", () => {
-    const waiting = { ...nothing, requests: 2, ready: 1 };
-
-    expect(waitingItems(waiting)[0]).toMatchObject({ n: 2, words: "requests waiting for you", to: "/permissions" });
-    expect(summarySentence(waiting)).toBe("2 requests are waiting for you. 1 finding is ready to submit.");
   });
 
   test("says so when nothing waits", () => {

@@ -25,11 +25,11 @@ services:
       ZUBUG_ADMIN_TOKEN_FILE: ${ZB_SERVE_ADMIN_TOKEN_FILE:-}
       ZUBUG_SERVE_BIND: ${ZB_SERVE_CONTAINER_BIND:-0.0.0.0}
       ZUBUG_SERVE_PORT: ${ZB_SERVE_PORT:-7700}
-      ZB_LOGIN_BROWSER_CDP_URL: ${ZB_SERVE_LOGIN_BROWSER_CDP_URL:-http://login-browser:9223}
+      # The owner connects their own browser by hand over CDP.
+      ZB_LOGIN_BROWSER_CDP_URL: ${ZB_SERVE_LOGIN_BROWSER_CDP_URL:-}
       ZB_LOGIN_BROWSER_HOSTS: ${ZB_SERVE_LOGIN_BROWSER_HOSTS:-}
     networks:
       - default
-      - login-cdp
     volumes:
       # The named volume follows ZB_SERVE_DATA so the data root relocates with it.
       - data:${ZB_SERVE_DATA:-/data}
@@ -89,191 +89,8 @@ services:
       retries: 3
       start_period: 10s
 
-  # Optional per-program agent memory (#382). Off unless configured: start it
-  # with `docker compose --profile optmem up -d` after seeding its token file.
-  # The proxy serves it at /memory/ with TLS at the ingress.
-  optmem:
-    profiles: ["optmem"]
-    build:
-      context: ./optmem
-      args:
-        OPTMEM_VERSION: ${ZB_SERVE_OPTMEM_VERSION:-v0.1.1}
-        OPTMEM_MCP_SHA256: ${ZB_SERVE_OPTMEM_SHA256:-212f309aab2afab58efc4a4f6cbf10c64d35765bd344dbcb355835dab3e8c722}
-    image: zb-optmem:${ZB_SERVE_IMAGE_TAG:-dev}
-    restart: unless-stopped
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      OPTMEM_BIND: 0.0.0.0:8787
-      OPTMEM_TOKEN_FILE: /data/optmem-mcp-token
-      OPTMEM_MEMORY_DIR: /data/memory
-      OPTMEM_ALLOWED_HOST: ${ZB_SERVE_OPTMEM_ALLOWED_HOST:-}
-    volumes:
-      - optmem-data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8787/healthz >/dev/null"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
-  # Clean browser for agents at /huntbrowser/. The browser reaches the internet
-  # only through egress-proxy over an internal network, and its only ingress is
-  # huntbrowser-relay over another internal network. It has no direct route to
-  # proxy, zb-serve, board, the host or the internet.
-  huntbrowser:
-    build:
-      context: ./huntbrowser
-    image: zb-huntbrowser:${ZB_SERVE_IMAGE_TAG:-dev}
-    restart: unless-stopped
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      HUNTBROWSER_ALLOWED_HOST: ${ZB_SERVE_HUNTBROWSER_ALLOWED_HOST:-}
-    networks:
-      - huntbrowser-relay
-      - huntbrowser-egress
-    # 8 browser contexts fit: ~237 MiB for one, ~553 MiB for 8 simple pages,
-    # ~1.15 GiB steady and ~1.97 GiB peak for 8 heavy pages.
-    mem_limit: 3g
-    pids_limit: 512
-    shm_size: 512m
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - |
-          require("net")
-            .connect(8931, "127.0.0.1")
-            .on("connect", () => process.exit(0))
-            .on("error", () => process.exit(1))
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-
-  # Per-session relay for the clean browser (#470). It gives each OpenCode
-  # session its own Playwright MCP session and browser context, keyed on
-  # _meta["ai.opencode/sessionID"]. It is the only ingress to huntbrowser and
-  # the only service besides proxy on huntbrowser-proxy.
-  huntbrowser-relay:
-    build:
-      context: ./huntbrowser-relay
-    image: zb-huntbrowser-relay:${ZB_SERVE_IMAGE_TAG:-dev}
-    restart: unless-stopped
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      HUNTBROWSER_URL: http://huntbrowser:8931/mcp
-      HUNTBROWSER_RELAY_PORT: "8932"
-      HUNTBROWSER_RELAY_IDLE_MS: ${ZB_SERVE_HUNTBROWSER_RELAY_IDLE_MS:-900000}
-      HUNTBROWSER_RELAY_MAX_CONTEXTS: ${ZB_SERVE_HUNTBROWSER_RELAY_MAX_CONTEXTS:-8}
-      HUNTBROWSER_RELAY_CALL_TIMEOUT_MS: ${ZB_SERVE_HUNTBROWSER_RELAY_CALL_TIMEOUT_MS:-180000}
-    networks:
-      - huntbrowser-proxy
-      - huntbrowser-relay
-    mem_limit: 128m
-    pids_limit: 128
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8932/healthz"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
-  # Filtering forward proxy for huntbrowser and login-browser. It resolves the
-  # target, denies private, CGNAT, loopback, link-local, host/gateway and
-  # non-global IPv6 addresses (including IPv4-embedding forms), and connects to
-  # the checked IP. Only TCP 80/443.
-  egress-proxy:
-    build:
-      context: ./egress-proxy
-    image: zb-egress-proxy:${ZB_SERVE_IMAGE_TAG:-dev}
-    restart: unless-stopped
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - huntbrowser-egress
-      - login-egress
-      - egress
-    mem_limit: 128m
-    pids_limit: 128
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - |
-          require("http")
-            .get("http://127.0.0.1:3128/healthz", (r) => process.exit(r.statusCode === 200 ? 0 : 1))
-            .on("error", () => process.exit(1))
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
-  # Optional login browser for snapshot capture (#463). Off unless the
-  # login-browser profile is enabled: seed /config/vnc-password (mode 0600) in
-  # the login-profile volume, then start it with
-  # `docker compose --profile login-browser up -d`. CDP is reachable only by
-  # zb-serve on login-cdp; the operator view is served by proxy at
-  # /login-browser/.
-  login-browser:
-    profiles: ["login-browser"]
-    build:
-      context: ./login-browser
-    image: zb-login-browser:${ZB_SERVE_IMAGE_TAG:-dev}
-    restart: unless-stopped
-    stop_grace_period: 30s
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - login-cdp
-      - login-view
-      - login-egress
-    volumes:
-      - login-profile:/config
-    mem_limit: 768m
-    pids_limit: 512
-    shm_size: 512m
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - curl -fsS http://127.0.0.1:9222/json/version >/dev/null && curl -fsS -o /dev/null "http://$$(cat /tmp/view-ip):6080/vnc.html"
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-
-  # The only published port. /board/ goes to the board, /huntbrowser/ to the
-  # clean browser relay, /login-browser/ to the login browser view, /memory/ to
-  # optmem when running, and everything else to zb-serve.
+  # The only published port. /board/ goes to the board and everything else to
+  # zb-serve.
   proxy:
     build:
       context: ./proxy
@@ -290,11 +107,8 @@ services:
     environment:
       PROXY_PORT: ${ZB_SERVE_PORT:-7700}
       ZB_UPSTREAM: zb-serve:${ZB_SERVE_PORT:-7700}
-      ZB_OPTMEM_UPSTREAM: ${ZB_SERVE_OPTMEM_UPSTREAM:-optmem:8787}
     networks:
       - default
-      - huntbrowser-proxy
-      - login-view
     ports:
       # Publish only on the host (bridge) address the ingress proxies to;
       # replace the loopback default with that address at deployment.
@@ -312,43 +126,8 @@ services:
 
 networks:
   default:
-  # Internal networks have no gateway address, so containers cannot reach host
-  # services listening on the bridge address. Requires Docker Engine 28.0+.
-  huntbrowser-proxy:
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
-      com.docker.network.bridge.gateway_mode_ipv6: isolated
-  huntbrowser-relay:
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
-      com.docker.network.bridge.gateway_mode_ipv6: isolated
-  huntbrowser-egress:
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
-      com.docker.network.bridge.gateway_mode_ipv6: isolated
-  login-cdp:
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
-      com.docker.network.bridge.gateway_mode_ipv6: isolated
-  login-view:
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
-      com.docker.network.bridge.gateway_mode_ipv6: isolated
-  login-egress:
-    internal: true
-    driver_opts:
-      com.docker.network.bridge.gateway_mode_ipv4: isolated
-      com.docker.network.bridge.gateway_mode_ipv6: isolated
-  egress:
 
 volumes:
   data:
   board-data:
   board-socket:
-  optmem-data:
-  login-profile:

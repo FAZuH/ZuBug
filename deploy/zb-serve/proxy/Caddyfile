@@ -1,6 +1,5 @@
-# The proxy of compose.yaml: /board/ goes to the board, /huntbrowser/ to the
-# clean browser relay and /login-browser/ to the login browser view once
-# `zb serve` has let the caller in, everything else goes to `zb serve`.
+# The proxy of compose.yaml: /board/ goes to the board once `zb serve` has let
+# the caller in, everything else goes to `zb serve`.
 {
 	admin off
 	auto_https off
@@ -50,53 +49,6 @@
 				header_up -Authorization
 				header_up -Cookie
 			}
-		}
-
-		# The clean browser relay for agents. It checks the same ZuBug login as
-		# the board; the relay and browser never see the ZuBug token or cookie.
-		@huntbrowser_bare path /huntbrowser
-		redir @huntbrowser_bare /huntbrowser/{?query} 308
-
-		handle_path /huntbrowser/* {
-			forward_auth {$ZB_UPSTREAM} {
-				uri /api/auth/check?
-			}
-			reverse_proxy huntbrowser-relay:8932 {
-				header_up -Authorization
-				header_up -Cookie
-			}
-		}
-
-		# The login browser view for the operator only. The agent bearer token
-		# must not open it; the browser never sees the ZuBug token or cookie.
-		@login_browser_bare path /login-browser
-		redir @login_browser_bare /login-browser/{?query} 308
-
-		handle_path /login-browser/* {
-			forward_auth {$ZB_UPSTREAM} {
-				uri /api/auth/check?
-				copy_headers x-zubug-role
-			}
-			@not_operator not header X-ZuBug-Role operator
-			respond @not_operator 403
-			reverse_proxy login-browser:6080 {
-				header_up -Authorization
-				header_up -Cookie
-				flush_interval -1
-				transport http {
-					dial_timeout 10s
-					response_header_timeout 0
-					read_timeout 0
-					write_timeout 0
-				}
-			}
-		}
-
-		# Optional per-program agent memory (#382). It checks its own bearer
-		# tokens; the running optmem service needs this public Host in its
-		# --allowed-host list. Without optmem running this path answers 502.
-		handle_path /memory/* {
-			reverse_proxy {$ZB_OPTMEM_UPSTREAM:optmem:8787}
 		}
 
 		handle {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { cleanupAll, memoryStorage, setupPlugin } from "../harness.ts"
 import { boardName } from "../../src/board/names.ts"
-import { boardTimeout, CHANNEL, HUNT, onBoard, startBoard, startPlugin, startProxy, taskOf, TOKEN, until } from "./world.ts"
+import { boardTimeout, CHANNEL, HUNT, onBoard, startBoard, startPlugin, startProxy, taskOf, TOKEN } from "./world.ts"
 
 boardTimeout()
 
@@ -47,7 +47,7 @@ describe("names", () => {
     expect(boardName({ ZB_AGENT_ID: configured }, agent, "ses_one")).toMatch(shape)
   })
 
-  test("a session keeps its name when the saved state is lost, and presence uses it", async () => {
+  test("a session keeps its name when the saved state is lost", async () => {
     const sessions = new Map([["ses_hunter", { agent: "hunter" }]])
     const { proxy, plugin } = await world({ sessions })
     const first = await plugin.nameOf("ses_hunter")
@@ -56,10 +56,6 @@ describe("names", () => {
     const again = await startPlugin(proxy, { sessions, project: plugin.project, storage: memoryStorage() })
 
     expect(await again.nameOf("ses_hunter")).toBe(first)
-    await again.prompt("ses_hunter")
-    await until("presence under the board name", () =>
-      proxy.zb.toolArgs("report_presence").some((args) => args.agent === first),
-    )
   })
 })
 

@@ -6,8 +6,6 @@ import type { AnchorHTMLAttributes, MouseEvent } from "react";
 
 export type RouteName =
   | "overview"
-  | "active"
-  | "agents"
   | "programs"
   | "programDetail"
   | "findings"
@@ -15,13 +13,6 @@ export type RouteName =
   | "findingReview"
   | "findingById"
   | "hunts"
-  | "events"
-  | "campaigns"
-  | "campaignNew"
-  | "campaignDetail"
-  | "campaignBudgets"
-  | "machines"
-  | "permissions"
   | "settings";
 
 export interface Route {
@@ -43,18 +34,7 @@ function safeDecode(s: string): string {
 export function parseRoute(pathname: string): Route {
   const seg = pathname.split("/").filter(Boolean).map(safeDecode);
   if (seg.length === 0 || seg[0] === "overview") return { name: "overview" };
-  if (seg[0] === "active") return { name: "active" };
-  if (seg[0] === "agents") return { name: "agents" };
-  if (seg[0] === "events") return { name: "events" };
   if (seg[0] === "settings") return { name: "settings" };
-  if (seg[0] === "campaigns") {
-    if (seg[1] === "new") return { name: "campaignNew" };
-    if (seg[1] === "budgets") return { name: "campaignBudgets" };
-    if (seg[1]) return { name: "campaignDetail", id: seg[1] };
-    return { name: "campaigns" };
-  }
-  if (seg[0] === "machines") return { name: "machines" };
-  if (seg[0] === "permissions") return { name: "permissions" };
   if (seg[0] === "programs") {
     if (seg.length >= 3) return { name: "programDetail", platform: seg[1], handle: seg[2] };
     return { name: "programs" };

@@ -213,7 +213,7 @@ pub fn config_problems(config: &Value) -> Vec<String> {
             let mut unknown: Vec<String> = server_obj
                 .keys()
                 .filter(|k| {
-                    !["bind", "port", "token_file", "origin", "webhook_file"].contains(&k.as_str())
+                    !["bind", "port", "token_file", "origin"].contains(&k.as_str())
                 })
                 .cloned()
                 .collect();
@@ -276,14 +276,6 @@ pub fn config_problems(config: &Value) -> Vec<String> {
                     );
                 }
             }
-            if let Some(webhook) = server_obj.get("webhook_file") {
-                let ok = webhook.as_str().map(|s| !s.is_empty()).unwrap_or(false);
-                if !ok {
-                    problems.push(
-                        "config.json: server.webhook_file must be a non-empty string".to_string(),
-                    );
-                }
-            }
         }
     }
     if let Err(problem) = Track::of_config(config) {
@@ -303,7 +295,6 @@ const CONFIG_KEYS: &[&str] = &[
     "server.token_file",
     "server.admin_token_file",
     "server.origin",
-    "server.webhook_file",
     TRACK_KEY,
 ];
 
@@ -522,13 +513,6 @@ pub fn cmd_config(store: &Store, sub: &str, kv: Vec<String>) -> Res<i32> {
                     let origin = zb_http::parse_origin(value)
                         .map_err(|e| format!("server.origin: {}", e))?;
                     server_obj.insert("origin".to_string(), Value::String(origin.normalized()));
-                }
-                "server.webhook_file" => {
-                    let value = raw.trim();
-                    if value.is_empty() {
-                        return zb_err("server.webhook_file must not be empty");
-                    }
-                    server_obj.insert("webhook_file".to_string(), Value::String(value.to_string()));
                 }
                 _ => return zb_err("unknown server config key"),
             }

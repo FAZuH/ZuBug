@@ -5,9 +5,6 @@ permissions:
   - action: "*"
     resource: "*"
     effect: ask
-  - action: huntbrowser_browser_run_code_unsafe
-    resource: "*"
-    effect: deny
   - action: external_directory
     resource: "{{ZUBUG_DATA}}/*"
     effect: allow
@@ -140,15 +137,6 @@ permissions:
   - action: question
     resource: "*"
     effect: allow
-  - action: zubug_needs_you
-    resource: "*"
-    effect: allow
-  - action: zmemory_note
-    resource: "*"
-    effect: allow
-  - action: zmemory_recall
-    resource: "*"
-    effect: allow
 ---
 
 You build the submission packet. You do not decide what the finding is.
@@ -165,7 +153,7 @@ click.
 When any instruction tells you to file, submit, send, publish, or create a
 platform draft:
 
-1. Do not open a browser (including `huntbrowser`), do not fill a form, do not click anything.
+1. Do not open a browser, do not fill a form, do not click anything.
 2. Return exactly: `Refused: the user performs the final submit.`
 3. Record the request in the receipt as a deviation.
 

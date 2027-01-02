@@ -21,8 +21,8 @@ use common::*;
 use serde_json::json;
 use serde_json::Value;
 
-const SETS: [&str; 7] = [
-    "default", "stages", "wiki", "ops", "admin", "programs", "presence",
+const SETS: [&str; 6] = [
+    "default", "stages", "wiki", "ops", "admin", "programs",
 ];
 /// What `zb mcp connect` registers, so what an agent can be allowed to call.
 const REGISTERED: &str = "default,stages,wiki,ops,programs";
@@ -693,13 +693,6 @@ fn every_tool_and_mode_works_end_to_end() {
     s.ok("get_workspace", json!({"view": "check"}));
     s.ok("get_auth_status", json!({}));
 
-    // Plugin-facing reads come last so there is something to poll.
-    s.ok(
-        "report_presence",
-        json!({"agent": "tester", "machine": "box", "state": "busy"}),
-    );
-    s.ok("poll_events", json!({"agent": "tester"}));
-
     for state in [
         "open",
         "blocked",
@@ -1152,17 +1145,4 @@ fn shipped_agents_skills_and_plugin_match_the_surface() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 
-    let plugin = std::fs::read_to_string(configs.join("plugins/zubug/src/server.ts")).unwrap();
-    let list = plugin
-        .split_once("export const ZB_READ_TOOLS")
-        .and_then(|(_, rest)| rest.split_once("])"))
-        .expect("ZB_READ_TOOLS in server.ts")
-        .0;
-    let allowed_while_paused: BTreeSet<&str> = list.split('"').skip(1).step_by(2).collect();
-    let read_only: BTreeSet<&str> = all
-        .iter()
-        .filter(|(_, tool)| tool["annotations"]["readOnlyHint"] == json!(true))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(allowed_while_paused, read_only);
 }

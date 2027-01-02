@@ -64,7 +64,6 @@ impl ToolExecutor for Recorder {
 fn all() -> Scope {
     let mut scope = Scope::new(Some("all"), false).unwrap();
     scope.video = true;
-    scope.sets.push(Toolset::Fleet);
     scope
 }
 
@@ -475,84 +474,6 @@ fn samples() -> Vec<(&'static str, Value, Vec<&'static str>)> {
             json!({"slug": "s"}),
             vec!["wiki note remove s --json"],
         ),
-        (
-            "report_presence",
-            json!({"agent": "a", "machine": "m"}),
-            vec!["agent status --agent a --machine m --json"],
-        ),
-        (
-            "poll_events",
-            json!({"agent": "a", "ack": 3}),
-            vec!["agent events --agent a --ack 3 --json"],
-        ),
-        (
-            "list_machines",
-            json!({"limit": 10, "offset": 2}),
-            vec!["fleet list-machines --limit 10 --offset 2"],
-        ),
-        (
-            "update_machine",
-            json!({
-                "name": "box",
-                "model": "{\"providerID\":\"p\",\"id\":\"m\"}",
-                "auto_accept": true,
-                "excluded": false,
-                "resume": true,
-            }),
-            vec!["fleet update-machine box --model {\"providerID\":\"p\",\"id\":\"m\"} --auto-accept true --excluded false --resume true"],
-        ),
-        ("get_budgets", json!({}), vec!["fleet get-budgets"]),
-        (
-            "set_budgets",
-            json!({"budgets": "{\"time_seconds\":3600}"}),
-            vec!["fleet set-budgets --budgets {\"time_seconds\":3600}"],
-        ),
-        (
-            "list_campaigns",
-            json!({"limit": 5}),
-            vec!["fleet list-campaigns --limit 5"],
-        ),
-        (
-            "get_campaign",
-            json!({"id": "c-1"}),
-            vec!["fleet get-campaign c-1"],
-        ),
-        (
-            "create_campaign",
-            json!({
-                "instruction": "find bugs",
-                "programs": ["a/b"],
-                "targets": ["api.example"],
-                "coordinator_machine": "box",
-                "permission_timeout_minutes": 30,
-            }),
-            vec!["fleet create-campaign --programs a/b --instruction find bugs --targets api.example --coordinator-machine box --permission-timeout-minutes 30"],
-        ),
-        (
-            "start_campaign",
-            json!({"id": "c-1"}),
-            vec!["fleet start-campaign c-1"],
-        ),
-        (
-            "stop_campaign",
-            json!({"id": "c-1", "mode": "soft"}),
-            vec!["fleet stop-campaign c-1 --mode soft"],
-        ),
-        (
-            "resume_campaign",
-            json!({"id": "c-1"}),
-            vec!["fleet resume-campaign c-1"],
-        ),
-        (
-            "list_requests",
-            json!({"status": "decided", "limit": 10, "offset": 1}),
-            vec!["fleet list-requests --status decided --limit 10 --offset 1"],
-        ),
-        (
-            "decide_request",
-            json!({"id": "r-1", "decision": "answer", "message": "m", "answers": "[[\"a\"]]"}),
-            vec!["fleet decide-request r-1 --decision answer --message m --answers [[\"a\"]]"],
-        ),
     ]
 }
 
@@ -908,9 +829,6 @@ fn fetch_snapshot_yeswehack_disclosure_omits_url() {
 fn the_default_set_is_small_and_toolsets_are_exact() {
     let default = listed(&Scope::default());
     assert_eq!(default.len(), 21, "{:?}", default);
-    assert!(!default.contains(&"report_presence".to_string()));
-    let presence = listed(&Scope::from_query("toolsets=presence").unwrap());
-    assert_eq!(presence, ["report_presence", "poll_events"]);
     let two = listed(&Scope::from_query("toolsets=default%2Cwiki").unwrap());
     assert_eq!(two.len(), 23);
     let programs = listed(&Scope::from_query("toolsets=programs").unwrap());
@@ -927,10 +845,10 @@ fn the_default_set_is_small_and_toolsets_are_exact() {
     for tool in ["add_program", "update_program"] {
         assert!(admin.contains(&tool.to_string()), "admin has {}", tool);
     }
-    assert_eq!(listed(&all()).len(), 63);
+    assert_eq!(listed(&all()).len(), 49);
     assert_eq!(
         listed(&Scope::from_query("toolsets=all").unwrap()).len(),
-        51
+        49
     );
 }
 
@@ -1103,7 +1021,6 @@ fn instructions_name_only_enabled_tools() {
         "",
         "toolsets=all",
         "toolsets=wiki",
-        "toolsets=presence",
         "toolsets=all&read_only=true",
     ];
     for query in scopes {
@@ -1214,16 +1131,6 @@ fn warnings_stay_out_of_the_json_block() {
     assert_eq!(
         out["content"][1]["text"],
         json!("[stderr]\nskipped 1 record\n")
-    );
-}
-
-#[test]
-fn presence_output_is_passed_through_untouched() {
-    let executor = Recorder::answering(0, r#"{"events":[],"acked_at":null}"#, "");
-    let out = invoke(&executor, &all(), "poll_events", json!({"agent": "a"})).unwrap();
-    assert_eq!(
-        out["content"][0]["text"],
-        json!(r#"{"events":[],"acked_at":null}"#)
     );
 }
 

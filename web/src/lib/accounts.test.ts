@@ -17,7 +17,6 @@ import {
   showsEvidenceZip,
   showsFindingById,
   showsHuntLink,
-  showsLive,
   showsMcpToken,
   showsProgramFilter,
   showsProgramLink,
@@ -61,8 +60,6 @@ test("login sends a trimmed name when one is typed", () => {
 
 test.each([
   ["overview", false, "/findings"],
-  ["active", false, "/findings"],
-  ["agents", false, "/findings"],
   ["programs", false, "/findings"],
   ["programDetail", false, "/findings"],
   ["findings", true, null],
@@ -70,13 +67,6 @@ test.each([
   ["findingReview", true, null],
   ["findingById", false, "/findings"],
   ["hunts", false, "/findings"],
-  ["events", false, "/findings"],
-  ["campaigns", false, "/findings"],
-  ["campaignNew", false, "/findings"],
-  ["campaignDetail", false, "/findings"],
-  ["campaignBudgets", false, "/findings"],
-  ["machines", false, "/findings"],
-  ["permissions", false, "/findings"],
   ["settings", true, null],
 ] as [RouteName, boolean, string | null][])(
   "reviewer route %s: allowed=%s redirect=%s",
@@ -88,8 +78,6 @@ test.each([
 
 test.each<RouteName>([
   "overview",
-  "active",
-  "agents",
   "programs",
   "programDetail",
   "findings",
@@ -97,13 +85,6 @@ test.each<RouteName>([
   "findingReview",
   "findingById",
   "hunts",
-  "events",
-  "campaigns",
-  "campaignNew",
-  "campaignDetail",
-  "campaignBudgets",
-  "machines",
-  "permissions",
   "settings",
 ])("admin may visit %s and never redirects", (route) => {
   expect(canVisit("admin", route)).toBe(true);
@@ -117,19 +98,7 @@ test("the reviewer navigation has only My findings and Settings", () => {
 });
 
 test("the admin navigation keeps every page and its labels", () => {
-  expect(visibleNavIds("admin")).toEqual([
-    "overview",
-    "active",
-    "permissions",
-    "campaigns",
-    "machines",
-    "agents",
-    "programs",
-    "findings",
-    "hunts",
-    "events",
-    "settings",
-  ]);
+  expect(visibleNavIds("admin")).toEqual(["overview", "programs", "findings", "hunts", "settings"]);
   expect(navLabel("admin", "findings", "Findings")).toBe("Findings");
 });
 
@@ -142,7 +111,6 @@ test("the findings list says My findings for a reviewer", () => {
 test("a reviewer sees none of the operator-only pages or actions", () => {
   expect(
     [
-      showsLive("reviewer"),
       showsVersion("reviewer"),
       showsBoardTimes("reviewer"),
       showsMcpToken("reviewer"),
@@ -155,13 +123,12 @@ test("a reviewer sees none of the operator-only pages or actions", () => {
       showsHuntLink("reviewer"),
       showsDuplicateLink("reviewer"),
     ],
-  ).toEqual([false, false, false, false, false, false, false, false, false, false, false, false]);
+  ).toEqual([false, false, false, false, false, false, false, false, false, false, false]);
 });
 
 test("an admin keeps the operator actions", () => {
   expect(
     [
-      showsLive("admin"),
       showsVersion("admin"),
       showsBoardTimes("admin"),
       showsMcpToken("admin"),
@@ -174,7 +141,7 @@ test("an admin keeps the operator actions", () => {
       showsHuntLink("admin"),
       showsDuplicateLink("admin"),
     ],
-  ).toEqual([true, true, true, true, true, true, true, true, true, true, true, true]);
+  ).toEqual([true, true, true, true, true, true, true, true, true, true, true]);
 });
 
 test("Your password shows for any role only when the server sends a name", () => {

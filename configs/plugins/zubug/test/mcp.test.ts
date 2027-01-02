@@ -79,9 +79,9 @@ function fakeServer(options: { toolError?: string } = {}) {
 test("a tool call negotiates once: initialize, initialized notification, then the tool", async () => {
   const server = fakeServer()
   const client = new McpClient("http://zubug.example.test:8787/mcp", "test-token", server.fetch)
-  const first = await client.callTool("agent_status", { agent: "hunter/one" })
+  const first = await client.callTool("get_record", { agent: "hunter/one" })
   expect(first).toEqual({ echo: { agent: "hunter/one" } })
-  await client.callTool("agent_status", { agent: "hunter/one" })
+  await client.callTool("get_record", { agent: "hunter/one" })
 
   expect(server.methods()).toEqual([
     "initialize",
@@ -98,29 +98,29 @@ test("a tool call negotiates once: initialize, initialized notification, then th
 })
 
 test("a tool error rejects with the server's text", async () => {
-  const server = fakeServer({ toolError: "presence: agent must not be empty" })
+  const server = fakeServer({ toolError: "get_record: ref must not be empty" })
   const client = new McpClient("http://zubug.example.test:8787/mcp", undefined, server.fetch)
-  await expect(client.callTool("agent_status", {})).rejects.toThrow("presence: agent must not be empty")
+  await expect(client.callTool("get_record", {})).rejects.toThrow("get_record: ref must not be empty")
 })
 
 test("a lost session re-initializes on the next call", async () => {
   const server = fakeServer()
   const client = new McpClient("http://zubug.example.test:8787/mcp", undefined, server.fetch)
-  await client.callTool("agent_status", { agent: "hunter/one" })
+  await client.callTool("get_record", { agent: "hunter/one" })
   server.setHttpStatus(404)
-  await expect(client.callTool("agent_status", { agent: "hunter/one" })).rejects.toBeInstanceOf(McpError)
+  await expect(client.callTool("get_record", { agent: "hunter/one" })).rejects.toBeInstanceOf(McpError)
   server.setHttpStatus(undefined)
-  await client.callTool("agent_status", { agent: "hunter/one" })
+  await client.callTool("get_record", { agent: "hunter/one" })
   expect(server.methods().filter((method) => method === "initialize").length).toBe(2)
 })
 
 test("a stale session answered with a negotiation error re-initializes", async () => {
   const server = fakeServer()
   const client = new McpClient("http://zubug.example.test:8787/mcp", undefined, server.fetch)
-  await client.callTool("agent_status", { agent: "hunter/one" })
+  await client.callTool("get_record", { agent: "hunter/one" })
   server.failNextToolCall(-32602, "zb api version negotiation required: send a version-accepted initialize request first")
-  await expect(client.callTool("agent_status", { agent: "hunter/one" })).rejects.toBeInstanceOf(McpError)
-  await client.callTool("agent_status", { agent: "hunter/one" })
+  await expect(client.callTool("get_record", { agent: "hunter/one" })).rejects.toBeInstanceOf(McpError)
+  await client.callTool("get_record", { agent: "hunter/one" })
   expect(server.methods().filter((method) => method === "initialize").length).toBe(2)
 })
 
@@ -128,7 +128,7 @@ test("a token with whitespace or control characters is rejected before any reque
   const server = fakeServer()
   for (const token of ["bad token", "line\nbreak", "tab\there"]) {
     const client = new McpClient("http://zubug.example.test:8787/mcp", token, server.fetch)
-    await expect(client.callTool("agent_status", { agent: "hunter/one" })).rejects.toThrow(
+    await expect(client.callTool("get_record", { agent: "hunter/one" })).rejects.toThrow(
       "the ZuBug token is malformed",
     )
   }
@@ -141,7 +141,7 @@ test("a hung request is aborted after the timeout", async () => {
       init.signal?.addEventListener("abort", () => reject(new Error("aborted by the RPC timeout")))
     })
   const client = new McpClient("http://zubug.example.test:8787/mcp", undefined, hungFetch, 25)
-  await expect(client.callTool("agent_status", { agent: "hunter/one" })).rejects.toThrow(
+  await expect(client.callTool("get_record", { agent: "hunter/one" })).rejects.toThrow(
     "aborted by the RPC timeout",
   )
 })
@@ -150,9 +150,9 @@ test("an unreachable server rejects and the next call retries initialization", a
   const server = fakeServer()
   const client = new McpClient("http://zubug.example.test:8787/mcp", undefined, server.fetch)
   server.setDown(true)
-  await expect(client.callTool("agent_status", { agent: "hunter/one" })).rejects.toThrow("connection refused")
+  await expect(client.callTool("get_record", { agent: "hunter/one" })).rejects.toThrow("connection refused")
   server.setDown(false)
-  await client.callTool("agent_status", { agent: "hunter/one" })
+  await client.callTool("get_record", { agent: "hunter/one" })
   expect(server.methods()).toEqual([
     "initialize",
     "initialize",
