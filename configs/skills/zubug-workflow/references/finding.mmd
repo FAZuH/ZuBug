@@ -1,7 +1,7 @@
 stateDiagram-v2
     direction TB
     [*] --> provisional: candidate fingerprinted
-    provisional --> poc: hunter hands off package<br/>PoC candidate + repro notes
+    provisional --> poc: worker hands off package<br/>PoC candidate + repro notes
     poc --> poc_verified: PASS<br/>rules checklist pass/NA<br/>fresh-env repro + control<br/>30_POC.md + receipt
     poc --> blocked: rule conflict
     poc --> not_applicable: NEGATIVE<br/>non-reproduction or no impact
@@ -9,7 +9,7 @@ stateDiagram-v2
     poc_verified --> verified: video PASS<br/>exact-version repro<br/>artifact hashes
     poc_verified --> draft: writer packet<br/>DRAFT.md + receipt
     verified --> draft: writer packet<br/>DRAFT.md + receipt
-    draft --> reportable: critic READY<br/>duplicate sweep recorded<br/>form check passes
+    draft --> reportable: triage-gate READY<br/>duplicate sweep recorded<br/>form check passes
     reportable --> submitted: user submits<br/>report id + FORM.md hash
     submitted --> duplicate: duplicate-of id recorded
     submitted --> informative: closed, no action

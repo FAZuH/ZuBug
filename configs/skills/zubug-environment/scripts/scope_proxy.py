@@ -114,8 +114,8 @@ class ScopeProxyAddon:
         )
         loader.add_option(
             "req_rps",
-            float,
-            0.0,
+            str,
+            "0",
             "Optional program-required max requests/second (0 = disabled).",
         )
 
@@ -129,14 +129,40 @@ class ScopeProxyAddon:
             self.req_headers = _parse_headers([ctx.options.req_header])
         else:
             self.req_headers = []
-        rps = float(ctx.options.req_rps or 0.0)
+        try:
+            rps = float(ctx.options.req_rps or "0")
+        except ValueError:
+            rps = 0.0
         self.min_interval = (1.0 / rps) if rps > 0 else 0.0
+
+    def _check_upstream(self, flow) -> tuple[bool, str]:
+        host = (flow.request.host or "").strip()
+        if not self.patterns or not host_allowed(host, self.patterns):
+            return False, host
+        sconn = getattr(flow, "server_conn", None)
+        addr = getattr(sconn, "address", None) if sconn else None
+        if addr and addr[0]:
+            conn_host = str(addr[0]).strip()
+            if not host_allowed(conn_host, self.patterns):
+                return False, conn_host
+        return True, host
+
+    def http_connect(self, flow) -> None:
+        from mitmproxy import http  # type: ignore
+
+        ok, host = self._check_upstream(flow)
+        if not ok:
+            flow.response = http.Response.make(
+                403,
+                f"blocked by scope_proxy: host not in allowlist ({host})\n".encode("utf-8"),
+                {"Content-Type": "text/plain; charset=utf-8"},
+            )
 
     def request(self, flow) -> None:
         from mitmproxy import http  # type: ignore
 
-        host = flow.request.pretty_host or flow.request.host or ""
-        if not self.patterns or not host_allowed(host, self.patterns):
+        ok, host = self._check_upstream(flow)
+        if not ok:
             flow.response = http.Response.make(
                 403,
                 f"blocked by scope_proxy: host not in allowlist ({host})\n".encode("utf-8"),
@@ -231,9 +257,11 @@ def cmd_start(args: argparse.Namespace) -> int:
         joined = "\n".join(args.req_header)
         cmd.extend(["--set", f"req_header={joined}"])
 
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     with log_path.open("ab") as log_f:
         proc = subprocess.Popen(
             cmd,
+            env=env,
             stdout=log_f,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -320,9 +348,35 @@ def cmd_dump(args: argparse.Namespace) -> int:
     return 0
 
 
+class _OutOfScopeRedirectError(urllib.error.URLError):
+    def __init__(self, url: str) -> None:
+        super().__init__(f"out-of-scope redirect: {url}")
+        self.url = url
+
+
+class _ScopedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, patterns: list[str]) -> None:
+        super().__init__()
+        self.patterns = patterns
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        parsed = urllib.parse.urlparse(target)
+        host = parsed.hostname or ""
+        if parsed.scheme not in ("http", "https") or not host_allowed(host, self.patterns):
+            raise _OutOfScopeRedirectError(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 def cmd_replay(args: argparse.Namespace) -> int:
     scope_file = Path(args.scope_file).expanduser().resolve()
+    if not scope_file.is_file():
+        print(f"error: scope file not found: {scope_file}", file=sys.stderr)
+        return 1
     patterns = load_scope_hosts(scope_file)
+    if not patterns:
+        print(f"error: scope file has no host entries: {scope_file}", file=sys.stderr)
+        return 1
     parsed = urllib.parse.urlparse(args.url)
     host = parsed.hostname or ""
     if parsed.scheme not in ("http", "https") or not host_allowed(host, patterns):
@@ -331,7 +385,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
     headers = dict(_parse_headers(args.header or []))
     data = Path(args.body_file).read_bytes() if args.body_file else None
     req = urllib.request.Request(args.url, data=data, headers=headers, method=args.method.upper())
-    handlers = []
+    handlers: list[urllib.request.BaseHandler] = [_ScopedRedirectHandler(patterns)]
     if args.proxy:
         handlers.append(urllib.request.ProxyHandler({"http": args.proxy, "https": args.proxy}))
     opener = urllib.request.build_opener(*handlers)
@@ -345,6 +399,9 @@ def cmd_replay(args: argparse.Namespace) -> int:
                 "body_preview": body.decode("utf-8", errors="replace"),
                 "truncated": len(body) >= args.max_bytes,
             }
+    except _OutOfScopeRedirectError as err:
+        print(f"error: refused out-of-scope redirect: {err.url}", file=sys.stderr)
+        return 2
     except urllib.error.HTTPError as err:
         body = err.read(args.max_bytes)
         out = {

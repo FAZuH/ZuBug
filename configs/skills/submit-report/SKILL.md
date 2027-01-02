@@ -47,10 +47,10 @@ Record the evidence, not a memory of it:
   when the report discloses them and does not claim real-world impact. Do not
   work around a gate or substitute a lower-scope target.
 - **Read the separate compliance file.** Compliance rows are recorded by
-  the hunter with `set_compliance` (generated view at
+  the worker with `set_compliance` (generated view at
   `.scratch/stages/10_HUNTER_COMPLIANCE.md`; rule texts live in the Rust
   registry, mirrored in `reference/compliance-checklist.md`). If it is
-  missing or incomplete, return it to the hunter; never copy over it. Keep
+  missing or incomplete, return it to the worker; never copy over it. Keep
   it out of the report: the report states limits, not the rule table.
 
 ## 2. Compose from evidence
@@ -120,7 +120,7 @@ submission:
   `<finding>/.scratch/stages/10_HUNTER_COMPLIANCE.md`. Any drift stops the submission.
 - Verify every row in the generated compliance view against live rules, with a status and
   evidence. A rule without a status or a source is a gap, not a pass. Report
-  gaps to the hunter; never edit the file. Keep the checklist separate from the
+  gaps to the worker; never edit the file. Keep the checklist separate from the
   report; the report states limits, not the rule table.
 - Re-read the package: artifact/version, repro steps, limits, and the exact text
   about to be sent. If the evidence environment changed after the packet, update

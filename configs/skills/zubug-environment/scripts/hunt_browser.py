@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Isolated browser launcher wired to scope_proxy.py for ZuBug hunts.
 
-Supports `chromium` (default) and `camoufox` (when installed). Profiles live
-under ZUBUG_CACHE/browser-profiles/<hunt>/<role>/ so A and B stay strictly
+Supports `chromium` (default for `--browser auto`) and `camoufox` (via its
+Python package when requested with `--browser camoufox`). Profiles live
+under ZUBUG_CACHE/browser-profiles/<hunt>/<role>/profile/ so A and B stay strictly
 isolated from each other and from the user's personal browser.
 
 Usage:
@@ -17,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -41,25 +43,61 @@ def _state_dir(hunt: str, role: str) -> Path:
     return _cache_root() / "browser-profiles" / hunt / role
 
 
+_CAMOUFOX_RUNNER = """
+import signal
+import sys
+import threading
+
+from camoufox.sync_api import Camoufox
+
+profile_dir, proxy, headless_flag, url = sys.argv[1:5]
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+signal.signal(signal.SIGINT, lambda *_: stop.set())
+
+kwargs = {
+    "headless": headless_flag == "1",
+    "persistent_context": True,
+    "user_data_dir": profile_dir,
+}
+if proxy:
+    kwargs["proxy"] = {"server": proxy}
+
+with Camoufox(**kwargs) as context:
+    page = context.pages[0] if context.pages else context.new_page()
+    if url:
+        page.goto(url)
+    stop.wait()
+"""
+
+
+def _find_chromium() -> str | None:
+    for name in ("chromium", "chromium-browser", "google-chrome"):
+        exe = shutil.which(name)
+        if exe:
+            return exe
+    return None
+
+
+def _has_camoufox() -> bool:
+    try:
+        return importlib.util.find_spec("camoufox.sync_api") is not None
+    except ModuleNotFoundError:
+        return False
+
+
 def _find_browser(choice: str) -> tuple[str, str] | tuple[None, None]:
     if choice == "camoufox":
-        exe = shutil.which("camoufox")
-        return ("camoufox", exe) if exe else (None, None)
+        return ("camoufox", sys.executable) if _has_camoufox() else (None, None)
     if choice == "chromium":
-        for name in ("chromium", "chromium-browser", "google-chrome"):
-            exe = shutil.which(name)
-            if exe:
-                return ("chromium", exe)
-        return (None, None)
-    # auto: prefer camoufox if installed, else chromium
-    for kind, names in (
-        ("camoufox", ("camoufox",)),
-        ("chromium", ("chromium", "chromium-browser", "google-chrome")),
-    ):
-        for name in names:
-            exe = shutil.which(name)
-            if exe:
-                return (kind, exe)
+        exe = _find_chromium()
+        return ("chromium", exe) if exe else (None, None)
+    # auto: prefer chromium first, fall back to camoufox Python package if installed
+    exe = _find_chromium()
+    if exe:
+        return ("chromium", exe)
+    if _has_camoufox():
+        return ("camoufox", sys.executable)
     return (None, None)
 
 
@@ -85,7 +123,17 @@ def _pid_matches(pid: int, marker: str) -> bool:
 def cmd_start(args: argparse.Namespace) -> int:
     kind, exe = _find_browser(args.browser)
     if not exe or not kind:
-        print(f"error: no matching browser binary found for --browser {args.browser}", file=sys.stderr)
+        if args.browser == "camoufox":
+            print(
+                "error: --browser camoufox requires the Python package 'camoufox' "
+                "(pip install camoufox); use --browser chromium instead",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"error: no matching browser binary found for --browser {args.browser}",
+                file=sys.stderr,
+            )
         return 1
 
     sdir = _state_dir(args.hunt, args.role)
@@ -119,14 +167,16 @@ def cmd_start(args: argparse.Namespace) -> int:
         if args.url:
             cmd.append(args.url)
     else:
-        # camoufox launcher
-        cmd = [exe, "--profile", str(profile_dir)]
-        if args.proxy:
-            cmd.extend(["--proxy", args.proxy])
-        if args.headless:
-            cmd.append("--headless")
-        if args.url:
-            cmd.append(args.url)
+        # camoufox via Python API (persistent context keeps profile_dir in cmdline for status/stop)
+        cmd = [
+            exe,
+            "-c",
+            _CAMOUFOX_RUNNER,
+            str(profile_dir),
+            args.proxy or "",
+            "1" if args.headless else "0",
+            args.url or "",
+        ]
 
     with log_path.open("ab") as log_f:
         proc = subprocess.Popen(

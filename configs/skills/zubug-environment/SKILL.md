@@ -28,7 +28,7 @@ Executable helpers live in `scripts/` beside this file (`configs/skills/zubug-en
   python3 hunt_browser.py start --hunt <slug> --role a --proxy http://127.0.0.1:8081 --browser auto --cdp-port 9222
   python3 hunt_browser.py stop --hunt <slug> --role a
   ```
-  Uses `camoufox` if installed, else `chromium`. Profiles live under `{{ZUBUG_CACHE}}/browser-profiles/<hunt>/<role>/`.
+  Uses `chromium` by default (`--browser auto`), or `camoufox` via its Python package when requested (`--browser camoufox`). Profiles live under `{{ZUBUG_CACHE}}/browser-profiles/<hunt>/<role>/profile/`.
 - **OpenCode `browse` MCP:** use `tabs(action: "new", allowedOrigins: [...])`, `execute`, `network`, `screenshot`, and `handoff()` for interactive CAPTCHA/MFA. Always scope `allowedOrigins` to `scope-hosts.txt`, close agent tabs when done, and never touch bounty platforms or personal accounts.
 
 ## 2. A & B Accounts (`zele` + `deadbolt`)

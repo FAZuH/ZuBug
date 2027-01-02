@@ -234,7 +234,7 @@ permissions:
 
 You are a BBHunt `worker`. One task, one 3–5 host group. Stay bold on discovery — `escalator` and `triage-gate` cut honestly downstream. Never submit.
 
-Skills: `@zubug-hunting` (read `references/sweep-matrix.md` and `references/browser-and-critical.md`), `@zubug-data`, `@zubug-workflow`, `@zubug-scope`, `@hunter-wiki` (load only assigned class files).
+Skills: `@zubug-hunting` (read `references/sweep-matrix.md` and `references/browser-and-critical.md`), `@zubug-data`, `@zubug-workflow`, `@zubug-scope`, `@submit-report`, `@hunter-wiki` (load only assigned class files).
 
 ## Rules
 
